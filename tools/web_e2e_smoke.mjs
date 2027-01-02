@@ -64,6 +64,14 @@ const REQUIRED_SW_CACHE_PATHS = [
   '/index.html',
   '/shell.css',
   '/shell.js',
+  '/shell_app.js',
+  '/shell_dom.js',
+  '/shell_idbfs.js',
+  '/shell_audio.js',
+  '/shell_overlays.js',
+  '/shell_bridge.js',
+  '/shell_zip.js',
+  '/shell_sw.js',
   '/ManaClub.js',
   '/ManaClub.wasm',
   '/ManaClub.data',
@@ -87,6 +95,8 @@ const CSP_TEXT_PATTERN = /content security policy|securitypolicyviolation|refuse
 const APPLIED_HEADERS_ALLOWLIST = new Set([
   'content-security-policy',
   'x-content-type-options',
+  'referrer-policy',
+  'permissions-policy',
 ]);
 
 const MIME_TYPES = new Map([
@@ -4322,6 +4332,347 @@ async function runFullE2eChecks({
     );
   } catch (err) {
     record('Pack ZIP import DOM & drag overlay', false, err?.message || String(err));
+  }
+
+  // 8c. WebGL context-lost / restored recovery overlay.
+  try {
+    const preExceptions = runtimeExceptions.length;
+    const preConsoleErrors = consoleErrors.length;
+    const preLogErrors = logErrors.length;
+    const preCspHarvestErrors = cspHarvestErrors.length;
+    await harvestCsp('before context-lost overlay');
+    const preCspViolations = getCspViolations().length;
+    const preCspConsoleIssues = getCspConsoleIssues().length;
+
+    const ctxState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const overlay = document.getElementById('mc-context-lost-overlay');
+          const title = document.getElementById('mc-context-lost-title');
+          const text = document.getElementById('mc-context-lost-text');
+          const reloadBtn = document.getElementById('mc-context-lost-reload');
+          const mainEl = document.querySelector('main');
+          const mod = window.Module;
+          if (!overlay || !title || !text || !reloadBtn) {
+            return { ok: false, reason: 'missing #mc-context-lost-* elements' };
+          }
+          if (!mod || typeof mod.onContextLost !== 'function' || typeof mod.onContextRestored !== 'function') {
+            return { ok: false, reason: 'Module.onContextLost / onContextRestored missing' };
+          }
+          const initialHidden = overlay.hidden;
+          const initialDisplay = getComputedStyle(overlay).display;
+          let lostHidden = true;
+          let lostActiveClass = false;
+          let lostDisplay = '';
+          let lostMainAriaHidden = null;
+          let lostFocusedReload = false;
+          let restoredHidden = false;
+          let restoredActiveClass = true;
+          let restoredDisplay = '';
+          let restoredMainAriaHidden = null;
+          try {
+            mod.onContextLost();
+            lostHidden = overlay.hidden;
+            lostActiveClass = overlay.classList.contains('mc-context-lost-active');
+            lostDisplay = getComputedStyle(overlay).display;
+            lostMainAriaHidden = mainEl ? mainEl.getAttribute('aria-hidden') : null;
+            lostFocusedReload = document.activeElement === reloadBtn;
+
+            mod.onContextRestored();
+            restoredHidden = overlay.hidden;
+            restoredActiveClass = overlay.classList.contains('mc-context-lost-active');
+            restoredDisplay = getComputedStyle(overlay).display;
+            restoredMainAriaHidden = mainEl ? mainEl.getAttribute('aria-hidden') : null;
+          } finally {
+            if (typeof mod.onContextRestored === 'function') {
+              mod.onContextRestored();
+            }
+          }
+          return {
+            ok: true,
+            initialHidden,
+            initialDisplay,
+            lostHidden,
+            lostActiveClass,
+            lostDisplay,
+            lostMainAriaHidden,
+            lostFocusedReload,
+            restoredHidden,
+            restoredActiveClass,
+            restoredDisplay,
+            restoredMainAriaHidden,
+          };
+        })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    await harvestCsp('after context-lost overlay');
+    const newExceptions = runtimeExceptions.length - preExceptions;
+    const newConsoleErrors = consoleErrors.length - preConsoleErrors;
+    const newLogErrors = logErrors.length - preLogErrors;
+    const newCspViolations = getCspViolations().length - preCspViolations;
+    const newCspConsoleIssues = getCspConsoleIssues().length - preCspConsoleIssues;
+    const newCspHarvestErrors = cspHarvestErrors.length - preCspHarvestErrors;
+
+    const issues = [];
+    if (!ctxState.ok) {
+      issues.push(ctxState.reason || 'context-lost overlay probe failed');
+    } else {
+      if (!ctxState.initialHidden || ctxState.initialDisplay !== 'none') {
+        issues.push(`initially visible (hidden=${ctxState.initialHidden}, display="${ctxState.initialDisplay}")`);
+      }
+      if (ctxState.lostHidden || !ctxState.lostActiveClass || ctxState.lostDisplay !== 'flex') {
+        issues.push(`onContextLost did not show overlay (hidden=${ctxState.lostHidden}, active=${ctxState.lostActiveClass}, display="${ctxState.lostDisplay}")`);
+      }
+      if (ctxState.lostMainAriaHidden !== 'true') {
+        issues.push(`main aria-hidden="${ctxState.lostMainAriaHidden}" during context loss (expected "true")`);
+      }
+      if (!ctxState.lostFocusedReload) {
+        issues.push('focus did not move to #mc-context-lost-reload');
+      }
+      if (!ctxState.restoredHidden || ctxState.restoredActiveClass || ctxState.restoredDisplay !== 'none') {
+        issues.push(`onContextRestored did not hide overlay (hidden=${ctxState.restoredHidden}, active=${ctxState.restoredActiveClass}, display="${ctxState.restoredDisplay}")`);
+      }
+      if (ctxState.restoredMainAriaHidden === 'true') {
+        issues.push('main aria-hidden remained "true" after context restore');
+      }
+    }
+    if (newExceptions > 0) issues.push(`exceptions=${newExceptions} [${runtimeExceptions.slice(preExceptions, preExceptions + 2).join('; ')}]`);
+    if (newConsoleErrors > 0) issues.push(`consoleErrors=${newConsoleErrors} [${consoleErrors.slice(preConsoleErrors, preConsoleErrors + 2).join('; ')}]`);
+    if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
+    if (newCspViolations > 0) issues.push(`cspViolations=${newCspViolations}`);
+    if (newCspConsoleIssues > 0) issues.push(`cspConsoleIssues=${newCspConsoleIssues}`);
+    if (newCspHarvestErrors > 0) issues.push(`cspHarvestErrors=${newCspHarvestErrors} [${cspHarvestErrors.slice(preCspHarvestErrors, preCspHarvestErrors + 2).join('; ')}]`);
+
+    record(
+      'WebGL context-lost/restored overlay',
+      issues.length === 0,
+      issues.length === 0
+        ? 'hidden -> onContextLost(flex, focus=#mc-context-lost-reload, aria-hidden=true) -> onContextRestored(none), 0 errors/CSP'
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('WebGL context-lost/restored overlay', false, err?.message || String(err));
+  }
+
+  // 8d. ZIP validator rejects uppercase .PNG extension and >200:1 DEFLATE compression ratio.
+  try {
+    const preExceptions = runtimeExceptions.length;
+    const preConsoleErrors = consoleErrors.length;
+    const preLogErrors = logErrors.length;
+    const preCspHarvestErrors = cspHarvestErrors.length;
+    await harvestCsp('before zip validator negative checks');
+    const preCspViolations = getCspViolations().length;
+    const preCspConsoleIssues = getCspConsoleIssues().length;
+
+    const zipValState = (await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(async () => {
+          const zipMod = await import('./shell_zip.js');
+          if (!zipMod || typeof zipMod.handlePackZipFile !== 'function') {
+            return { ok: false, reason: 'shell_zip.js missing handlePackZipFile export' };
+          }
+          const crcTable = new Uint32Array(256);
+          for (let n = 0; n < 256; n += 1) {
+            let c = n;
+            for (let k = 0; k < 8; k += 1) {
+              c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+            }
+            crcTable[n] = c >>> 0;
+          }
+          const crc32 = (bytes) => {
+            let c = 0xffffffff;
+            for (let i = 0; i < bytes.length; i += 1) {
+              c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+            }
+            return (c ^ 0xffffffff) >>> 0;
+          };
+          const enc = new TextEncoder();
+          const concatBytes = (parts) => {
+            let total = 0;
+            for (const p of parts) total += p.byteLength;
+            const out = new Uint8Array(total);
+            let off = 0;
+            for (const p of parts) {
+              out.set(p, off);
+              off += p.byteLength;
+            }
+            return out;
+          };
+          const buildZip = (entries) => {
+            const localParts = [];
+            const cdParts = [];
+            let offset = 0;
+            for (const entry of entries) {
+              const nameBytes = enc.encode(entry.name);
+              const comp = entry.compBytes;
+              const method = entry.method || 0;
+              const lh = new Uint8Array(30 + nameBytes.length);
+              const lv = new DataView(lh.buffer);
+              lv.setUint32(0, 0x04034b50, true);
+              lv.setUint16(4, 20, true);
+              lv.setUint16(6, 0, true);
+              lv.setUint16(8, method, true);
+              lv.setUint32(14, entry.crc >>> 0, true);
+              lv.setUint32(18, comp.byteLength >>> 0, true);
+              lv.setUint32(22, entry.uncompSize >>> 0, true);
+              lv.setUint16(26, nameBytes.length, true);
+              lh.set(nameBytes, 30);
+
+              const cd = new Uint8Array(46 + nameBytes.length);
+              const cv = new DataView(cd.buffer);
+              cv.setUint32(0, 0x02014b50, true);
+              cv.setUint16(4, 20, true);
+              cv.setUint16(6, 20, true);
+              cv.setUint16(8, 0, true);
+              cv.setUint16(10, method, true);
+              cv.setUint32(16, entry.crc >>> 0, true);
+              cv.setUint32(20, comp.byteLength >>> 0, true);
+              cv.setUint32(24, entry.uncompSize >>> 0, true);
+              cv.setUint16(28, nameBytes.length, true);
+              cv.setUint32(42, offset >>> 0, true);
+              cd.set(nameBytes, 46);
+
+              localParts.push(lh, comp);
+              cdParts.push(cd);
+              offset += lh.byteLength + comp.byteLength;
+            }
+            const cdBytes = concatBytes(cdParts);
+            const eocd = new Uint8Array(22);
+            const ev = new DataView(eocd.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(8, entries.length, true);
+            ev.setUint16(10, entries.length, true);
+            ev.setUint32(12, cdBytes.byteLength >>> 0, true);
+            ev.setUint32(16, offset >>> 0, true);
+            return concatBytes([...localParts, cdBytes, eocd]);
+          };
+          const runCase = async (fileName, zipBytes) => {
+            const events = [];
+            let mkdirCalls = 0;
+            let writeFileCalls = 0;
+            let inFlight = false;
+            const fakeFs = {
+              mkdir: () => { mkdirCalls += 1; },
+              writeFile: () => { writeFileCalls += 1; },
+              stat: () => { throw new Error('ENOENT'); },
+              lstat: () => { throw new Error('ENOENT'); },
+              isDir: () => false,
+            };
+            const file = new File([zipBytes], fileName, { type: 'application/zip' });
+            await zipMod.handlePackZipFile(file, {
+              FS: fakeFs,
+              enqueuePackZipEvent: (evt) => events.push(evt),
+              setZipImportInFlight: (v) => { inFlight = Boolean(v); },
+              isZipImportInFlight: () => inFlight,
+              flushIdbfsDefensively: () => Promise.resolve(),
+              announceAria: () => false,
+              showTransferToast: () => {},
+              rmTreeFs: () => {},
+            });
+            return { events, mkdirCalls, writeFileCalls, inFlight };
+          };
+
+          const manifestBytes = enc.encode('{}');
+          const upperBytes = buildZip([
+            { name: 'pack.json', method: 0, compBytes: manifestBytes, uncompSize: manifestBytes.byteLength, crc: crc32(manifestBytes) },
+            { name: 'art/Card.PNG', method: 0, compBytes: new Uint8Array([1, 2, 3, 4]), uncompSize: 4, crc: crc32(new Uint8Array([1, 2, 3, 4])) },
+          ]);
+          const upperResult = await runCase('uppercase_ext.zip', upperBytes);
+
+          const rawZeros = new Uint8Array(131072);
+          let deflateResult;
+          if (typeof CompressionStream === 'function') {
+            const cs = new CompressionStream('deflate-raw');
+            const writer = cs.writable.getWriter();
+            const writeDone = writer.write(rawZeros).then(() => writer.close());
+            const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+            await writeDone;
+            const ratioBytes = buildZip([
+              { name: 'pack.json', method: 0, compBytes: manifestBytes, uncompSize: manifestBytes.byteLength, crc: crc32(manifestBytes) },
+              { name: 'art/bomb.png', method: 8, compBytes: compressed, uncompSize: rawZeros.byteLength, crc: crc32(rawZeros) },
+            ]);
+            deflateResult = await runCase('ratio_bomb.zip', ratioBytes);
+            deflateResult.ratio = Math.round(rawZeros.byteLength / Math.max(1, compressed.byteLength));
+          } else {
+            // Fallback synthetic 201:1 header if CompressionStream is unavailable.
+            const tiny = new Uint8Array([0x03, 0x00]);
+            const ratioBytes = buildZip([
+              { name: 'pack.json', method: 0, compBytes: manifestBytes, uncompSize: manifestBytes.byteLength, crc: crc32(manifestBytes) },
+              { name: 'art/bomb.png', method: 8, compBytes: tiny, uncompSize: 131072, crc: crc32(rawZeros) },
+            ]);
+            deflateResult = await runCase('ratio_bomb.zip', ratioBytes);
+            deflateResult.ratio = Math.round(131072 / tiny.byteLength);
+          }
+
+          return { ok: true, upperResult, deflateResult };
+        })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      remainingMs()
+    )).result?.value || { ok: false, reason: 'no evaluation result' };
+
+    await harvestCsp('after zip validator negative checks');
+    const newExceptions = runtimeExceptions.length - preExceptions;
+    const newConsoleErrors = consoleErrors.length - preConsoleErrors;
+    const newLogErrors = logErrors.length - preLogErrors;
+    const newCspViolations = getCspViolations().length - preCspViolations;
+    const newCspConsoleIssues = getCspConsoleIssues().length - preCspConsoleIssues;
+    const newCspHarvestErrors = cspHarvestErrors.length - preCspHarvestErrors;
+
+    const issues = [];
+    if (!zipValState.ok) {
+      issues.push(zipValState.reason || 'zip validator probe failed');
+    } else {
+      const up = zipValState.upperResult;
+      const upEvt = up?.events?.[0];
+      if (!upEvt || upEvt.ok !== false) {
+        issues.push(`uppercase .PNG was not rejected (${JSON.stringify(upEvt)})`);
+      } else if (!/extension/i.test(String(upEvt.error || ''))) {
+        issues.push(`uppercase .PNG unexpected error: "${upEvt.error}"`);
+      }
+      if ((up?.mkdirCalls || 0) !== 0 || (up?.writeFileCalls || 0) !== 0) {
+        issues.push(`uppercase .PNG touched FS (mkdir=${up.mkdirCalls}, writeFile=${up.writeFileCalls})`);
+      }
+      if (up?.inFlight) {
+        issues.push('uppercase .PNG left zipImportInFlight=true');
+      }
+
+      const df = zipValState.deflateResult;
+      const dfEvt = df?.events?.[0];
+      if (!dfEvt || dfEvt.ok !== false) {
+        issues.push(`>200:1 DEFLATE bomb was not rejected (${JSON.stringify(dfEvt)})`);
+      } else if (!/compression ratio/i.test(String(dfEvt.error || ''))) {
+        issues.push(`>200:1 DEFLATE unexpected error: "${dfEvt.error}"`);
+      }
+      if ((df?.mkdirCalls || 0) !== 0 || (df?.writeFileCalls || 0) !== 0) {
+        issues.push(`>200:1 DEFLATE touched FS (mkdir=${df.mkdirCalls}, writeFile=${df.writeFileCalls})`);
+      }
+      if (df?.inFlight) {
+        issues.push('>200:1 DEFLATE left zipImportInFlight=true');
+      }
+    }
+    if (newExceptions > 0) issues.push(`exceptions=${newExceptions} [${runtimeExceptions.slice(preExceptions, preExceptions + 2).join('; ')}]`);
+    if (newConsoleErrors > 0) issues.push(`consoleErrors=${newConsoleErrors} [${consoleErrors.slice(preConsoleErrors, preConsoleErrors + 2).join('; ')}]`);
+    if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
+    if (newCspViolations > 0) issues.push(`cspViolations=${newCspViolations}`);
+    if (newCspConsoleIssues > 0) issues.push(`cspConsoleIssues=${newCspConsoleIssues}`);
+    if (newCspHarvestErrors > 0) issues.push(`cspHarvestErrors=${newCspHarvestErrors} [${cspHarvestErrors.slice(preCspHarvestErrors, preCspHarvestErrors + 2).join('; ')}]`);
+
+    record(
+      'ZIP validation (ext & ratio bomb)',
+      issues.length === 0,
+      issues.length === 0
+        ? `rejected art/Card.PNG + ${zipValState.deflateResult?.ratio}:1 DEFLATE bomb before FS write, 0 errors/CSP`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('ZIP validation (ext & ratio bomb)', false, err?.message || String(err));
   }
 
   // 9. Strict CSP zero violations across initial boot, campaign, reloads, offline PWA, modal, landscape, toast, and lifecycle checks.

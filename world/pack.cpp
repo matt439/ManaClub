@@ -7,7 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <optional>
@@ -267,21 +269,160 @@ namespace manaclub::world
 			return shape;
 		}
 
-		void add_diag(
+#if defined(__GNUC__) || defined(__clang__)
+#define MANACLUB_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define MANACLUB_NOINLINE __declspec(noinline)
+#else
+#define MANACLUB_NOINLINE
+#endif
+
+		struct DiagPiece
+		{
+			union
+			{
+				const char* str;
+				std::uint64_t uval;
+			} data;
+			std::int32_t tag = 0; // >=0: text length, -1: c-string, -2: unsigned, -3: negative
+
+			DiagPiece(const char* s) noexcept
+				: tag(-1)
+			{
+				data.str = s;
+			}
+			DiagPiece(std::string_view s) noexcept
+				: tag(static_cast<std::int32_t>(s.size()))
+			{
+				data.str = s.data();
+			}
+			DiagPiece(const std::string& s) noexcept
+				: tag(static_cast<std::int32_t>(s.size()))
+			{
+				data.str = s.data();
+			}
+			DiagPiece(int v) noexcept
+				: tag(v < 0 ? -3 : -2)
+			{
+				data.uval = v < 0
+					? (0ULL - static_cast<std::uint64_t>(v))
+					: static_cast<std::uint64_t>(v);
+			}
+			DiagPiece(std::int64_t v) noexcept
+				: tag(v < 0 ? -3 : -2)
+			{
+				data.uval = v < 0
+					? (0ULL - static_cast<std::uint64_t>(v))
+					: static_cast<std::uint64_t>(v);
+			}
+			DiagPiece(std::size_t v) noexcept
+				: tag(-2)
+			{
+				data.uval = static_cast<std::uint64_t>(v);
+			}
+		};
+
+		void append_diag_pieces(std::string& msg, std::initializer_list<DiagPiece> pieces)
+		{
+			for (const DiagPiece& p : pieces)
+			{
+				if (p.tag >= 0)
+				{
+					msg.append(p.data.str, static_cast<std::size_t>(p.tag));
+					continue;
+				}
+				if (p.tag == -1)
+				{
+					if (p.data.str != nullptr)
+					{
+						msg.append(p.data.str, std::strlen(p.data.str));
+					}
+					continue;
+				}
+				char buf[24];
+				char* end = buf + sizeof(buf);
+				char* cur = end;
+				std::uint64_t v = p.data.uval;
+				do
+				{
+					*--cur = static_cast<char>('0' + (v % 10));
+					v /= 10;
+				} while (v != 0);
+				if (p.tag == -3)
+				{
+					*--cur = '-';
+				}
+				msg.append(cur, static_cast<std::size_t>(end - cur));
+			}
+		}
+
+		MANACLUB_NOINLINE void add_diag(
 			std::vector<PackDiagnostic>& out,
 			PackDiagnosticSeverity severity,
-			std::string file,
-			std::string entity_id,
-			std::string field,
-			std::string message)
+			std::string_view file,
+			std::string_view entity_id,
+			std::string_view field,
+			std::string_view message)
 		{
 			out.push_back(PackDiagnostic{
 				severity,
-				std::move(file),
-				std::move(entity_id),
-				std::move(field),
-				std::move(message),
+				std::string(file),
+				std::string(entity_id),
+				std::string(field),
+				std::string(message),
 			});
+		}
+
+		MANACLUB_NOINLINE void add_diag_parts(
+			std::vector<PackDiagnostic>& out,
+			PackDiagnosticSeverity severity,
+			std::string_view file,
+			std::string_view entity_id,
+			std::string_view field,
+			std::initializer_list<DiagPiece> parts)
+		{
+			std::string msg;
+			append_diag_pieces(msg, parts);
+			add_diag(out, severity, file, entity_id, field, msg);
+		}
+
+		void add_pack_diag_impl(
+			std::vector<PackDiagnostic>& out,
+			PackDiagnosticSeverity severity,
+			std::string_view pack_id,
+			std::string_view file,
+			std::string_view entity_id,
+			std::string_view field,
+			std::initializer_list<DiagPiece> parts)
+		{
+			std::string msg;
+			msg.append("Pack '", 6);
+			msg.append(pack_id);
+			msg.append("' ", 2);
+			append_diag_pieces(msg, parts);
+			add_diag(out, severity, file, entity_id, field, msg);
+		}
+
+		MANACLUB_NOINLINE void add_pack_err(
+			std::vector<PackDiagnostic>& out,
+			std::string_view pack_id,
+			std::string_view file,
+			std::string_view entity_id,
+			std::string_view field,
+			std::initializer_list<DiagPiece> parts)
+		{
+			add_pack_diag_impl(out, PackDiagnosticSeverity::error, pack_id, file, entity_id, field, parts);
+		}
+
+		MANACLUB_NOINLINE void add_pack_warn(
+			std::vector<PackDiagnostic>& out,
+			std::string_view pack_id,
+			std::string_view file,
+			std::string_view entity_id,
+			std::string_view field,
+			std::initializer_list<DiagPiece> parts)
+		{
+			add_pack_diag_impl(out, PackDiagnosticSeverity::warning, pack_id, file, entity_id, field, parts);
 		}
 
 		bool is_valid_hex_string(std::string_view hex) noexcept
@@ -372,27 +513,23 @@ namespace manaclub::world
 		{
 			if (cost.generic < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					"cards.json",
 					card_id,
 					field_name,
-					"Pack '" + pack_id + "' card '" + card_id + "' '" + field_name +
-						"' generic cost must be >= 0.");
+					{ "card '", card_id, "' '", field_name, "' generic cost must be >= 0." });
 			}
 			for (const int colored_cost : cost.colored)
 			{
 				if (colored_cost < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"cards.json",
 						card_id,
 						field_name,
-						"Pack '" + pack_id + "' card '" + card_id + "' '" + field_name +
-							"' colored costs must be >= 0.");
+						{ "card '", card_id, "' '", field_name, "' colored costs must be >= 0." });
 					break;
 				}
 			}
@@ -408,15 +545,12 @@ namespace manaclub::world
 		{
 			if (!stem.empty() && !is_valid_slug(stem))
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field,
-					"Pack '" + pack_id + "' " + std::string(field) + " value '" +
-						std::string(stem) + "' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-						std::to_string(max_slug_length) + " chars).");
+					{ field, " value '", stem, "' must be a valid ASCII slug ([a-z0-9_-]+, 1..", max_slug_length, " chars)." });
 			}
 		}
 
@@ -450,27 +584,29 @@ namespace manaclub::world
 						std::string(rules::to_string(*source.trigger_event)) + "'"
 					: "Pack '" + pack_id + "' card '" + entity_id + "'");
 
-			const auto err = [&](std::string sub_field, std::string msg)
+			const auto err = [&](std::string_view suffix, std::initializer_list<DiagPiece> parts)
 			{
+				std::string sub_field = field;
+				sub_field.append(suffix);
+				std::string msg = context;
+				append_diag_pieces(msg, parts);
 				add_diag(
 					out,
 					PackDiagnosticSeverity::error,
 					source.file,
 					entity_id,
-					std::move(sub_field),
-					std::move(msg));
+					sub_field,
+					msg);
 			};
 
 			if (effect.use_x && !source.allow_use_x)
 			{
-				err(
-					field + ".use_x",
-					context + " cannot set 'use_x=true' unless card has 'has_x_cost=true' on a cast spell effect.");
+				err(".use_x", { " cannot set 'use_x=true' unless card has 'has_x_cost=true' on a cast spell effect." });
 			}
 
 			if (!source.is_trigger && effect.target == rules::EffectTarget::self)
 			{
-				err(field + ".target", context + " non-trigger spell cannot use target 'self'.");
+				err(".target", { " non-trigger spell cannot use target 'self'." });
 			}
 			if (source.is_trigger &&
 				(source.trigger_event == rules::TriggerEvent::when_cast_self ||
@@ -478,23 +614,19 @@ namespace manaclub::world
 					source.trigger_event == rules::TriggerEvent::when_leaves_battlefield) &&
 				effect.target == rules::EffectTarget::self)
 			{
-				err(field + ".target", context + " cannot use target 'self'.");
+				err(".target", { " cannot use target 'self'." });
 			}
 
 			if (effect.kind != rules::EffectKind::create_tokens &&
 				!effect.token_card_id.empty())
 			{
-				err(
-					field + ".token_id",
-					context + " cannot specify 'token_id' unless kind is 'create_tokens'.");
+				err(".token_id", { " cannot specify 'token_id' unless kind is 'create_tokens'." });
 			}
 
 			if (effect.kind != rules::EffectKind::add_mana &&
 				effect.mana_color.has_value())
 			{
-				err(
-					field + ".mana_color",
-					context + " cannot specify 'mana_color' unless kind is 'add_mana'.");
+				err(".mana_color", { " cannot specify 'mana_color' unless kind is 'add_mana'." });
 			}
 
 			const bool is_token_spawn =
@@ -502,18 +634,14 @@ namespace manaclub::world
 				effect.kind == rules::EffectKind::create_token_copy;
 			if (!is_token_spawn && (effect.enters_tapped || effect.haste || effect.sacrifice_at_end_step))
 			{
-				err(
-					field,
-					context + " cannot specify 'enters_tapped', 'haste', or 'sacrifice_at_end_step' "
-						"unless kind is 'create_tokens' or 'create_token_copy'.");
+				err("", { " cannot specify 'enters_tapped', 'haste', or 'sacrifice_at_end_step' "
+						"unless kind is 'create_tokens' or 'create_token_copy'." });
 			}
 			if (effect.kind != rules::EffectKind::buff_until_eot &&
 				effect.kind != rules::EffectKind::add_keyword_counter &&
 				!effect.grants_keywords.empty())
 			{
-				err(
-					field + ".grants_keywords",
-					context + " cannot specify 'grants_keywords' unless kind is 'buff_until_eot' or 'add_keyword_counter'.");
+				err(".grants_keywords", { " cannot specify 'grants_keywords' unless kind is 'buff_until_eot' or 'add_keyword_counter'." });
 			}
 
 			switch (effect.kind)
@@ -525,54 +653,37 @@ namespace manaclub::world
 			case rules::EffectKind::add_charge_counters:
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(
-						field + ".amount",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' requires amount >= 1.");
+					err(".amount", { " '", rules::to_string(effect.kind), "' requires amount >= 1." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(
-						field + ".amount",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' requires amount >= 0.");
+					err(".amount", { " '", rules::to_string(effect.kind), "' requires amount >= 0." });
 				}
 				if (effect.target == rules::EffectTarget::any)
 				{
-					err(
-						field + ".target",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' cannot use target 'any'.");
+					err(".target", { " '", rules::to_string(effect.kind), "' cannot use target 'any'." });
 				}
 				break;
 			case rules::EffectKind::add_keyword_counter:
 				if (effect.grants_keywords.empty())
 				{
-					err(
-						field + ".grants_keywords",
-						context + " 'add_keyword_counter' requires non-empty 'grants_keywords'.");
+					err(".grants_keywords", { " 'add_keyword_counter' requires non-empty 'grants_keywords'." });
 				}
 				if (effect.target == rules::EffectTarget::any)
 				{
-					err(
-						field + ".target",
-						context + " 'add_keyword_counter' cannot use target 'any'.");
+					err(".target", { " 'add_keyword_counter' cannot use target 'any'." });
 				}
 				break;
 			case rules::EffectKind::prevent_combat_damage:
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(
-						field + ".target",
-						context + " 'prevent_combat_damage' must use default target.");
+					err(".target", { " 'prevent_combat_damage' must use default target." });
 				}
 				break;
 			case rules::EffectKind::deal_damage:
 				if (effect.target == rules::EffectTarget::self)
 				{
-					err(
-						field + ".target",
-						context + " 'deal_damage' cannot use target 'self'.");
+					err(".target", { " 'deal_damage' cannot use target 'self'." });
 				}
 				[[fallthrough]];
 			case rules::EffectKind::deal_damage_all:
@@ -582,37 +693,31 @@ namespace manaclub::world
 			case rules::EffectKind::discard_opponent:
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(
-						field + ".amount",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' requires amount >= 1.");
+					err(".amount", { " '", rules::to_string(effect.kind), "' requires amount >= 1." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(
-						field + ".amount",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' requires amount >= 0.");
+					err(".amount", { " '", rules::to_string(effect.kind), "' requires amount >= 0." });
 				}
 				break;
 			case rules::EffectKind::scry:
 				if (!effect.use_x && (effect.amount < 1 || effect.amount > 5))
 				{
-					err(field + ".amount", context + " 'scry' requires amount in [1, 5].");
+					err(".amount", { " 'scry' requires amount in [1, 5]." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'scry' requires amount >= 0.");
+					err(".amount", { " 'scry' requires amount >= 0." });
 				}
 				break;
 			case rules::EffectKind::add_mana:
 				if (effect.amount < 1)
 				{
-					err(field + ".amount", context + " 'add_mana' requires amount >= 1.");
+					err(".amount", { " 'add_mana' requires amount >= 1." });
 				}
 				if (!effect.mana_color.has_value())
 				{
-					err(field + ".mana_color", context + " 'add_mana' requires 'mana_color'.");
+					err(".mana_color", { " 'add_mana' requires 'mana_color'." });
 				}
 				break;
 			case rules::EffectKind::bounce_creature:
@@ -620,47 +725,37 @@ namespace manaclub::world
 				if (effect.target == rules::EffectTarget::any ||
 					effect.target == rules::EffectTarget::self)
 				{
-					err(
-						field + ".target",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' cannot use target '" +
-							std::string(rules::to_string(effect.target)) + "'.");
+					err(".target", { " '", rules::to_string(effect.kind), "' cannot use target '", rules::to_string(effect.target), "'." });
 				}
 				break;
 			case rules::EffectKind::reanimate_creature:
 			case rules::EffectKind::return_from_graveyard:
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(
-						field + ".target",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' must use default target.");
+					err(".target", { " '", rules::to_string(effect.kind), "' must use default target." });
 				}
 				break;
 			case rules::EffectKind::create_tokens:
 			{
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(field + ".amount", context + " 'create_tokens' requires amount >= 1.");
+					err(".amount", { " 'create_tokens' requires amount >= 1." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'create_tokens' requires amount >= 0.");
+					err(".amount", { " 'create_tokens' requires amount >= 0." });
 				}
 				if (effect.amount > max_tokens_per_effect)
 				{
-					err(
-						field + ".amount",
-						context + " 'create_tokens' amount " + std::to_string(effect.amount) +
-							" exceeds max_tokens_per_effect (" + std::to_string(max_tokens_per_effect) + ").");
+					err(".amount", { " 'create_tokens' amount ", effect.amount, " exceeds max_tokens_per_effect (", max_tokens_per_effect, ")." });
 				}
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(field + ".target", context + " 'create_tokens' must use default target.");
+					err(".target", { " 'create_tokens' must use default target." });
 				}
 				if (effect.token_card_id.empty())
 				{
-					err(field + ".token_id", context + " 'create_tokens' requires non-empty 'token_id'.");
+					err(".token_id", { " 'create_tokens' requires non-empty 'token_id'." });
 				}
 				else
 				{
@@ -668,18 +763,11 @@ namespace manaclub::world
 					const auto found = card_map.find(effect.token_card_id);
 					if (found == card_map.end())
 					{
-						err(
-							field + ".token_id",
-							context + " 'create_tokens' references unknown token_id '" +
-								effect.token_card_id + "'.");
+						err(".token_id", { " 'create_tokens' references unknown token_id '", effect.token_card_id, "'." });
 					}
 					else if (!found->second->is_token || !is_token_allowed_type(*found->second))
 					{
-						err(
-							field + ".token_id",
-							context + " 'create_tokens' token_id '" +
-								effect.token_card_id +
-								"' must reference a creature, artifact, or non-aura enchantment card with is_token=true.");
+						err(".token_id", { " 'create_tokens' token_id '", effect.token_card_id, "' must reference a creature, artifact, or non-aura enchantment card with is_token=true." });
 					}
 				}
 				break;
@@ -688,18 +776,15 @@ namespace manaclub::world
 			{
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(field + ".amount", context + " 'create_token_copy' requires amount >= 1.");
+					err(".amount", { " 'create_token_copy' requires amount >= 1." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'create_token_copy' requires amount >= 0.");
+					err(".amount", { " 'create_token_copy' requires amount >= 0." });
 				}
 				if (effect.amount > max_tokens_per_effect)
 				{
-					err(
-						field + ".amount",
-						context + " 'create_token_copy' amount " + std::to_string(effect.amount) +
-							" exceeds max_tokens_per_effect (" + std::to_string(max_tokens_per_effect) + ").");
+					err(".amount", { " 'create_token_copy' amount ", effect.amount, " exceeds max_tokens_per_effect (", max_tokens_per_effect, ")." });
 				}
 				break;
 			}
@@ -707,89 +792,70 @@ namespace manaclub::world
 				if (effect.target == rules::EffectTarget::any ||
 					effect.target == rules::EffectTarget::self)
 				{
-					err(
-						field + ".target",
-						context + " 'exile_creature' cannot use target '" +
-							std::string(rules::to_string(effect.target)) + "'.");
+					err(".target", { " 'exile_creature' cannot use target '", rules::to_string(effect.target), "'." });
 				}
 				break;
 			case rules::EffectKind::counter_spell:
 			case rules::EffectKind::destroy_all_creatures:
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(
-						field + ".target",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' must use default target.");
+					err(".target", { " '", rules::to_string(effect.kind), "' must use default target." });
 				}
 				break;
 			case rules::EffectKind::drain_life:
 				if (!effect.use_x && effect.amount < 1)
 				{
-					err(field + ".amount", context + " 'drain_life' requires amount >= 1.");
+					err(".amount", { " 'drain_life' requires amount >= 1." });
 				}
 				if (effect.use_x && effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'drain_life' requires amount >= 0.");
+					err(".amount", { " 'drain_life' requires amount >= 0." });
 				}
 				break;
 			case rules::EffectKind::fight:
 				if (effect.target == rules::EffectTarget::any ||
 					effect.target == rules::EffectTarget::self)
 				{
-					err(
-						field + ".target",
-						context + " 'fight' cannot use target '" +
-							std::string(rules::to_string(effect.target)) + "'.");
+					err(".target", { " 'fight' cannot use target '", rules::to_string(effect.target), "'." });
 				}
 				if (!source.is_spell)
 				{
 					if (source.is_emblem)
 					{
-						err(
-							field,
-							context + " 'fight' cannot be used on emblem triggers (no source creature).");
+						err("", { " 'fight' cannot be used on emblem triggers (no source creature)." });
 					}
 					else if (source.sacrifice_self)
 					{
-						err(
-							field,
-							context + " 'fight' cannot be used on activated abilities with 'sacrifice_self=true' (source leaves battlefield before resolution).");
+						err("", { " 'fight' cannot be used on activated abilities with 'sacrifice_self=true' (source leaves battlefield before resolution)." });
 					}
 					else if (source.is_trigger &&
 						(source.trigger_event == rules::TriggerEvent::when_cast_self ||
 							source.trigger_event == rules::TriggerEvent::when_dies ||
 							source.trigger_event == rules::TriggerEvent::when_leaves_battlefield))
 					{
-						err(
-							field,
-							context + " 'fight' cannot be used on off-battlefield trigger '" +
-								std::string(rules::to_string(*source.trigger_event)) + "'.");
+						err("", { " 'fight' cannot be used on off-battlefield trigger '", rules::to_string(*source.trigger_event), "'." });
 					}
 					else if (source.card_type.has_value() &&
 						*source.card_type != rules::CardType::creature)
 					{
-						err(
-							field,
-							context + " 'fight' on non-spell sources requires a creature card (got '" +
-								std::string(rules::to_string(*source.card_type)) + "').");
+						err("", { " 'fight' on non-spell sources requires a creature card (got '", rules::to_string(*source.card_type), "')." });
 					}
 				}
 				break;
 			case rules::EffectKind::opponent_sacrifices:
 				if (effect.amount < 0)
 				{
-					err(field + ".amount", context + " 'opponent_sacrifices' requires amount >= 0.");
+					err(".amount", { " 'opponent_sacrifices' requires amount >= 0." });
 				}
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(field + ".target", context + " 'opponent_sacrifices' must use default target.");
+					err(".target", { " 'opponent_sacrifices' must use default target." });
 				}
 				break;
 			case rules::EffectKind::fetch_basic_land:
 				if (effect.target != rules::EffectTarget::default_target)
 				{
-					err(field + ".target", context + " 'fetch_basic_land' must use default target.");
+					err(".target", { " 'fetch_basic_land' must use default target." });
 				}
 				break;
 			case rules::EffectKind::destroy_creature:
@@ -797,19 +863,13 @@ namespace manaclub::world
 				if (effect.target == rules::EffectTarget::any ||
 					effect.target == rules::EffectTarget::self)
 				{
-					err(
-						field + ".target",
-						context + " '" + std::string(rules::to_string(effect.kind)) +
-							"' cannot use target '" +
-							std::string(rules::to_string(effect.target)) + "'.");
+					err(".target", { " '", rules::to_string(effect.kind), "' cannot use target '", rules::to_string(effect.target), "'." });
 				}
 				break;
 			case rules::EffectKind::buff_until_eot:
 				if (effect.target == rules::EffectTarget::any)
 				{
-					err(
-						field + ".target",
-						context + " 'buff_until_eot' cannot use target 'any'.");
+					err(".target", { " 'buff_until_eot' cannot use target 'any'." });
 				}
 				break;
 			case rules::EffectKind::none:
@@ -833,16 +893,12 @@ namespace manaclub::world
 				const rules::SpellEffect& eff = effects[i];
 				if (eff.kind == rules::EffectKind::none)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						source.file,
 						entity_id,
 						field_label + "[" + std::to_string(i) + "].kind",
-						"Pack '" + pack_id + "' " +
-							(source.is_emblem ? "NPC '" : "card '") + entity_id + "' " +
-							field_label + "[" + std::to_string(i) +
-							"] cannot have kind 'none'.");
+						{ (source.is_emblem ? "NPC '" : "card '"), entity_id, "' ", field_label, "[", i, "] cannot have kind 'none'." });
 				}
 				collect_effect_diagnostics(
 					out,
@@ -860,15 +916,12 @@ namespace manaclub::world
 			}
 			if (targeted_count > 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					source.file,
 					entity_id,
 					field_label,
-					"Pack '" + pack_id + "' " +
-						(source.is_emblem ? "NPC '" : "card '") + entity_id + "' " + field_label +
-						" allows at most one targeted sub-effect.");
+					{ (source.is_emblem ? "NPC '" : "card '"), entity_id, "' ", field_label, " allows at most one targeted sub-effect." });
 			}
 		}
 
@@ -897,14 +950,13 @@ namespace manaclub::world
 			const auto found = inventory.sprite_frames.find(sheet_stem);
 			if (found == inventory.sprite_frames.end())
 			{
-				add_diag(
+				add_diag_parts(
 					out,
 					PackDiagnosticSeverity::warning,
 					sheet_file,
 					sheet_stem,
 					sheet_field,
-					"Sprite sheet '" + sheet_file + "' referenced by art_sheets." +
-						sheet_field + " was not found.");
+					{ "Sprite sheet '", sheet_file, "' referenced by art_sheets.", sheet_field, " was not found." });
 				return;
 			}
 
@@ -913,13 +965,13 @@ namespace manaclub::world
 			{
 				if (!available.contains(frame_name))
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						sheet_file,
 						entity_id,
 						sheet_field,
-						"Missing sprite frame '" + frame_name + "' in '" + sheet_file + "'.");
+						{ "Missing sprite frame '", frame_name, "' in '", sheet_file, "'." });
 				}
 			}
 
@@ -953,13 +1005,13 @@ namespace manaclub::world
 				{
 					if (!usage.referenced_frames.contains(frame_name))
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							sheet_file,
 							frame_name,
 							usage.first_field,
-							"Unused sprite frame '" + frame_name + "' in '" + sheet_file + "'.");
+							{ "Unused sprite frame '", frame_name, "' in '", sheet_file, "'." });
 					}
 				}
 			}
@@ -981,28 +1033,21 @@ namespace manaclub::world
 				(pred.metric == PredicateMetric::defeat_club && !pred.club_id.empty());
 			if (is_boolean_snapshot && pred.min_value > 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".min_value",
-					"Pack '" + pack_id + "' '" + entity_id + "' " + field_prefix +
-						" metric '" + std::string(to_string(pred.metric)) +
-						"' evaluates to 0 or 1 and cannot require min_value (" +
-						std::to_string(pred.min_value) + ") > 1.");
+					{ "'", entity_id, "' ", field_prefix, " metric '", to_string(pred.metric), "' evaluates to 0 or 1 and cannot require min_value (", pred.min_value, ") > 1." });
 			}
 			else if (pred.metric == PredicateMetric::collection_percent && pred.min_value > 100)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".min_value",
-					"Pack '" + pack_id + "' '" + entity_id + "' " + field_prefix +
-						" metric 'collection_percent' cannot require min_value (" +
-						std::to_string(pred.min_value) + ") > 100.");
+					{ "'", entity_id, "' ", field_prefix, " metric 'collection_percent' cannot require min_value (", pred.min_value, ") > 100." });
 			}
 		}
 
@@ -1053,29 +1098,21 @@ namespace manaclub::world
 			}
 			if (creature_slots > max_creature_slots)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					std::string(side_name) + ".battlefield",
-					"Pack '" + pack_id + "' '" + entity_id + "' " + side_name +
-						".battlefield uses " + std::to_string(creature_slots) +
-						" creature slots (max_creature_slots is " +
-						std::to_string(max_creature_slots) + ").");
+					{ "'", entity_id, "' ", side_name, ".battlefield uses ", creature_slots, " creature slots (max_creature_slots is ", max_creature_slots, ")." });
 			}
 			if (support_slots > max_support_slots)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					std::string(side_name) + ".battlefield",
-					"Pack '" + pack_id + "' '" + entity_id + "' " + side_name +
-						".battlefield uses " + std::to_string(support_slots) +
-						" non-equipment unattached support slots (max_support_slots is " +
-						std::to_string(max_support_slots) + ").");
+					{ "'", entity_id, "' ", side_name, ".battlefield uses ", support_slots, " non-equipment unattached support slots (max_support_slots is ", max_support_slots, ")." });
 			}
 		}
 
@@ -1092,69 +1129,57 @@ namespace manaclub::world
 		{
 			if (pred.min_value < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".min_value",
-					"Pack '" + pack_id + "' '" + entity_id + "' " +
-						field_prefix + ".min_value must be >= 1.");
+					{ "'", entity_id, "' ", field_prefix, ".min_value must be >= 1." });
 			}
 			if (!pred.club_id.empty() && !club_ids.contains(pred.club_id))
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".club_id",
-					"Pack '" + pack_id + "' '" + entity_id + "' references unknown club_id '" +
-						pred.club_id + "'.");
+					{ "'", entity_id, "' references unknown club_id '", pred.club_id, "'." });
 			}
 			if (!pred.npc_id.empty() && !npc_ids.contains(pred.npc_id))
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".npc_id",
-					"Pack '" + pack_id + "' '" + entity_id + "' references unknown npc_id '" +
-						pred.npc_id + "'.");
+					{ "'", entity_id, "' references unknown npc_id '", pred.npc_id, "'." });
 			}
 			if (!pred.puzzle_id.empty() && !puzzle_ids.contains(pred.puzzle_id))
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".puzzle_id",
-					"Pack '" + pack_id + "' '" + entity_id + "' references unknown puzzle_id '" +
-						pred.puzzle_id + "'.");
+					{ "'", entity_id, "' references unknown puzzle_id '", pred.puzzle_id, "'." });
 			}
 			if (pred.metric == PredicateMetric::win_with_color && !pred.color.has_value())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".color",
-					"Pack '" + pack_id + "' '" + entity_id + "' " +
-						field_prefix + " metric 'win_with_color' requires 'color'.");
+					{ "'", entity_id, "' ", field_prefix, " metric 'win_with_color' requires 'color'." });
 			}
 			if (pred.metric == PredicateMetric::win_with_subtype && pred.subtype.empty())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					file,
 					entity_id,
 					field_prefix + ".subtype",
-					"Pack '" + pack_id + "' '" + entity_id + "' " +
-						field_prefix + " metric 'win_with_subtype' requires non-empty 'subtype'.");
+					{ "'", entity_id, "' ", field_prefix, " metric 'win_with_subtype' requires non-empty 'subtype'." });
 			}
 		}
 
@@ -1177,15 +1202,12 @@ namespace manaclub::world
 			{
 				if (!hex.empty() && !is_valid_hex_string(hex))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						field,
-						"Pack '" + pack_id + "' club '" + club.id + "' " + field +
-							" value '" + std::string(hex) +
-							"' must be RRGGBB or RRGGBBAA without '#'.");
+						{ "club '", club.id, "' ", field, " value '", hex, "' must be RRGGBB or RRGGBBAA without '#'." });
 				}
 			}
 			validate_asset_slug(
@@ -1201,27 +1223,21 @@ namespace manaclub::world
 				if (slot.x < 0 || slot.x >= room_grid_width ||
 					slot.y < 0 || slot.y >= room_grid_height)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						field,
-						"Pack '" + pack_id + "' club '" + club.id + "' " + field +
-							" (" + std::to_string(slot.x) + "," + std::to_string(slot.y) +
-							") is out of 9x8 bounds.");
+						{ "club '", club.id, "' ", field, " (", slot.x, ",", slot.y, ") is out of 9x8 bounds." });
 				}
 				if (!slot_positions.emplace(slot.x, slot.y).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						field,
-						"Pack '" + pack_id + "' club '" + club.id + "' " + field +
-							" duplicates coordinate (" + std::to_string(slot.x) + "," +
-							std::to_string(slot.y) + ").");
+						{ "club '", club.id, "' ", field, " duplicates coordinate (", slot.x, ",", slot.y, ")." });
 				}
 			}
 
@@ -1231,30 +1247,24 @@ namespace manaclub::world
 			}
 			if (static_cast<int>(room.grid.size()) != room_grid_height)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					"clubs.json",
 					club.id,
 					"room.grid",
-					"Pack '" + pack_id + "' club '" + club.id + "' room.grid must have " +
-						std::to_string(room_grid_height) + " rows (got " +
-						std::to_string(room.grid.size()) + ").");
+					{ "club '", club.id, "' room.grid must have ", room_grid_height, " rows (got ", room.grid.size(), ")." });
 				return std::nullopt;
 			}
 			for (int y = 0; y < room_grid_height; ++y)
 			{
 				if (static_cast<int>(room.grid[static_cast<std::size_t>(y)].size()) != room_grid_width)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						"room.grid",
-						"Pack '" + pack_id + "' club '" + club.id + "' room.grid row " +
-							std::to_string(y) + " must have " + std::to_string(room_grid_width) +
-							" columns.");
+						{ "club '", club.id, "' room.grid row ", y, " must have ", room_grid_width, " columns." });
 					return std::nullopt;
 				}
 			}
@@ -1282,15 +1292,12 @@ namespace manaclub::world
 					if (ch != '.' && ch != 'C' && ch != '#' && ch != 'T' &&
 						ch != 'D' && ch != 'P' && ch != 'S' && ch != 'N')
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack_id,
 							"clubs.json",
 							club.id,
 							"room.grid",
-							"Pack '" + pack_id + "' club '" + club.id +
-								"' room.grid contains invalid tile '" + std::string(1, ch) +
-								"' at (" + std::to_string(x) + "," + std::to_string(y) + ").");
+							{ "club '", club.id, "' room.grid contains invalid tile '", std::string(1, ch), "' at (", x, ",", y, ")." });
 					}
 					if (ch == 'D' && door_start.first < 0)
 					{
@@ -1305,14 +1312,12 @@ namespace manaclub::world
 
 			if (door_start.first < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack_id,
 					"clubs.json",
 					club.id,
 					"room.grid",
-					"Pack '" + pack_id + "' club '" + club.id +
-						"' room.grid must contain at least one door 'D' tile.");
+					{ "club '", club.id, "' room.grid must contain at least one door 'D' tile." });
 				return std::nullopt;
 			}
 
@@ -1374,16 +1379,12 @@ namespace manaclub::world
 					if ((ch == 'D' || ch == 'P' || ch == 'N' || ch == 'S') &&
 						!is_room_reachable_or_adjacent(visited, x, y))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack_id,
 							"clubs.json",
 							club.id,
 							"room.grid",
-							"Pack '" + pack_id + "' club '" + club.id +
-								"' room.grid tile '" + std::string(1, ch) + "' at (" +
-								std::to_string(x) + "," + std::to_string(y) +
-								") is unreachable from door 'D'.");
+							{ "club '", club.id, "' room.grid tile '", std::string(1, ch), "' at (", x, ",", y, ") is unreachable from door 'D'." });
 					}
 				}
 			}
@@ -1399,29 +1400,21 @@ namespace manaclub::world
 				const char ch = tile_at(slot.x, slot.y);
 				if (ch == 'D')
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						"room.npc_slots[" + std::to_string(si) + "]",
-						"Pack '" + pack_id + "' club '" + club.id +
-							"' room.npc_slots[" + std::to_string(si) + "] at (" +
-							std::to_string(slot.x) + "," + std::to_string(slot.y) +
-							") cannot occupy door tile 'D'.");
+						{ "club '", club.id, "' room.npc_slots[", si, "] at (", slot.x, ",", slot.y, ") cannot occupy door tile 'D'." });
 				}
 				else if (!is_npc_slot_tile(ch) || !is_room_reachable_or_adjacent(visited, slot.x, slot.y))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						"room.npc_slots[" + std::to_string(si) + "]",
-						"Pack '" + pack_id + "' club '" + club.id +
-							"' room.npc_slots[" + std::to_string(si) + "] at (" +
-							std::to_string(slot.x) + "," + std::to_string(slot.y) +
-							") is blocked or unreachable from door 'D'.");
+						{ "club '", club.id, "' room.npc_slots[", si, "] at (", slot.x, ",", slot.y, ") is blocked or unreachable from door 'D'." });
 				}
 			}
 
@@ -1437,16 +1430,12 @@ namespace manaclub::world
 				}
 				if (!is_room_reachable_or_adjacent(visited, prop.x, prop.y))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack_id,
 						"clubs.json",
 						club.id,
 						"props[" + std::to_string(pi) + "]",
-						"Pack '" + pack_id + "' club '" + club.id +
-							"' solid prop '" + prop.id + "' at (" +
-							std::to_string(prop.x) + "," + std::to_string(prop.y) +
-							") is unreachable from door 'D'.");
+						{ "club '", club.id, "' solid prop '", prop.id, "' at (", prop.x, ",", prop.y, ") is unreachable from door 'D'." });
 				}
 			}
 
@@ -1461,14 +1450,12 @@ namespace manaclub::world
 		{
 			if (pack.schema_version != 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"schema_version",
-					"Pack '" + pack.id + "' has unsupported schema_version " +
-						std::to_string(pack.schema_version) + " (expected 1).");
+					{ "has unsupported schema_version ", pack.schema_version, " (expected 1)." });
 			}
 			if (pack.id.empty())
 			{
@@ -1476,111 +1463,98 @@ namespace manaclub::world
 			}
 			else if (!is_valid_slug(pack.id))
 			{
-				add_diag(
+				add_diag_parts(
 					out,
 					PackDiagnosticSeverity::error,
 					"pack.json",
 					pack.id,
 					"id",
-					"Pack 'id' value '" + pack.id +
-						"' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-						std::to_string(max_slug_length) + " chars; '.', '..', '/', '\\', ':' forbidden).");
+					{ "Pack 'id' value '", pack.id, "' must be a valid ASCII slug ([a-z0-9_-]+, 1..", max_slug_length, " chars; '.', '..', '/', '\\', ':' forbidden)." });
 			}
 			if (pack.display_name.empty())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"display_name",
-					"Pack '" + pack.id + "' 'display_name' must not be empty.");
+					{ "'display_name' must not be empty." });
 			}
 			if (pack.currency_name.empty())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"currency_name",
-					"Pack '" + pack.id + "' 'currency_name' must not be empty.");
+					{ "'currency_name' must not be empty." });
 			}
 			if (pack.min_deck_size < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"min_deck_size",
-					"Pack '" + pack.id + "' 'min_deck_size' must be >= 1.");
+					{ "'min_deck_size' must be >= 1." });
 			}
 			else if (pack.min_deck_size > max_total_deck_cards_cap)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"min_deck_size",
-					"Pack '" + pack.id + "' 'min_deck_size' (" +
-						std::to_string(pack.min_deck_size) +
-						") must be <= " + std::to_string(max_total_deck_cards_cap) + ".");
+					{ "'min_deck_size' (", pack.min_deck_size, ") must be <= ", max_total_deck_cards_cap, "." });
 			}
 			if (pack.max_copies_per_card < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"max_copies_per_card",
-					"Pack '" + pack.id + "' 'max_copies_per_card' must be >= 1.");
+					{ "'max_copies_per_card' must be >= 1." });
 			}
 			if (pack.max_creature_slots < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"max_creature_slots",
-					"Pack '" + pack.id + "' 'max_creature_slots' must be >= 1.");
+					{ "'max_creature_slots' must be >= 1." });
 			}
 			if (pack.max_support_slots < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"max_support_slots",
-					"Pack '" + pack.id + "' 'max_support_slots' must be >= 1.");
+					{ "'max_support_slots' must be >= 1." });
 			}
 			if (pack.duplicate_refund.common < 0 ||
 				pack.duplicate_refund.uncommon < 0 ||
 				pack.duplicate_refund.rare < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"duplicate_refund",
-					"Pack '" + pack.id + "' 'duplicate_refund' values must be >= 0.");
+					{ "'duplicate_refund' values must be >= 0." });
 			}
 			if (pack.singles_pricing.common < 1 ||
 				pack.singles_pricing.uncommon < 1 ||
 				pack.singles_pricing.rare < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"singles_pricing",
-					"Pack '" + pack.id + "' 'singles_pricing' values must be >= 1.");
+					{ "'singles_pricing' values must be >= 1." });
 			}
 			{
 				const std::array<std::tuple<const char*, int, int>, 3> refund_vs_singles = {{
@@ -1592,16 +1566,12 @@ namespace manaclub::world
 				{
 					if (refund_val >= 0 && single_val >= 1 && refund_val >= single_val)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							pack.id,
 							std::string("duplicate_refund.") + rarity_name,
-							"Pack '" + pack.id + "' 'duplicate_refund." + rarity_name +
-								"' (" + std::to_string(refund_val) +
-								") must be < singles_pricing." + rarity_name +
-								" (" + std::to_string(single_val) + ").");
+							{ "'duplicate_refund.", rarity_name, "' (", refund_val, ") must be < singles_pricing.", rarity_name, " (", single_val, ")." });
 					}
 				}
 			}
@@ -1612,13 +1582,12 @@ namespace manaclub::world
 				pack.crafting_shards.cost_uncommon < 0 ||
 				pack.crafting_shards.cost_rare < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"crafting_shards",
-					"Pack '" + pack.id + "' 'crafting_shards' values must be >= 0.");
+					{ "'crafting_shards' values must be >= 0." });
 			}
 			{
 				const std::array<std::tuple<const char*, int, int>, 3> shard_pairs = {{
@@ -1630,91 +1599,80 @@ namespace manaclub::world
 				{
 					if (cost_val > 0 && cost_val <= refund_val)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							pack.id,
 							std::string("crafting_shards.cost_") + rarity_name,
-							"Pack '" + pack.id + "' 'crafting_shards.cost_" + rarity_name +
-								"' (" + std::to_string(cost_val) +
-								") must be > refund_" + rarity_name +
-								" (" + std::to_string(refund_val) + ").");
+							{ "'crafting_shards.cost_", rarity_name, "' (", cost_val, ") must be > refund_", rarity_name, " (", refund_val, ")." });
 					}
 				}
 			}
 			if (pack.shop_deals.deal_count < 0 || pack.shop_deals.deal_count > 8)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"shop_deals.deal_count",
-					"Pack '" + pack.id + "' 'shop_deals.deal_count' must be in [0, 8].");
+					{ "'shop_deals.deal_count' must be in [0, 8]." });
 			}
 			if (pack.shop_deals.discount_percent < 0 || pack.shop_deals.discount_percent > 90)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"shop_deals.discount_percent",
-					"Pack '" + pack.id + "' 'shop_deals.discount_percent' must be in [0, 90].");
+					{ "'shop_deals.discount_percent' must be in [0, 90]." });
 			}
 			if (pack.shop_deals.refresh_interval_duels < 1)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"shop_deals.refresh_interval_duels",
-					"Pack '" + pack.id + "' 'shop_deals.refresh_interval_duels' must be >= 1.");
+					{ "'shop_deals.refresh_interval_duels' must be >= 1." });
 			}
 			if (pack.shop_deals.reroll_cost < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"shop_deals.reroll_cost",
-					"Pack '" + pack.id + "' 'shop_deals.reroll_cost' must be >= 0.");
+					{ "'shop_deals.reroll_cost' must be >= 0." });
 			}
 			else if (pack.shop_deals.deal_count > 0 && pack.shop_deals.reroll_cost == 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"shop_deals.reroll_cost",
-					"Pack '" + pack.id + "' 'shop_deals.reroll_cost' must be >= 1 when shop_deals.deal_count > 0.");
+					{ "'shop_deals.reroll_cost' must be >= 1 when shop_deals.deal_count > 0." });
 			}
 			if (pack.foil_pricing.common < 0 ||
 				pack.foil_pricing.uncommon < 0 ||
 				pack.foil_pricing.rare < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"foil_pricing",
-					"Pack '" + pack.id + "' 'foil_pricing' values must be >= 0.");
+					{ "'foil_pricing' values must be >= 0." });
 			}
 			if (pack.limited_entry_fees.keeper_draft_fee < 0 ||
 				pack.limited_entry_fees.keeper_sealed_fee < 0)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"limited_entry_fees",
-					"Pack '" + pack.id + "' 'limited_entry_fees' values must be >= 0.");
+					{ "'limited_entry_fees' values must be >= 0." });
 			}
 			else
 			{
@@ -1724,16 +1682,12 @@ namespace manaclub::world
 				if (draft_ev > 0 &&
 					static_cast<std::int64_t>(pack.limited_entry_fees.keeper_draft_fee) <= draft_ev)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::warning,
+					add_pack_warn(
+						out, pack.id,
 						"pack.json",
 						pack.id,
 						"limited_entry_fees.keeper_draft_fee",
-						"Pack '" + pack.id + "' 'limited_entry_fees.keeper_draft_fee' (" +
-							std::to_string(pack.limited_entry_fees.keeper_draft_fee) +
-							") should exceed standard Keeper Draft full-playset liquidation EV (" +
-							std::to_string(draft_ev) + ").");
+						{ "'limited_entry_fees.keeper_draft_fee' (", pack.limited_entry_fees.keeper_draft_fee, ") should exceed standard Keeper Draft full-playset liquidation EV (", draft_ev, ")." });
 				}
 				constexpr int sealed_subpack_count = 3;
 				const BoosterDef std_sealed = make_standard_limited_pool_shape(
@@ -1742,16 +1696,12 @@ namespace manaclub::world
 				if (sealed_ev > 0 &&
 					static_cast<std::int64_t>(pack.limited_entry_fees.keeper_sealed_fee) <= sealed_ev)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::warning,
+					add_pack_warn(
+						out, pack.id,
 						"pack.json",
 						pack.id,
 						"limited_entry_fees.keeper_sealed_fee",
-						"Pack '" + pack.id + "' 'limited_entry_fees.keeper_sealed_fee' (" +
-							std::to_string(pack.limited_entry_fees.keeper_sealed_fee) +
-							") should exceed standard Keeper Sealed full-playset liquidation EV (" +
-							std::to_string(sealed_ev) + ").");
+						{ "'limited_entry_fees.keeper_sealed_fee' (", pack.limited_entry_fees.keeper_sealed_fee, ") should exceed standard Keeper Sealed full-playset liquidation EV (", sealed_ev, ")." });
 				}
 			}
 
@@ -1772,23 +1722,21 @@ namespace manaclub::world
 
 			if (pack.palette.name.empty())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"palette.json",
 					pack.id,
 					"name",
-					"Pack '" + pack.id + "' palette 'name' must not be empty.");
+					{ "palette 'name' must not be empty." });
 			}
 			if (pack.palette.max_colors < 2 || pack.palette.max_colors > 256)
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"palette.json",
 					pack.id,
 					"max_colors",
-					"Pack '" + pack.id + "' palette 'max_colors' must be in [2, 256].");
+					{ "palette 'max_colors' must be in [2, 256]." });
 			}
 			const std::pair<const char*, std::string_view> palette_colors[] = {
 				{ "bg_hex", pack.palette.bg_hex },
@@ -1801,14 +1749,12 @@ namespace manaclub::world
 			{
 				if (!is_valid_hex_string(value))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"palette.json",
 						pack.id,
 						field,
-						"Pack '" + pack.id + "' palette '" + field + "' value '" +
-							std::string(value) + "' must be RRGGBB or RRGGBBAA without '#'.");
+						{ "palette '", field, "' value '", value, "' must be RRGGBB or RRGGBBAA without '#'." });
 				}
 			}
 
@@ -1817,228 +1763,191 @@ namespace manaclub::world
 			{
 				if (card.id.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						"",
 						"id",
-						"Pack '" + pack.id + "' contains a card with empty id.");
+						{ "contains a card with empty id." });
 				}
 				else if (!is_valid_slug(card.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"id",
-						"Pack '" + pack.id + "' card id '" + card.id +
-							"' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-							std::to_string(max_slug_length) + " chars).");
+						{ "card id '", card.id, "' must be a valid ASCII slug ([a-z0-9_-]+, 1..", max_slug_length, " chars)." });
 				}
 				if (card.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"name",
-						"Pack '" + pack.id + "' card '" + card.id + "' has empty name.");
+						{ "card '", card.id, "' has empty name." });
 				}
 				if (!card.id.empty() && !card_map.emplace(card.id, &card).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate card id '" + card.id + "'.");
+						{ "has duplicate card id '", card.id, "'." });
 				}
 				validate_asset_slug(out, pack.id, "cards.json", card.id, "art", card.art);
 				validate_mana_cost(out, pack.id, card.id, "cost", card.cost);
 				if (card.single_price < -1)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"single_price",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' 'single_price' must be >= 0 when specified (or -1 for rarity default).");
+						{ "card '", card.id, "' 'single_price' must be >= 0 when specified (or -1 for rarity default)." });
 				}
 				else if (!card.is_token && !is_basic_land(card) && card.single_price > 0)
 				{
 					const int refund_val = duplicate_refund_unit(pack, card.rarity);
 					if (refund_val >= card.single_price)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"single_price",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'single_price' (" + std::to_string(card.single_price) +
-								") must be > duplicate_refund (" + std::to_string(refund_val) + ").");
+							{ "card '", card.id, "' 'single_price' (", card.single_price, ") must be > duplicate_refund (", refund_val, ")." });
 					}
 				}
 				if (card.is_token && !is_token_allowed_type(card))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"is_token",
-						"Pack '" + pack.id + "' token card '" + card.id +
-							"' must have type 'creature', 'artifact', or non-aura 'enchantment'.");
+						{ "token card '", card.id, "' must have type 'creature', 'artifact', or non-aura 'enchantment'." });
 				}
 				if (card.type == rules::CardType::land)
 				{
 					if (!card.produces.has_value() && card.produces_colors.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"produces",
-							"Pack '" + pack.id + "' land card '" + card.id +
-								"' must define 'produces' or non-empty 'produces_colors'.");
+							{ "land card '", card.id, "' must define 'produces' or non-empty 'produces_colors'." });
 					}
 					if (!card.cost.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"cost",
-							"Pack '" + pack.id + "' land card '" + card.id +
-								"' cannot specify a mana cost.");
+							{ "land card '", card.id, "' cannot specify a mana cost." });
 					}
 					if (card.has_x_cost)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"has_x_cost",
-							"Pack '" + pack.id + "' land card '" + card.id +
-								"' cannot set 'has_x_cost=true'.");
+							{ "land card '", card.id, "' cannot set 'has_x_cost=true'." });
 					}
 					if (card.additional_cost.kind != rules::AdditionalCostKind::none)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"additional_cost",
-							"Pack '" + pack.id + "' land card '" + card.id +
-								"' cannot specify 'additional_cost'.");
+							{ "land card '", card.id, "' cannot specify 'additional_cost'." });
 					}
 				}
 				else if (card.produces.has_value() || !card.produces_colors.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"produces",
-						"Pack '" + pack.id + "' non-land card '" + card.id +
-							"' cannot define 'produces' or 'produces_colors'.");
+						{ "non-land card '", card.id, "' cannot define 'produces' or 'produces_colors'." });
 				}
 				if (card.is_equipment && card.type != rules::CardType::artifact)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"is_equipment",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' sets 'is_equipment=true' but type is not 'artifact'.");
+						{ "card '", card.id, "' sets 'is_equipment=true' but type is not 'artifact'." });
 				}
 				if (card.is_aura && card.type != rules::CardType::enchantment)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"is_aura",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' sets 'is_aura=true' but type is not 'enchantment'.");
+						{ "card '", card.id, "' sets 'is_aura=true' but type is not 'enchantment'." });
 				}
 				validate_mana_cost(out, pack.id, card.id, "equip_cost", card.equip_cost);
 				if (!card.equip_cost.empty() && !card.is_equipment)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"equip_cost",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' cannot specify 'equip_cost' unless 'is_equipment=true'.");
+						{ "card '", card.id, "' cannot specify 'equip_cost' unless 'is_equipment=true'." });
 				}
 				if (card.grants_ward_cost < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"grants_ward_cost",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' 'grants_ward_cost' must be >= 0.");
+						{ "card '", card.id, "' 'grants_ward_cost' must be >= 0." });
 				}
 				if ((card.grants_power != 0 || card.grants_toughness != 0 ||
 						!card.grants_keywords.empty() || card.grants_ward_cost > 0 ||
 						!card.grants_protection_colors.empty()) &&
 					!card.is_equipment && !card.is_aura)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"grants",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' cannot specify 'grants_power', 'grants_toughness', 'grants_keywords', 'grants_ward_cost', or 'grants_protection_colors' unless 'is_equipment=true' or 'is_aura=true'.");
+						{ "card '", card.id, "' cannot specify 'grants_power', 'grants_toughness', 'grants_keywords', 'grants_ward_cost', or 'grants_protection_colors' unless 'is_equipment=true' or 'is_aura=true'." });
 				}
 				if (!card.protection_colors.empty() &&
 					(card.type == rules::CardType::instant ||
 						card.type == rules::CardType::sorcery))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"protection_colors",
-						"Pack '" + pack.id + "' non-permanent card '" + card.id +
-							"' cannot specify 'protection_colors'.");
+						{ "non-permanent card '", card.id, "' cannot specify 'protection_colors'." });
 				}
 				if (!card.replacements.empty() &&
 					(card.type == rules::CardType::instant ||
 						card.type == rules::CardType::sorcery))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"replacements",
-						"Pack '" + pack.id + "' non-permanent card '" + card.id +
-							"' cannot specify 'replacements'.");
+						{ "non-permanent card '", card.id, "' cannot specify 'replacements'." });
 				}
 				for (std::size_t ri = 0; ri < card.replacements.size(); ++ri)
 				{
@@ -2046,39 +1955,32 @@ namespace manaclub::world
 					const std::string rep_field = "replacements[" + std::to_string(ri) + "]";
 					if (rep.kind == rules::ReplacementKind::none)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							rep_field + ".kind",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								rep_field + ".kind must not be 'none'.");
+							{ "card '", card.id, "' ", rep_field, ".kind must not be 'none'." });
 					}
 					else if ((rep.kind == rules::ReplacementKind::enters_with_plus_counters ||
 							rep.kind == rules::ReplacementKind::prevent_next_damage) &&
 						rep.amount < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							rep_field + ".amount",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								rep_field + " '" + std::string(rules::to_string(rep.kind)) +
-								"' requires amount >= 1.");
+							{ "card '", card.id, "' ", rep_field, " '", rules::to_string(rep.kind), "' requires amount >= 1." });
 					}
 					else if (rep.amount < 0)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							rep_field + ".amount",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								rep_field + ".amount must be >= 0.");
+							{ "card '", card.id, "' ", rep_field, ".amount must be >= 0." });
 					}
 				}
 				if (card.cycling_cost.has_value())
@@ -2091,64 +1993,54 @@ namespace manaclub::world
 					if (card.type != rules::CardType::instant &&
 						card.type != rules::CardType::sorcery)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"flashback_cost",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' cannot specify 'flashback_cost' unless type is 'instant' or 'sorcery'.");
+							{ "card '", card.id, "' cannot specify 'flashback_cost' unless type is 'instant' or 'sorcery'." });
 					}
 				}
 				if (card.additional_cost.kind != rules::AdditionalCostKind::none &&
 					card.additional_cost.count < 1)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"additional_cost.count",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' 'additional_cost.count' must be >= 1.");
+						{ "card '", card.id, "' 'additional_cost.count' must be >= 1." });
 				}
 				if (card.ward_cost < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"ward_cost",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' 'ward_cost' must be >= 0.");
+						{ "card '", card.id, "' 'ward_cost' must be >= 0." });
 				}
 				else if (card.ward_cost > 0 &&
 					(card.type == rules::CardType::instant ||
 						card.type == rules::CardType::sorcery))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"ward_cost",
-						"Pack '" + pack.id + "' non-permanent card '" + card.id +
-							"' cannot specify 'ward_cost'.");
+						{ "non-permanent card '", card.id, "' cannot specify 'ward_cost'." });
 				}
 				if (card.type == rules::CardType::creature)
 				{
 					if (card.power < 0 || card.toughness < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"power",
-							"Pack '" + pack.id + "' creature card '" + card.id +
-								"' must have power >= 0 and toughness >= 1.");
+							{ "creature card '", card.id, "' must have power >= 0 and toughness >= 1." });
 					}
 				}
 			}
@@ -2163,59 +2055,49 @@ namespace manaclub::world
 				{
 					if (card.has_x_cost && card.type != rules::CardType::land)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"has_x_cost",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'has_x_cost' is only valid on instant or sorcery cards.");
+							{ "card '", card.id, "' 'has_x_cost' is only valid on instant or sorcery cards." });
 					}
 					if (!card.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"effects",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' top-level 'effects' is only valid on instant or sorcery cards.");
+							{ "card '", card.id, "' top-level 'effects' is only valid on instant or sorcery cards." });
 					}
 					if (!card.modal_options.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"modal_options",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'modal_options' is only valid on instant or sorcery cards.");
+							{ "card '", card.id, "' 'modal_options' is only valid on instant or sorcery cards." });
 					}
 					if (card.effect.kind != rules::EffectKind::none)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"effect",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' non-none 'effect' is only valid on instant or sorcery cards.");
+							{ "card '", card.id, "' non-none 'effect' is only valid on instant or sorcery cards." });
 					}
 				}
 				if (card.effect.kind != rules::EffectKind::none && !card.effects.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"effects",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' cannot specify both 'effect' and 'effects'.");
+						{ "card '", card.id, "' cannot specify both 'effect' and 'effects'." });
 				}
 				const EffectSourceContext spell_ctx{
 					card.has_x_cost, false, std::nullopt, true, false, card.type, false, "cards.json"
@@ -2231,25 +2113,21 @@ namespace manaclub::world
 				{
 					if (card.modal_options.size() < 2 || card.modal_options.size() > 4)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"modal_options",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'modal_options' must contain 0 or 2..4 entries.");
+							{ "card '", card.id, "' 'modal_options' must contain 0 or 2..4 entries." });
 					}
 					if (card.effect.kind != rules::EffectKind::none || !card.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"modal_options",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' cannot specify 'modal_options' together with top-level 'effect' or 'effects'.");
+							{ "card '", card.id, "' cannot specify 'modal_options' together with top-level 'effect' or 'effects'." });
 					}
 					for (std::size_t mi = 0; mi < card.modal_options.size(); ++mi)
 					{
@@ -2257,36 +2135,30 @@ namespace manaclub::world
 						const std::string opt_field = "modal_options[" + std::to_string(mi) + "]";
 						if (opt.label.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								opt_field + ".label",
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									opt_field + " requires non-empty 'label'.");
+								{ "card '", card.id, "' ", opt_field, " requires non-empty 'label'." });
 						}
 						if (opt.effect.kind != rules::EffectKind::none && !opt.effects.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								opt_field,
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									opt_field + " cannot specify both 'effect' and 'effects'.");
+								{ "card '", card.id, "' ", opt_field, " cannot specify both 'effect' and 'effects'." });
 						}
 						if (opt.effect.kind == rules::EffectKind::none && opt.effects.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								opt_field,
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									opt_field + " must define an effect.");
+								{ "card '", card.id, "' ", opt_field, " must define an effect." });
 						}
 						collect_effect_diagnostics(
 							out, referenced_tokens, pack.id, card.id, opt_field + ".effect",
@@ -2301,14 +2173,12 @@ namespace manaclub::world
 				{
 					if (card.type != rules::CardType::enchantment || card.is_aura)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"saga_chapters",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'saga_chapters' is only allowed on non-aura enchantments.");
+							{ "card '", card.id, "' 'saga_chapters' is only allowed on non-aura enchantments." });
 					}
 					for (std::size_t ci = 0; ci < card.saga_chapters.size(); ++ci)
 					{
@@ -2317,49 +2187,39 @@ namespace manaclub::world
 						const int expected_chapter = static_cast<int>(ci) + 1;
 						if (ch.chapter != expected_chapter)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								ch_field + ".chapter",
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									ch_field + " must have contiguous chapter " +
-									std::to_string(expected_chapter) + " (got " +
-									std::to_string(ch.chapter) + ").");
+								{ "card '", card.id, "' ", ch_field, " must have contiguous chapter ", expected_chapter, " (got ", ch.chapter, ")." });
 						}
 						if (ch.label.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								ch_field + ".label",
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									ch_field + " requires non-empty 'label'.");
+								{ "card '", card.id, "' ", ch_field, " requires non-empty 'label'." });
 						}
 						if (ch.effect.kind != rules::EffectKind::none && !ch.effects.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								ch_field,
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									ch_field + " cannot specify both 'effect' and 'effects'.");
+								{ "card '", card.id, "' ", ch_field, " cannot specify both 'effect' and 'effects'." });
 						}
 						if (ch.effect.kind == rules::EffectKind::none && ch.effects.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								ch_field,
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									ch_field + " must define an effect.");
+								{ "card '", card.id, "' ", ch_field, " must define an effect." });
 						}
 						const EffectSourceContext saga_ctx{
 							false, false, std::nullopt, false, false, card.type, false, "cards.json"
@@ -2378,26 +2238,21 @@ namespace manaclub::world
 						card.type == rules::CardType::instant ||
 						card.type == rules::CardType::sorcery))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"activated_abilities",
-						"Pack '" + pack.id + "' " + std::string(rules::to_string(card.type)) +
-							" card '" + card.id + "' cannot define 'activated_abilities'.");
+						{ rules::to_string(card.type), " card '", card.id, "' cannot define 'activated_abilities'." });
 				}
 				if (card.activated_abilities.size() > k_max_activated_abilities)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"cards.json",
 						card.id,
 						"activated_abilities",
-						"Pack '" + pack.id + "' card '" + card.id +
-							"' defines " + std::to_string(card.activated_abilities.size()) +
-							" activated abilities (max " + std::to_string(k_max_activated_abilities) + ").");
+						{ "card '", card.id, "' defines ", card.activated_abilities.size(), " activated abilities (max ", k_max_activated_abilities, ")." });
 				}
 				for (std::size_t ai = 0; ai < card.activated_abilities.size(); ++ai)
 				{
@@ -2405,73 +2260,61 @@ namespace manaclub::world
 					const std::string ab_field = "activated_abilities[" + std::to_string(ai) + "]";
 					if (ab.label.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							ab_field + ".label",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								ab_field + " requires non-empty 'label'.");
+							{ "card '", card.id, "' ", ab_field, " requires non-empty 'label'." });
 					}
 					if (ab.mana_cost.generic < 0)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							ab_field + ".mana_cost",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								ab_field + " generic mana_cost must be >= 0.");
+							{ "card '", card.id, "' ", ab_field, " generic mana_cost must be >= 0." });
 					}
 					for (const int col : ab.mana_cost.colored)
 					{
 						if (col < 0)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								ab_field + ".mana_cost",
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									ab_field + " colored mana_cost must be >= 0.");
+								{ "card '", card.id, "' ", ab_field, " colored mana_cost must be >= 0." });
 							break;
 						}
 					}
 					if (ab.charge_cost < 0)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							ab_field + ".charge_cost",
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								ab_field + ".charge_cost must be >= 0.");
+							{ "card '", card.id, "' ", ab_field, ".charge_cost must be >= 0." });
 					}
 					if (ab.effect.kind != rules::EffectKind::none && !ab.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							ab_field,
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								ab_field + " cannot specify both 'effect' and 'effects'.");
+							{ "card '", card.id, "' ", ab_field, " cannot specify both 'effect' and 'effects'." });
 					}
 					if (ab.effect.kind == rules::EffectKind::none && ab.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							ab_field,
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								ab_field + " must define an effect.");
+							{ "card '", card.id, "' ", ab_field, " must define an effect." });
 					}
 					const EffectSourceContext ab_ctx{
 						false, false, std::nullopt, false, false, card.type, ab.sacrifice_self, "cards.json"
@@ -2488,14 +2331,12 @@ namespace manaclub::world
 				{
 					if (!is_permanent_ability_host(card))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"static_buffs",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'static_buffs' is only valid on creatures or non-aura/non-equipment supports.");
+							{ "card '", card.id, "' 'static_buffs' is only valid on creatures or non-aura/non-equipment supports." });
 					}
 					for (std::size_t bi = 0; bi < card.static_buffs.size(); ++bi)
 					{
@@ -2504,15 +2345,12 @@ namespace manaclub::world
 							buff.keywords.empty() && buff.ward_delta == 0 &&
 							buff.protection_colors.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								"static_buffs[" + std::to_string(bi) + "]",
-								"Pack '" + pack.id + "' card '" + card.id +
-									"' static_buffs[" + std::to_string(bi) +
-									"] must modify power, toughness, keywords, ward_delta, or protection_colors.");
+								{ "card '", card.id, "' static_buffs[", bi, "] must modify power, toughness, keywords, ward_delta, or protection_colors." });
 						}
 					}
 				}
@@ -2521,14 +2359,12 @@ namespace manaclub::world
 				{
 					if (!is_permanent_ability_host(card))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"cost_modifiers",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'cost_modifiers' is only valid on creatures or non-aura/non-equipment supports.");
+							{ "card '", card.id, "' 'cost_modifiers' is only valid on creatures or non-aura/non-equipment supports." });
 					}
 					for (std::size_t mi = 0; mi < card.cost_modifiers.size(); ++mi)
 					{
@@ -2536,26 +2372,22 @@ namespace manaclub::world
 						const std::string mod_field = "cost_modifiers[" + std::to_string(mi) + "]";
 						if (mod.generic_delta == 0)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								mod_field + ".generic_delta",
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									mod_field + ".generic_delta must be non-zero.");
+								{ "card '", card.id, "' ", mod_field, ".generic_delta must be non-zero." });
 						}
 						if (!mod.scale_per_matching_permanent &&
 							(mod.scale_card_type.has_value() || !mod.scale_subtype.empty()))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								mod_field,
-								"Pack '" + pack.id + "' card '" + card.id + "' " +
-									mod_field + " cannot set scale filters unless scale_per_matching_permanent=true.");
+								{ "card '", card.id, "' ", mod_field, " cannot set scale filters unless scale_per_matching_permanent=true." });
 						}
 					}
 				}
@@ -2564,14 +2396,12 @@ namespace manaclub::world
 				{
 					if (!is_permanent_ability_host(card))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							"static_rules",
-							"Pack '" + pack.id + "' card '" + card.id +
-								"' 'static_rules' is only valid on creatures or non-aura/non-equipment supports.");
+							{ "card '", card.id, "' 'static_rules' is only valid on creatures or non-aura/non-equipment supports." });
 					}
 					for (std::size_t ri = 0; ri < card.static_rules.size(); ++ri)
 					{
@@ -2579,15 +2409,12 @@ namespace manaclub::world
 						if (sr.enters_tapped_scope == rules::PermanentScope::none &&
 							!sr.prevent_opponent_lifegain)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"cards.json",
 								card.id,
 								"static_rules[" + std::to_string(ri) + "]",
-								"Pack '" + pack.id + "' card '" + card.id +
-									"' static_rules[" + std::to_string(ri) +
-									"] must specify enters_tapped_scope or prevent_opponent_lifegain.");
+								{ "card '", card.id, "' static_rules[", ri, "] must specify enters_tapped_scope or prevent_opponent_lifegain." });
 						}
 					}
 				}
@@ -2599,67 +2426,53 @@ namespace manaclub::world
 					if (trigger.event == rules::TriggerEvent::when_cast_self &&
 						card.type == rules::CardType::land)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							trig_field + ".event",
-							"Pack '" + pack.id + "' land card '" + card.id + "' " +
-								trig_field + " cannot use 'when_cast_self'.");
+							{ "land card '", card.id, "' ", trig_field, " cannot use 'when_cast_self'." });
 					}
 					else if ((card.type == rules::CardType::instant ||
 							card.type == rules::CardType::sorcery) &&
 						trigger.event != rules::TriggerEvent::when_cast_self)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							trig_field + ".event",
-							"Pack '" + pack.id + "' spell card '" + card.id + "' " +
-								trig_field + " cannot use permanent trigger '" +
-								std::string(rules::to_string(trigger.event)) +
-								"' (only 'when_cast_self' is reachable on instant/sorcery cards).");
+							{ "spell card '", card.id, "' ", trig_field, " cannot use permanent trigger '", rules::to_string(trigger.event), "' (only 'when_cast_self' is reachable on instant/sorcery cards)." });
 					}
 					else if (card.type != rules::CardType::creature &&
 						is_creature_only_trigger_event(trigger.event))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							trig_field + ".event",
-							"Pack '" + pack.id + "' non-creature card '" + card.id + "' " +
-								trig_field + " cannot use creature-only trigger '" +
-								std::string(rules::to_string(trigger.event)) + "'" +
-								(trigger.event == rules::TriggerEvent::when_dies
+							{ "non-creature card '", card.id, "' ", trig_field, " cannot use creature-only trigger '", rules::to_string(trigger.event), "'", (trigger.event == rules::TriggerEvent::when_dies
 									? " (use 'when_leaves_battlefield' for non-creature permanents)."
-									: "."));
+									: ".") });
 					}
 					if (trigger.effect.kind != rules::EffectKind::none && !trigger.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							trig_field,
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								trig_field + " cannot specify both 'effect' and 'effects'.");
+							{ "card '", card.id, "' ", trig_field, " cannot specify both 'effect' and 'effects'." });
 					}
 					if (trigger.effect.kind == rules::EffectKind::none && trigger.effects.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"cards.json",
 							card.id,
 							trig_field,
-							"Pack '" + pack.id + "' card '" + card.id + "' " +
-								trig_field + " must define an effect.");
+							{ "card '", card.id, "' ", trig_field, " must define an effect." });
 					}
 					const EffectSourceContext trig_ctx{
 						false, true, trigger.event, false, false, card.type, false, "cards.json"
@@ -2690,33 +2503,30 @@ namespace manaclub::world
 			{
 				if (deck.id.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"decks.json",
 						"",
 						"id",
-						"Pack '" + pack.id + "' contains a deck with empty id.");
+						{ "contains a deck with empty id." });
 				}
 				if (deck.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"decks.json",
 						deck.id,
 						"name",
-						"Pack '" + pack.id + "' deck '" + deck.id + "' has empty name.");
+						{ "deck '", deck.id, "' has empty name." });
 				}
 				if (!deck.id.empty() && !deck_ids.insert(deck.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"decks.json",
 						deck.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate deck id '" + deck.id + "'.");
+						{ "has duplicate deck id '", deck.id, "'." });
 				}
 
 				std::map<std::string, std::int64_t> counts;
@@ -2725,107 +2535,89 @@ namespace manaclub::world
 				{
 					if (entry.count < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"decks.json",
 							deck.id,
 							"entries",
-							"Pack '" + pack.id + "' deck '" + deck.id + "' card '" +
-								entry.card_id + "' count must be >= 1.");
+							{ "deck '", deck.id, "' card '", entry.card_id, "' count must be >= 1." });
 						continue;
 					}
 					const auto found = card_map.find(entry.card_id);
 					if (found == card_map.end())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"decks.json",
 							deck.id,
 							"entries",
-							"Pack '" + pack.id + "' deck '" + deck.id +
-								"' references unknown card '" + entry.card_id + "'.");
+							{ "deck '", deck.id, "' references unknown card '", entry.card_id, "'." });
 						continue;
 					}
 					if (found->second->is_token)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"decks.json",
 							deck.id,
 							"entries",
-							"Pack '" + pack.id + "' deck '" + deck.id +
-								"' cannot contain token card '" + entry.card_id + "'.");
+							{ "deck '", deck.id, "' cannot contain token card '", entry.card_id, "'." });
 					}
 					const bool basic_land = is_basic_land(*found->second);
 					const std::int64_t new_count = (counts[entry.card_id] += entry.count);
 					if (!basic_land && new_count > pack.max_copies_per_card)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"decks.json",
 							deck.id,
 							"entries",
-							"Pack '" + pack.id + "' deck '" + deck.id + "' has " +
-								std::to_string(new_count) + " copies of '" + entry.card_id +
-								"' (max " + std::to_string(pack.max_copies_per_card) + ").");
+							{ "deck '", deck.id, "' has ", new_count, " copies of '", entry.card_id, "' (max ", pack.max_copies_per_card, ")." });
 					}
 					total_cards += entry.count;
 				}
 				if (total_cards < pack.min_deck_size)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"decks.json",
 						deck.id,
 						"entries",
-						"Pack '" + pack.id + "' deck '" + deck.id + "' has " +
-							std::to_string(total_cards) + " cards (minimum " +
-							std::to_string(pack.min_deck_size) + ").");
+						{ "deck '", deck.id, "' has ", total_cards, " cards (minimum ", pack.min_deck_size, ")." });
 				}
 				const int max_cards = max_total_deck_cards(pack);
 				if (total_cards > max_cards)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"decks.json",
 						deck.id,
 						"entries",
-						"Pack '" + pack.id + "' deck '" + deck.id + "' has " +
-							std::to_string(total_cards) + " cards (maximum " +
-							std::to_string(max_cards) + ").");
+						{ "deck '", deck.id, "' has ", total_cards, " cards (maximum ", max_cards, ")." });
 				}
 			}
 
 			std::set<std::string> referenced_decks;
 			if (pack.starter_deck_ids.empty())
 			{
-				add_diag(
-					out,
-					PackDiagnosticSeverity::error,
+				add_pack_err(
+					out, pack.id,
 					"pack.json",
 					pack.id,
 					"starter_decks",
-					"Pack '" + pack.id + "' 'starter_decks' must not be empty.");
+					{ "'starter_decks' must not be empty." });
 			}
 			for (const std::string& starter_id : pack.starter_deck_ids)
 			{
 				referenced_decks.insert(starter_id);
 				if (!deck_ids.contains(starter_id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						pack.id,
 						"starter_decks",
-						"Pack '" + pack.id + "' starter_decks references unknown deck '" +
-							starter_id + "'.");
+						{ "starter_decks references unknown deck '", starter_id, "'." });
 				}
 			}
 
@@ -2834,78 +2626,67 @@ namespace manaclub::world
 			{
 				if (booster.id.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						"",
 						"id",
-						"Pack '" + pack.id + "' contains a booster with empty id.");
+						{ "contains a booster with empty id." });
 				}
 				if (booster.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"name",
-						"Pack '" + pack.id + "' booster '" + booster.id + "' has empty name.");
+						{ "booster '", booster.id, "' has empty name." });
 				}
 				if (booster.price < 1)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"price",
-						"Pack '" + pack.id + "' booster '" + booster.id + "' price must be >= 1.");
+						{ "booster '", booster.id, "' price must be >= 1." });
 				}
 				if (booster.required_badges < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"required_badges",
-						"Pack '" + pack.id + "' booster '" + booster.id +
-							"' required_badges must be >= 0.");
+						{ "booster '", booster.id, "' required_badges must be >= 0." });
 				}
 				if (booster.slots.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"slots",
-						"Pack '" + pack.id + "' booster '" + booster.id +
-							"' must define at least one slot.");
+						{ "booster '", booster.id, "' must define at least one slot." });
 				}
 				if (!booster.id.empty() && !booster_ids.insert(booster.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate booster id '" + booster.id + "'.");
+						{ "has duplicate booster id '", booster.id, "'." });
 				}
 
 				if (booster.slots.size() > k_max_booster_slots)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"slots",
-						"Pack '" + pack.id + "' booster '" + booster.id + "' defines " +
-							std::to_string(booster.slots.size()) + " slots (max " +
-							std::to_string(k_max_booster_slots) + ").");
+						{ "booster '", booster.id, "' defines ", booster.slots.size(), " slots (max ", k_max_booster_slots, ")." });
 				}
 				std::int64_t total_slot_cards = 0;
 				for (std::size_t i = 0; i < booster.slots.size(); ++i)
@@ -2913,28 +2694,23 @@ namespace manaclub::world
 					const BoosterSlot& slot = booster.slots[i];
 					if (slot.count < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"slots[" + std::to_string(i) + "].count",
-							"Pack '" + pack.id + "' booster '" + booster.id + "' slot " +
-								std::to_string(i) + " count must be >= 1.");
+							{ "booster '", booster.id, "' slot ", i, " count must be >= 1." });
 					}
 					else
 					{
 						if (slot.count > k_max_booster_slot_count)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"boosters.json",
 								booster.id,
 								"slots[" + std::to_string(i) + "].count",
-								"Pack '" + pack.id + "' booster '" + booster.id + "' slot " +
-									std::to_string(i) + " count (" + std::to_string(slot.count) +
-									") exceeds max (" + std::to_string(k_max_booster_slot_count) + ").");
+								{ "booster '", booster.id, "' slot ", i, " count (", slot.count, ") exceeds max (", k_max_booster_slot_count, ")." });
 						}
 						total_slot_cards = saturating_add_i64(
 							total_slot_cards, static_cast<std::int64_t>(slot.count));
@@ -2949,29 +2725,22 @@ namespace manaclub::world
 					}
 					if (match_count < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"slots[" + std::to_string(i) + "]",
-							"Pack '" + pack.id + "' booster '" + booster.id + "' slot " +
-								std::to_string(i) + " rarity '" +
-								std::string(rules::to_string(slot.rarity)) +
-								"' matches no eligible cards.");
+							{ "booster '", booster.id, "' slot ", i, " rarity '", rules::to_string(slot.rarity), "' matches no eligible cards." });
 					}
 				}
 				if (total_slot_cards > static_cast<std::int64_t>(k_max_booster_total_cards))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"boosters.json",
 						booster.id,
 						"slots",
-						"Pack '" + pack.id + "' booster '" + booster.id + "' total card count (" +
-							std::to_string(total_slot_cards) + ") exceeds max (" +
-							std::to_string(k_max_booster_total_cards) + ").");
+						{ "booster '", booster.id, "' total card count (", total_slot_cards, ") exceeds max (", k_max_booster_total_cards, ")." });
 				}
 				if (booster.price >= 1 && !booster.slots.empty())
 				{
@@ -2986,58 +2755,39 @@ namespace manaclub::world
 						max_total_ev, static_cast<std::int64_t>(bulk_booster_discount_count));
 					if (max_dup_refund >= single_price)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"price",
-							"Pack '" + pack.id + "' booster '" + booster.id +
-								"' price (" + std::to_string(single_price) +
-								") must be > max duplicate refund (" +
-								std::to_string(max_dup_refund) + ").");
+							{ "booster '", booster.id, "' price (", single_price, ") must be > max duplicate refund (", max_dup_refund, ")." });
 					}
 					else if (bulk_refund >= bulk_total)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"price",
-							"Pack '" + pack.id + "' booster '" + booster.id + "' " +
-								std::to_string(bulk_booster_discount_count) + "x bulk price (" +
-								std::to_string(bulk_total) + ") must be > " +
-								std::to_string(bulk_booster_discount_count) + "x max duplicate refund (" +
-								std::to_string(bulk_refund) + ").");
+							{ "booster '", booster.id, "' ", bulk_booster_discount_count, "x bulk price (", bulk_total, ") must be > ", bulk_booster_discount_count, "x max duplicate refund (", bulk_refund, ")." });
 					}
 					else if (max_total_ev >= single_price)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::warning,
+						add_pack_warn(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"price",
-							"Pack '" + pack.id + "' booster '" + booster.id +
-								"' price (" + std::to_string(single_price) +
-								") should be > full-playset Coin + shard liquidation EV (" +
-								std::to_string(max_total_ev) + ").");
+							{ "booster '", booster.id, "' price (", single_price, ") should be > full-playset Coin + shard liquidation EV (", max_total_ev, ")." });
 					}
 					else if (bulk_total_ev >= bulk_total)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::warning,
+						add_pack_warn(
+							out, pack.id,
 							"boosters.json",
 							booster.id,
 							"price",
-							"Pack '" + pack.id + "' booster '" + booster.id + "' " +
-								std::to_string(bulk_booster_discount_count) + "x bulk price (" +
-								std::to_string(bulk_total) + ") should be > " +
-								std::to_string(bulk_booster_discount_count) +
-								"x full-playset Coin + shard liquidation EV (" +
-								std::to_string(bulk_total_ev) + ").");
+							{ "booster '", booster.id, "' ", bulk_booster_discount_count, "x bulk price (", bulk_total, ") should be > ", bulk_booster_discount_count, "x full-playset Coin + shard liquidation EV (", bulk_total_ev, ")." });
 					}
 				}
 			}
@@ -3048,54 +2798,48 @@ namespace manaclub::world
 			{
 				if (club.id.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"clubs.json",
 						"",
 						"id",
-						"Pack '" + pack.id + "' contains a club with empty id.");
+						{ "contains a club with empty id." });
 				}
 				if (club.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"clubs.json",
 						club.id,
 						"name",
-						"Pack '" + pack.id + "' club '" + club.id + "' has empty name.");
+						{ "club '", club.id, "' has empty name." });
 				}
 				if (club.badge_name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"clubs.json",
 						club.id,
 						"badge_name",
-						"Pack '" + pack.id + "' club '" + club.id + "' has empty badge_name.");
+						{ "club '", club.id, "' has empty badge_name." });
 				}
 				if (club.required_badges < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"clubs.json",
 						club.id,
 						"required_badges",
-						"Pack '" + pack.id + "' club '" + club.id +
-							"' required_badges must be >= 0.");
+						{ "club '", club.id, "' required_badges must be >= 0." });
 				}
 				if (!club.id.empty() && !club_ids.insert(club.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"clubs.json",
 						club.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate club id '" + club.id + "'.");
+						{ "has duplicate club id '", club.id, "'." });
 				}
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "badge_art", club.badge_art);
 				validate_asset_slug(out, pack.id, "clubs.json", club.id, "room_bgm", club.room_bgm);
@@ -3104,26 +2848,22 @@ namespace manaclub::world
 					std::string mod_conflict;
 					if (modifiers_conflict(club.effective_modifiers(), &mod_conflict))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							club.id,
 							"modifiers",
-							"Pack '" + pack.id + "' club '" + club.id + "' modifiers conflict: " +
-								mod_conflict);
+							{ "club '", club.id, "' modifiers conflict: ", mod_conflict });
 					}
 					mod_conflict.clear();
 					if (modifiers_conflict(club.effective_master_modifiers(), &mod_conflict))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							club.id,
 							"master_modifiers",
-							"Pack '" + pack.id + "' club '" + club.id +
-								"' master_modifiers conflict: " + mod_conflict);
+							{ "club '", club.id, "' master_modifiers conflict: ", mod_conflict });
 					}
 				}
 				const std::optional<RoomReachabilityGrid> room_visited =
@@ -3137,69 +2877,56 @@ namespace manaclub::world
 						const std::string pfield = "props[" + std::to_string(pi) + "]";
 						if (prop.id.empty() || !is_valid_slug(prop.id))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								club.id,
 								pfield + ".id",
-								"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-									".id '" + prop.id + "' must be a non-empty ASCII slug.");
+								{ "club '", club.id, "' ", pfield, ".id '", prop.id, "' must be a non-empty ASCII slug." });
 						}
 						else if (!prop_ids.insert(prop.id).second)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								club.id,
 								pfield + ".id",
-								"Pack '" + pack.id + "' club '" + club.id +
-									"' has duplicate prop id '" + prop.id + "'.");
+								{ "club '", club.id, "' has duplicate prop id '", prop.id, "'." });
 						}
 						validate_asset_slug(
 							out, pack.id, "clubs.json", club.id, "props.sprite_key", prop.sprite_key);
 						if (prop.x < 0 || prop.x >= room_grid_width ||
 							prop.y < 0 || prop.y >= room_grid_height)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								club.id,
 								pfield,
-								"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-									" (" + std::to_string(prop.x) + "," + std::to_string(prop.y) +
-									") is out of 9x8 bounds.");
+								{ "club '", club.id, "' ", pfield, " (", prop.x, ",", prop.y, ") is out of 9x8 bounds." });
 						}
 						else
 						{
 							if (!prop_coords.emplace(prop.x, prop.y).second)
 							{
-								add_diag(
-									out,
-									PackDiagnosticSeverity::error,
+								add_pack_err(
+									out, pack.id,
 									"clubs.json",
 									club.id,
 									pfield,
-									"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-										" duplicates coordinate (" + std::to_string(prop.x) + "," +
-										std::to_string(prop.y) + ").");
+									{ "club '", club.id, "' ", pfield, " duplicates coordinate (", prop.x, ",", prop.y, ")." });
 							}
 							if (club.room.has_value() &&
 								static_cast<int>(club.room->grid.size()) == room_grid_height &&
 								static_cast<int>(club.room->grid[static_cast<std::size_t>(prop.y)].size()) == room_grid_width &&
 								club.room->grid[static_cast<std::size_t>(prop.y)][static_cast<std::size_t>(prop.x)] == 'D')
 							{
-								add_diag(
-									out,
-									PackDiagnosticSeverity::error,
+								add_pack_err(
+									out, pack.id,
 									"clubs.json",
 									club.id,
 									pfield,
-									"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-										" cannot block door tile 'D' at (" +
-										std::to_string(prop.x) + "," + std::to_string(prop.y) + ").");
+									{ "club '", club.id, "' ", pfield, " cannot block door tile 'D' at (", prop.x, ",", prop.y, ")." });
 							}
 							if (club.room.has_value())
 							{
@@ -3208,15 +2935,12 @@ namespace manaclub::world
 									const RoomNpcSlotDef& slot = club.room->npc_slots[si];
 									if (slot.x == prop.x && slot.y == prop.y)
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											club.id,
 											pfield,
-											"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-												" prop cannot overlap npc_slots[" + std::to_string(si) +
-												"] at (" + std::to_string(prop.x) + "," + std::to_string(prop.y) + ").");
+											{ "club '", club.id, "' ", pfield, " prop cannot overlap npc_slots[", si, "] at (", prop.x, ",", prop.y, ")." });
 									}
 								}
 							}
@@ -3226,15 +2950,12 @@ namespace manaclub::world
 									npc.secret_slot->x == prop.x &&
 									npc.secret_slot->y == prop.y)
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										club.id,
 										pfield,
-										"Pack '" + pack.id + "' club '" + club.id + "' " + pfield +
-											" prop cannot overlap secret_slot for NPC '" + npc.id +
-											"' at (" + std::to_string(prop.x) + "," + std::to_string(prop.y) + ").");
+										{ "club '", club.id, "' ", pfield, " prop cannot overlap secret_slot for NPC '", npc.id, "' at (", prop.x, ",", prop.y, ")." });
 								}
 							}
 						}
@@ -3246,65 +2967,57 @@ namespace manaclub::world
 				{
 					if (npc.id.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							club.id,
 							"npcs",
-							"Pack '" + pack.id + "' club '" + club.id +
-								"' contains an NPC with empty id.");
+							{ "club '", club.id, "' contains an NPC with empty id." });
 					}
 					if (npc.name.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"name",
-							"Pack '" + pack.id + "' NPC '" + npc.id + "' has empty name.");
+							{ "NPC '", npc.id, "' has empty name." });
 					}
 					if (npc.title.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"title",
-							"Pack '" + pack.id + "' NPC '" + npc.id + "' has empty title.");
+							{ "NPC '", npc.id, "' has empty title." });
 					}
 					if (npc.greeting.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"greeting",
-							"Pack '" + pack.id + "' NPC '" + npc.id + "' has empty greeting.");
+							{ "NPC '", npc.id, "' has empty greeting." });
 					}
 					if (npc.reward_currency < 0)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"reward_currency",
-							"Pack '" + pack.id + "' NPC '" + npc.id +
-								"' reward_currency must be >= 0.");
+							{ "NPC '", npc.id, "' reward_currency must be >= 0." });
 					}
 					if (!npc.id.empty() && !npc_ids.insert(npc.id).second)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"id",
-							"Pack '" + pack.id + "' has duplicate NPC id '" + npc.id + "'.");
+							{ "has duplicate NPC id '", npc.id, "'." });
 					}
 					validate_asset_slug(out, pack.id, "clubs.json", npc.id, "portrait", npc.portrait);
 					validate_asset_slug(out, pack.id, "clubs.json", npc.id, "duel_bgm", npc.duel_bgm);
@@ -3312,55 +3025,44 @@ namespace manaclub::world
 					{
 						if (npc.dialogue_variants[di].line.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"dialogue_variants[" + std::to_string(di) + "].line",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' dialogue_variants[" + std::to_string(di) +
-									"].line must not be empty.");
+								{ "NPC '", npc.id, "' dialogue_variants[", di, "].line must not be empty." });
 						}
 					}
 					referenced_decks.insert(npc.deck_id);
 					if (!deck_ids.contains(npc.deck_id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"deck_id",
-							"Pack '" + pack.id + "' NPC '" + npc.id +
-								"' references unknown deck '" + npc.deck_id + "'.");
+							{ "NPC '", npc.id, "' references unknown deck '", npc.deck_id, "'." });
 					}
 					if (!npc.reward_booster_id.empty() && !booster_ids.contains(npc.reward_booster_id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"clubs.json",
 							npc.id,
 							"reward_booster_id",
-							"Pack '" + pack.id + "' NPC '" + npc.id +
-								"' references unknown reward_booster_id '" +
-								npc.reward_booster_id + "'.");
+							{ "NPC '", npc.id, "' references unknown reward_booster_id '", npc.reward_booster_id, "'." });
 					}
 					if (!npc.rematch_deck_id.empty())
 					{
 						referenced_decks.insert(npc.rematch_deck_id);
 						if (!deck_ids.contains(npc.rematch_deck_id))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"rematch_deck_id",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' references unknown rematch_deck_id '" +
-									npc.rematch_deck_id + "'.");
+								{ "NPC '", npc.id, "' references unknown rematch_deck_id '", npc.rematch_deck_id, "'." });
 						}
 					}
 					if (!npc.master_deck_id.empty())
@@ -3368,30 +3070,24 @@ namespace manaclub::world
 						referenced_decks.insert(npc.master_deck_id);
 						if (!deck_ids.contains(npc.master_deck_id))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"master_deck_id",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' references unknown master_deck_id '" +
-									npc.master_deck_id + "'.");
+								{ "NPC '", npc.id, "' references unknown master_deck_id '", npc.master_deck_id, "'." });
 						}
 					}
 					for (std::size_t ai = 0; ai < npc.ambient_lines.size(); ++ai)
 					{
 						if (npc.ambient_lines[ai].empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"ambient_lines[" + std::to_string(ai) + "]",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' ambient_lines[" + std::to_string(ai) +
-									"] must not be empty.");
+								{ "NPC '", npc.id, "' ambient_lines[", ai, "] must not be empty." });
 						}
 					}
 					if (npc.unlock_condition.has_value())
@@ -3401,14 +3097,12 @@ namespace manaclub::world
 							cond.min_win_streak < 0 || cond.min_collection_pct < 0 ||
 							cond.min_collection_pct > 100)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"unlock_condition",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' unlock_condition requires non-negative counts and min_collection_pct in [0, 100].");
+								{ "NPC '", npc.id, "' unlock_condition requires non-negative counts and min_collection_pct in [0, 100]." });
 						}
 					}
 					if (npc.secret_slot.has_value())
@@ -3417,29 +3111,23 @@ namespace manaclub::world
 						if (slot.x < 0 || slot.x >= room_grid_width ||
 							slot.y < 0 || slot.y >= room_grid_height)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								"secret_slot",
-								"Pack '" + pack.id + "' NPC '" + npc.id +
-									"' secret_slot (" + std::to_string(slot.x) + "," +
-									std::to_string(slot.y) + ") is out of 9x8 bounds.");
+								{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") is out of 9x8 bounds." });
 						}
 						else
 						{
 							if (!secret_slot_coords.emplace(slot.x, slot.y).second)
 							{
-								add_diag(
-									out,
-									PackDiagnosticSeverity::error,
+								add_pack_err(
+									out, pack.id,
 									"clubs.json",
 									npc.id,
 									"secret_slot",
-									"Pack '" + pack.id + "' NPC '" + npc.id +
-										"' secret_slot (" + std::to_string(slot.x) + "," +
-										std::to_string(slot.y) + ") duplicates another NPC secret_slot.");
+									{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") duplicates another NPC secret_slot." });
 							}
 							if (club.room.has_value())
 							{
@@ -3448,16 +3136,12 @@ namespace manaclub::world
 									const RoomNpcSlotDef& npc_slot = club.room->npc_slots[si];
 									if (npc_slot.x == slot.x && npc_slot.y == slot.y)
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											npc.id,
 											"secret_slot",
-											"Pack '" + pack.id + "' NPC '" + npc.id +
-												"' secret_slot (" + std::to_string(slot.x) + "," +
-												std::to_string(slot.y) + ") overlaps room.npc_slots[" +
-												std::to_string(si) + "].");
+											{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") overlaps room.npc_slots[", si, "]." });
 									}
 								}
 								if (static_cast<int>(club.room->grid.size()) == room_grid_height &&
@@ -3467,41 +3151,31 @@ namespace manaclub::world
 										club.room->grid[static_cast<std::size_t>(slot.y)][static_cast<std::size_t>(slot.x)];
 									if (ch == 'D')
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											npc.id,
 											"secret_slot",
-											"Pack '" + pack.id + "' NPC '" + npc.id +
-												"' secret_slot (" + std::to_string(slot.x) + "," +
-												std::to_string(slot.y) + ") cannot occupy door tile 'D'.");
+											{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") cannot occupy door tile 'D'." });
 									}
 									else if (ch == '#' || ch == 'T' || ch == 'P')
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											npc.id,
 											"secret_slot",
-											"Pack '" + pack.id + "' NPC '" + npc.id +
-												"' secret_slot (" + std::to_string(slot.x) + "," +
-												std::to_string(slot.y) + ") lands on non-walkable tile '" +
-												std::string(1, ch) + "'.");
+											{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") lands on non-walkable tile '", std::string(1, ch), "'." });
 									}
 									else if (room_visited.has_value() &&
 										!is_room_reachable_or_adjacent(*room_visited, slot.x, slot.y))
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											npc.id,
 											"secret_slot",
-											"Pack '" + pack.id + "' NPC '" + npc.id +
-												"' secret_slot (" + std::to_string(slot.x) + "," +
-												std::to_string(slot.y) + ") is unreachable from door 'D'.");
+											{ "NPC '", npc.id, "' secret_slot (", slot.x, ",", slot.y, ") is unreachable from door 'D'." });
 									}
 								}
 							}
@@ -3513,26 +3187,22 @@ namespace manaclub::world
 						const std::string side_prefix = "rule_overrides.sides[" + std::to_string(side) + "]";
 						if (ov.starting_life.has_value() && *ov.starting_life < 1)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								side_prefix + ".starting_life",
-								"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-									side_prefix + ".starting_life must be >= 1.");
+								{ "NPC '", npc.id, "' ", side_prefix, ".starting_life must be >= 1." });
 						}
 						if (ov.starting_hand_size.has_value() &&
 							(*ov.starting_hand_size < 0 || *ov.starting_hand_size > 20))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"clubs.json",
 								npc.id,
 								side_prefix + ".starting_hand_size",
-								"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-									side_prefix + ".starting_hand_size must be in [0, 20].");
+								{ "NPC '", npc.id, "' ", side_prefix, ".starting_hand_size must be in [0, 20]." });
 						}
 						for (std::size_t ei = 0; ei < ov.emblems.size(); ++ei)
 						{
@@ -3546,15 +3216,12 @@ namespace manaclub::world
 									b.keywords.empty() && b.ward_delta == 0 &&
 									b.protection_colors.empty())
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										npc.id,
 										emb_prefix + ".static_buffs[" + std::to_string(bi) + "]",
-										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											emb_prefix + ".static_buffs[" + std::to_string(bi) +
-											"] must modify power, toughness, keywords, ward_delta, or protection_colors.");
+										{ "NPC '", npc.id, "' ", emb_prefix, ".static_buffs[", bi, "] must modify power, toughness, keywords, ward_delta, or protection_colors." });
 								}
 							}
 							for (std::size_t ti = 0; ti < emb.triggers.size(); ++ti)
@@ -3563,61 +3230,50 @@ namespace manaclub::world
 								const std::string tf = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
 								if (!rules::is_supported_emblem_trigger_event(tr.event))
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										npc.id,
 										tf + ".event",
-										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											tf + " emblem trigger does not support event '" +
-											std::string(rules::to_string(tr.event)) + "'.");
+										{ "NPC '", npc.id, "' ", tf, " emblem trigger does not support event '", rules::to_string(tr.event), "'." });
 								}
 								if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										npc.id,
 										tf,
-										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											tf + " cannot specify both 'effect' and 'effects'.");
+										{ "NPC '", npc.id, "' ", tf, " cannot specify both 'effect' and 'effects'." });
 								}
 								if (tr.effect.kind == rules::EffectKind::none && tr.effects.empty())
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										npc.id,
 										tf,
-										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											tf + " must define an effect.");
+										{ "NPC '", npc.id, "' ", tf, " must define an effect." });
 								}
 								if (tr.effect.target == rules::EffectTarget::self)
 								{
-									add_diag(
-										out,
-										PackDiagnosticSeverity::error,
+									add_pack_err(
+										out, pack.id,
 										"clubs.json",
 										npc.id,
 										tf + ".effect.target",
-										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											tf + " emblem trigger cannot target 'self'.");
+										{ "NPC '", npc.id, "' ", tf, " emblem trigger cannot target 'self'." });
 								}
 								for (std::size_t efi = 0; efi < tr.effects.size(); ++efi)
 								{
 									if (tr.effects[efi].target == rules::EffectTarget::self)
 									{
-										add_diag(
-											out,
-											PackDiagnosticSeverity::error,
+										add_pack_err(
+											out, pack.id,
 											"clubs.json",
 											npc.id,
 											tf + "[" + std::to_string(efi) + "].target",
-											"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-												tf + " emblem trigger cannot target 'self'.");
+											{ "NPC '", npc.id, "' ", tf, " emblem trigger cannot target 'self'." });
 									}
 								}
 								const EffectSourceContext emb_ctx{
@@ -3690,13 +3346,12 @@ namespace manaclub::world
 					puzzle.opponent, pack.max_creature_slots, pack.max_support_slots, card_map);
 				if (!puzzle.id.empty() && !puzzle_ids.insert(puzzle.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"puzzles.json",
 						puzzle.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate puzzle id '" + puzzle.id + "'.");
+						{ "has duplicate puzzle id '", puzzle.id, "'." });
 				}
 			}
 
@@ -3707,45 +3362,39 @@ namespace manaclub::world
 			{
 				if (cosmetic.id.empty() || !is_valid_slug(cosmetic.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cosmetic.id,
 						"cosmetics.id",
-						"Pack '" + pack.id + "' cosmetic id '" + cosmetic.id +
-							"' must be a non-empty ASCII slug.");
+						{ "cosmetic id '", cosmetic.id, "' must be a non-empty ASCII slug." });
 				}
 				else if (!cosmetic_ids.insert(cosmetic.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cosmetic.id,
 						"cosmetics.id",
-						"Pack '" + pack.id + "' has duplicate cosmetic id '" + cosmetic.id + "'.");
+						{ "has duplicate cosmetic id '", cosmetic.id, "'." });
 				}
 				if (cosmetic.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cosmetic.id,
 						"cosmetics.name",
-						"Pack '" + pack.id + "' cosmetic '" + cosmetic.id + "' has empty name.");
+						{ "cosmetic '", cosmetic.id, "' has empty name." });
 				}
 				if (cosmetic.price < 0 || cosmetic.required_badges < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cosmetic.id,
 						"cosmetics.price",
-						"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
-							"' price and required_badges must be >= 0.");
+						{ "cosmetic '", cosmetic.id, "' price and required_badges must be >= 0." });
 				}
 				validate_asset_slug(out, pack.id, "pack.json", cosmetic.id, "cosmetics.art_key", cosmetic.art_key);
 				const std::pair<const char*, std::string_view> cos_hex[] = {
@@ -3757,56 +3406,45 @@ namespace manaclub::world
 				{
 					if (!hex.empty() && !is_valid_hex_string(hex))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cosmetic.id,
 							field,
-							"Pack '" + pack.id + "' cosmetic '" + cosmetic.id + "' " + field +
-								" value '" + std::string(hex) +
-								"' must be RRGGBB or RRGGBBAA without '#'.");
+							{ "cosmetic '", cosmetic.id, "' ", field, " value '", hex, "' must be RRGGBB or RRGGBBAA without '#'." });
 					}
 				}
 				if (!cosmetic.target_card_id.empty())
 				{
 					if (cosmetic.kind != CosmeticKind::foil_upgrade)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cosmetic.id,
 							"cosmetics.target_card_id",
-							"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
-								"' cannot set target_card_id unless kind is 'foil_upgrade'.");
+							{ "cosmetic '", cosmetic.id, "' cannot set target_card_id unless kind is 'foil_upgrade'." });
 					}
 					else
 					{
 						const auto found = card_map.find(cosmetic.target_card_id);
 						if (found == card_map.end())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"pack.json",
 								cosmetic.id,
 								"cosmetics.target_card_id",
-								"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
-									"' references unknown target_card_id '" +
-									cosmetic.target_card_id + "'.");
+								{ "cosmetic '", cosmetic.id, "' references unknown target_card_id '", cosmetic.target_card_id, "'." });
 						}
 						else if (found->second->is_token || is_basic_land(*found->second))
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"pack.json",
 								cosmetic.id,
 								"cosmetics.target_card_id",
-								"Pack '" + pack.id + "' cosmetic '" + cosmetic.id +
-									"' cannot target token or basic land '" +
-									cosmetic.target_card_id + "'.");
+								{ "cosmetic '", cosmetic.id, "' cannot target token or basic land '", cosmetic.target_card_id, "'." });
 						}
 					}
 				}
@@ -3817,69 +3455,57 @@ namespace manaclub::world
 			{
 				if (cube.id.empty() || !is_valid_slug(cube.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.id",
-						"Pack '" + pack.id + "' limited cube id '" + cube.id +
-							"' must be a non-empty ASCII slug.");
+						{ "limited cube id '", cube.id, "' must be a non-empty ASCII slug." });
 				}
 				else if (!cube_ids.insert(cube.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.id",
-						"Pack '" + pack.id + "' has duplicate limited cube id '" + cube.id + "'.");
+						{ "has duplicate limited cube id '", cube.id, "'." });
 				}
 				if (cube.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.name",
-						"Pack '" + pack.id + "' limited cube '" + cube.id + "' has empty name.");
+						{ "limited cube '", cube.id, "' has empty name." });
 				}
 				if (cube.pack_count < 1 || cube.pack_size < 1 || cube.sealed_pool_size < 1)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes",
-						"Pack '" + pack.id + "' limited cube '" + cube.id +
-							"' pack_count, pack_size, and sealed_pool_size must be >= 1.");
+						{ "limited cube '", cube.id, "' pack_count, pack_size, and sealed_pool_size must be >= 1." });
 				}
 				if (cube.pack_count > k_max_cube_pack_count)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.pack_count",
-						"Pack '" + pack.id + "' limited cube '" + cube.id +
-							"' pack_count (" + std::to_string(cube.pack_count) +
-							") exceeds max (" + std::to_string(k_max_cube_pack_count) + ").");
+						{ "limited cube '", cube.id, "' pack_count (", cube.pack_count, ") exceeds max (", k_max_cube_pack_count, ")." });
 				}
 				if (cube.pack_size > k_max_cube_pack_size)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.pack_size",
-						"Pack '" + pack.id + "' limited cube '" + cube.id +
-							"' pack_size (" + std::to_string(cube.pack_size) +
-							") exceeds max (" + std::to_string(k_max_cube_pack_size) + ").");
+						{ "limited cube '", cube.id, "' pack_size (", cube.pack_size, ") exceeds max (", k_max_cube_pack_size, ")." });
 				}
 				if (cube.pack_count >= 1 && cube.pack_size >= 1)
 				{
@@ -3888,39 +3514,31 @@ namespace manaclub::world
 						static_cast<std::int64_t>(cube.pack_size));
 					if (draft_total_cards > static_cast<std::int64_t>(k_max_cube_total_draft_cards))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cube.id,
 							"limited_cubes",
-							"Pack '" + pack.id + "' limited cube '" + cube.id +
-								"' total draft cards (" + std::to_string(draft_total_cards) +
-								") exceeds max (" + std::to_string(k_max_cube_total_draft_cards) + ").");
+							{ "limited cube '", cube.id, "' total draft cards (", draft_total_cards, ") exceeds max (", k_max_cube_total_draft_cards, ")." });
 					}
 				}
 				if (cube.sealed_pool_size > k_max_cube_sealed_pool_size)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.sealed_pool_size",
-						"Pack '" + pack.id + "' limited cube '" + cube.id +
-							"' sealed_pool_size (" + std::to_string(cube.sealed_pool_size) +
-							") exceeds max (" + std::to_string(k_max_cube_sealed_pool_size) + ").");
+						{ "limited cube '", cube.id, "' sealed_pool_size (", cube.sealed_pool_size, ") exceeds max (", k_max_cube_sealed_pool_size, ")." });
 				}
 				if (cube.card_ids.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"pack.json",
 						cube.id,
 						"limited_cubes.card_ids",
-						"Pack '" + pack.id + "' limited cube '" + cube.id +
-							"' must contain at least one card_id.");
+						{ "limited cube '", cube.id, "' must contain at least one card_id." });
 				}
 				std::set<std::string> seen_cube_cards;
 				for (const std::string& cid : cube.card_ids)
@@ -3928,36 +3546,30 @@ namespace manaclub::world
 					const auto found = card_map.find(cid);
 					if (found == card_map.end())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cube.id,
 							"limited_cubes.card_ids",
-							"Pack '" + pack.id + "' limited cube '" + cube.id +
-								"' references unknown card '" + cid + "'.");
+							{ "limited cube '", cube.id, "' references unknown card '", cid, "'." });
 					}
 					else if (found->second->is_token)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cube.id,
 							"limited_cubes.card_ids",
-							"Pack '" + pack.id + "' limited cube '" + cube.id +
-								"' cannot include token card '" + cid + "'.");
+							{ "limited cube '", cube.id, "' cannot include token card '", cid, "'." });
 					}
 					if (cube.singleton && !seen_cube_cards.insert(cid).second)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"pack.json",
 							cube.id,
 							"limited_cubes.card_ids",
-							"Pack '" + pack.id + "' singleton limited cube '" + cube.id +
-								"' contains duplicate card '" + cid + "'.");
+							{ "singleton limited cube '", cube.id, "' contains duplicate card '", cid, "'." });
 					}
 				}
 				if (pack.limited_entry_fees.keeper_draft_fee >= 0 &&
@@ -3995,34 +3607,24 @@ namespace manaclub::world
 						if (cube_draft_ev > 0 &&
 							static_cast<std::int64_t>(pack.limited_entry_fees.keeper_draft_fee) <= cube_draft_ev)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::warning,
+							add_pack_warn(
+								out, pack.id,
 								"pack.json",
 								cube.id,
 								"limited_entry_fees.keeper_draft_fee",
-								"Pack '" + pack.id + "' 'limited_entry_fees.keeper_draft_fee' (" +
-									std::to_string(pack.limited_entry_fees.keeper_draft_fee) +
-									") should exceed cube '" + cube.id +
-									"' average Keeper Draft liquidation EV (" +
-									std::to_string(cube_draft_ev) + ").");
+								{ "'limited_entry_fees.keeper_draft_fee' (", pack.limited_entry_fees.keeper_draft_fee, ") should exceed cube '", cube.id, "' average Keeper Draft liquidation EV (", cube_draft_ev, ")." });
 						}
 						const std::int64_t cube_sealed_ev = ceil_mul_div_i64(
 							cube_total_ev, static_cast<std::int64_t>(cube.sealed_pool_size), cube_cards);
 						if (cube_sealed_ev > 0 &&
 							static_cast<std::int64_t>(pack.limited_entry_fees.keeper_sealed_fee) <= cube_sealed_ev)
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::warning,
+							add_pack_warn(
+								out, pack.id,
 								"pack.json",
 								cube.id,
 								"limited_entry_fees.keeper_sealed_fee",
-								"Pack '" + pack.id + "' 'limited_entry_fees.keeper_sealed_fee' (" +
-									std::to_string(pack.limited_entry_fees.keeper_sealed_fee) +
-									") should exceed cube '" + cube.id +
-									"' average Keeper Sealed liquidation EV (" +
-									std::to_string(cube_sealed_ev) + ").");
+								{ "'limited_entry_fees.keeper_sealed_fee' (", pack.limited_entry_fees.keeper_sealed_fee, ") should exceed cube '", cube.id, "' average Keeper Sealed liquidation EV (", cube_sealed_ev, ")." });
 						}
 					}
 				}
@@ -4033,67 +3635,57 @@ namespace manaclub::world
 			{
 				if (ach.id.empty() || !is_valid_slug(ach.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"id",
-						"Pack '" + pack.id + "' achievement id '" + ach.id +
-							"' must be a non-empty ASCII slug.");
+						{ "achievement id '", ach.id, "' must be a non-empty ASCII slug." });
 				}
 				else if (find_achievement(ach.id) != nullptr)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"id",
-						"Pack '" + pack.id + "' achievement id '" + ach.id +
-							"' collides with a built-in achievement ID.");
+						{ "achievement id '", ach.id, "' collides with a built-in achievement ID." });
 				}
 				else if (!pack_ach_ids.insert(ach.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate achievement id '" + ach.id + "'.");
+						{ "has duplicate achievement id '", ach.id, "'." });
 				}
 				if (ach.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"name",
-						"Pack '" + pack.id + "' achievement '" + ach.id + "' has empty name.");
+						{ "achievement '", ach.id, "' has empty name." });
 				}
 				if (ach.reward_currency < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"reward_currency",
-						"Pack '" + pack.id + "' achievement '" + ach.id +
-							"' reward_currency must be >= 0.");
+						{ "achievement '", ach.id, "' reward_currency must be >= 0." });
 				}
 				if (!ach.predicate.has_value())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"achievements.json",
 						ach.id,
 						"predicate",
-						"Pack '" + pack.id + "' achievement '" + ach.id +
-							"' must define a predicate.");
+						{ "achievement '", ach.id, "' must define a predicate." });
 				}
 				else
 				{
@@ -4106,17 +3698,12 @@ namespace manaclub::world
 					if (is_boolean_per_duel_metric(ach.predicate->metric) &&
 						ach.predicate->min_value > 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"achievements.json",
 							ach.id,
 							"predicate.min_value",
-							"Pack '" + pack.id + "' achievement '" + ach.id +
-								"' uses boolean per-duel metric '" +
-								std::string(to_string(ach.predicate->metric)) +
-								"' with min_value (" + std::to_string(ach.predicate->min_value) +
-								") > 1; pack achievements have no cross-duel progress counters.");
+							{ "achievement '", ach.id, "' uses boolean per-duel metric '", to_string(ach.predicate->metric), "' with min_value (", ach.predicate->min_value, ") > 1; pack achievements have no cross-duel progress counters." });
 					}
 				}
 			}
@@ -4126,35 +3713,30 @@ namespace manaclub::world
 			{
 				if (tpl.id.empty() || !is_valid_slug(tpl.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"bounties.json",
 						tpl.id,
 						"id",
-						"Pack '" + pack.id + "' bounty template id '" + tpl.id +
-							"' must be a non-empty ASCII slug.");
+						{ "bounty template id '", tpl.id, "' must be a non-empty ASCII slug." });
 				}
 				else if (!pack_bounty_ids.insert(tpl.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"bounties.json",
 						tpl.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate bounty template id '" + tpl.id + "'.");
+						{ "has duplicate bounty template id '", tpl.id, "'." });
 				}
 				if (tpl.target_value < 1 || tpl.reward_currency < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"bounties.json",
 						tpl.id,
 						"target_value",
-						"Pack '" + pack.id + "' bounty template '" + tpl.id +
-							"' requires target_value >= 1 and reward_currency >= 0.");
+						{ "bounty template '", tpl.id, "' requires target_value >= 1 and reward_currency >= 0." });
 				}
 				if (tpl.predicate.has_value())
 				{
@@ -4163,28 +3745,21 @@ namespace manaclub::world
 						*tpl.predicate, club_ids, npc_ids, puzzle_ids);
 					if (!is_allowed_bounty_metric(tpl.predicate->metric))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"bounties.json",
 							tpl.id,
 							"predicate.metric",
-							"Pack '" + pack.id + "' bounty template '" + tpl.id +
-								"' metric '" + std::string(to_string(tpl.predicate->metric)) +
-								"' is not supported for per-duel bounty evaluation.");
+							{ "bounty template '", tpl.id, "' metric '", to_string(tpl.predicate->metric), "' is not supported for per-duel bounty evaluation." });
 					}
 					if (tpl.predicate->min_value != tpl.target_value)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"bounties.json",
 							tpl.id,
 							"predicate.min_value",
-							"Pack '" + pack.id + "' bounty template '" + tpl.id +
-								"' predicate.min_value (" + std::to_string(tpl.predicate->min_value) +
-								") must match target_value (" + std::to_string(tpl.target_value) +
-								").");
+							{ "bounty template '", tpl.id, "' predicate.min_value (", tpl.predicate->min_value, ") must match target_value (", tpl.target_value, ")." });
 					}
 				}
 			}
@@ -4194,89 +3769,75 @@ namespace manaclub::world
 			{
 				if (quest.id.empty() || !is_valid_slug(quest.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"id",
-						"Pack '" + pack.id + "' quest id '" + quest.id +
-							"' must be a non-empty ASCII slug.");
+						{ "quest id '", quest.id, "' must be a non-empty ASCII slug." });
 				}
 				else if (!quest_ids.insert(quest.id).second)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"id",
-						"Pack '" + pack.id + "' has duplicate quest id '" + quest.id + "'.");
+						{ "has duplicate quest id '", quest.id, "'." });
 				}
 				if (quest.title.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"title",
-						"Pack '" + pack.id + "' quest '" + quest.id + "' has empty title.");
+						{ "quest '", quest.id, "' has empty title." });
 				}
 				if (quest.required_badges < 0 || quest.reward_currency < 0)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"reward_currency",
-						"Pack '" + pack.id + "' quest '" + quest.id +
-							"' required_badges and reward_currency must be >= 0.");
+						{ "quest '", quest.id, "' required_badges and reward_currency must be >= 0." });
 				}
 				if (!quest.club_id.empty() && !club_ids.contains(quest.club_id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"club_id",
-						"Pack '" + pack.id + "' quest '" + quest.id +
-							"' references unknown club_id '" + quest.club_id + "'.");
+						{ "quest '", quest.id, "' references unknown club_id '", quest.club_id, "'." });
 				}
 				if (!quest.reward_booster_id.empty() && !booster_ids.contains(quest.reward_booster_id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"reward_booster_id",
-						"Pack '" + pack.id + "' quest '" + quest.id +
-							"' references unknown reward_booster_id '" + quest.reward_booster_id + "'.");
+						{ "quest '", quest.id, "' references unknown reward_booster_id '", quest.reward_booster_id, "'." });
 				}
 				if (!quest.reward_cosmetic_id.empty() && !cosmetic_ids.contains(quest.reward_cosmetic_id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"reward_cosmetic_id",
-						"Pack '" + pack.id + "' quest '" + quest.id +
-							"' references unknown reward_cosmetic_id '" + quest.reward_cosmetic_id + "'.");
+						{ "quest '", quest.id, "' references unknown reward_cosmetic_id '", quest.reward_cosmetic_id, "'." });
 				}
 				if (!quest.unlocks_npc_id.empty() && !npc_ids.contains(quest.unlocks_npc_id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"quests.json",
 						quest.id,
 						"unlocks_npc_id",
-						"Pack '" + pack.id + "' quest '" + quest.id +
-							"' references unknown unlocks_npc_id '" + quest.unlocks_npc_id + "'.");
+						{ "quest '", quest.id, "' references unknown unlocks_npc_id '", quest.unlocks_npc_id, "'." });
 				}
 				validate_predicate_refs(
 					out, pack.id, "quests.json", quest.id, "objective",
@@ -4292,61 +3853,52 @@ namespace manaclub::world
 			{
 				if (arc.id.empty() || !is_valid_slug(arc.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"rivals.json",
 						arc.id,
 						"id",
-						"Pack '" + pack.id + "' rival arc id '" + arc.id +
-							"' must be a non-empty ASCII slug.");
+						{ "rival arc id '", arc.id, "' must be a non-empty ASCII slug." });
 				}
 				else
 				{
 					if (!rival_ids.insert(arc.id).second)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							"id",
-							"Pack '" + pack.id + "' has duplicate rival arc id '" + arc.id + "'.");
+							{ "has duplicate rival arc id '", arc.id, "'." });
 					}
 					if (npc_ids.contains(arc.id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							"id",
-							"Pack '" + pack.id + "' rival arc id '" + arc.id +
-								"' collides with an NPC id in clubs.json.");
+							{ "rival arc id '", arc.id, "' collides with an NPC id in clubs.json." });
 					}
 				}
 				if (arc.name.empty() || arc.title.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"rivals.json",
 						arc.id,
 						"name",
-						"Pack '" + pack.id + "' rival arc '" + arc.id +
-							"' requires non-empty name and title.");
+						{ "rival arc '", arc.id, "' requires non-empty name and title." });
 				}
 				validate_asset_slug(out, pack.id, "rivals.json", arc.id, "portrait", arc.portrait);
 				if (arc.stages.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"rivals.json",
 						arc.id,
 						"stages",
-						"Pack '" + pack.id + "' rival arc '" + arc.id +
-							"' must define at least one stage.");
+						{ "rival arc '", arc.id, "' must define at least one stage." });
 				}
 				for (std::size_t si = 0; si < arc.stages.size(); ++si)
 				{
@@ -4354,107 +3906,88 @@ namespace manaclub::world
 					const std::string field = "stages[" + std::to_string(si) + "]";
 					if (stage.id.empty() || !is_valid_slug(stage.id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".id",
-							"Pack '" + pack.id + "' rival '" + arc.id + "' " + field +
-								".id must be a non-empty ASCII slug.");
+							{ "rival '", arc.id, "' ", field, ".id must be a non-empty ASCII slug." });
 					}
 					else if (!rival_stage_ids.insert(stage.id).second)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".id",
-							"Pack '" + pack.id + "' has duplicate rival stage id '" + stage.id + "'.");
+							{ "has duplicate rival stage id '", stage.id, "'." });
 					}
 					if (stage.stage_index != static_cast<int>(si))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".stage_index",
-							"Pack '" + pack.id + "' rival '" + arc.id + "' " + field +
-								" must have contiguous stage_index " + std::to_string(si) +
-								" (got " + std::to_string(stage.stage_index) + ").");
+							{ "rival '", arc.id, "' ", field, " must have contiguous stage_index ", si, " (got ", stage.stage_index, ")." });
 					}
 					if (stage.min_badges < 0 || stage.reward_currency < 0)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field,
-							"Pack '" + pack.id + "' rival stage '" + stage.id +
-								"' min_badges and reward_currency must be >= 0.");
+							{ "rival stage '", stage.id, "' min_badges and reward_currency must be >= 0." });
 					}
 					if (!club_ids.contains(stage.club_id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".club_id",
-							"Pack '" + pack.id + "' rival stage '" + stage.id +
-								"' references unknown club_id '" + stage.club_id + "'.");
+							{ "rival stage '", stage.id, "' references unknown club_id '", stage.club_id, "'." });
 					}
 					referenced_decks.insert(stage.deck_id);
 					if (!deck_ids.contains(stage.deck_id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".deck_id",
-							"Pack '" + pack.id + "' rival stage '" + stage.id +
-								"' references unknown deck_id '" + stage.deck_id + "'.");
+							{ "rival stage '", stage.id, "' references unknown deck_id '", stage.deck_id, "'." });
 					}
 					if (!stage.reward_booster_id.empty() && !booster_ids.contains(stage.reward_booster_id))
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".reward_booster_id",
-							"Pack '" + pack.id + "' rival stage '" + stage.id +
-								"' references unknown reward_booster_id '" + stage.reward_booster_id + "'.");
+							{ "rival stage '", stage.id, "' references unknown reward_booster_id '", stage.reward_booster_id, "'." });
 					}
 					if (stage.greeting.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"rivals.json",
 							arc.id,
 							field + ".greeting",
-							"Pack '" + pack.id + "' rival stage '" + stage.id +
-								"' requires non-empty greeting.");
+							{ "rival stage '", stage.id, "' requires non-empty greeting." });
 					}
 					validate_asset_slug(out, pack.id, "rivals.json", arc.id, "duel_bgm", stage.duel_bgm);
 					for (std::size_t di = 0; di < stage.dialogue_variants.size(); ++di)
 					{
 						if (stage.dialogue_variants[di].line.empty())
 						{
-							add_diag(
-								out,
-								PackDiagnosticSeverity::error,
+							add_pack_err(
+								out, pack.id,
 								"rivals.json",
 								arc.id,
 								field + ".dialogue_variants[" + std::to_string(di) + "].line",
-								"Pack '" + pack.id + "' rival stage '" + stage.id +
-									"' dialogue_variants[" + std::to_string(di) +
-									"].line must not be empty.");
+								{ "rival stage '", stage.id, "' dialogue_variants[", di, "].line must not be empty." });
 						}
 					}
 				}
@@ -4474,26 +4007,21 @@ namespace manaclub::world
 
 				if (tut.tutor_npc.id.empty() || !is_valid_slug(tut.tutor_npc.id))
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"tutorial.json",
 						"tutorial",
 						"tutor_npc.id",
-						"Pack '" + pack.id + "' tutorial.json field 'tutor_npc.id' value '" +
-							tut.tutor_npc.id + "' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-							std::to_string(max_slug_length) + " chars).");
+						{ "tutorial.json field 'tutor_npc.id' value '", tut.tutor_npc.id, "' must be a valid ASCII slug ([a-z0-9_-]+, 1..", max_slug_length, " chars)." });
 				}
 				if (tut.tutor_npc.name.empty())
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"tutorial.json",
 						"tutorial",
 						"tutor_npc.name",
-						"Pack '" + pack.id +
-							"' tutorial.json field 'tutor_npc.name' must not be empty.");
+						{ "tutorial.json field 'tutor_npc.name' must not be empty." });
 				}
 				validate_asset_slug(
 					out, pack.id, "tutorial.json", "tutorial",
@@ -4516,13 +4044,12 @@ namespace manaclub::world
 				}
 				catch (const std::exception& ex)
 				{
-					add_diag(
-						out,
-						PackDiagnosticSeverity::error,
+					add_pack_err(
+						out, pack.id,
 						"tutorial.json",
 						"tutorial",
 						"",
-						"Pack '" + pack.id + "' tutorial.json: " + ex.what());
+						{ "tutorial.json: ", ex.what() });
 				}
 				validate_puzzle_side_slot_caps(
 					out, pack.id, "tutorial.json", "tutorial", "player",
@@ -4537,65 +4064,49 @@ namespace manaclub::world
 					const std::string field = "hints[" + std::to_string(i) + "]";
 					if (rule.text.empty())
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"tutorial.json",
 							"tutorial",
 							field + ".text",
-							"Pack '" + pack.id + "' tutorial.json field '" + field +
-								".text' must not be empty.");
+							{ "tutorial.json field '", field, ".text' must not be empty." });
 					}
 					else if (rule.text.size() > max_tutorial_hint_length)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"tutorial.json",
 							"tutorial",
 							field + ".text",
-							"Pack '" + pack.id + "' tutorial.json field '" + field +
-								".text' length (" + std::to_string(rule.text.size()) +
-								") exceeds max portrait hint length (" +
-								std::to_string(max_tutorial_hint_length) + ").");
+							{ "tutorial.json field '", field, ".text' length (", rule.text.size(), ") exceeds max portrait hint length (", max_tutorial_hint_length, ")." });
 					}
 					if (rule.min_turn.has_value() && *rule.min_turn < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"tutorial.json",
 							"tutorial",
 							field + ".min_turn",
-							"Pack '" + pack.id + "' tutorial.json field '" + field +
-								".min_turn' must be >= 1 (got " +
-								std::to_string(*rule.min_turn) + ").");
+							{ "tutorial.json field '", field, ".min_turn' must be >= 1 (got ", *rule.min_turn, ")." });
 					}
 					if (rule.max_turn.has_value() && *rule.max_turn < 1)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"tutorial.json",
 							"tutorial",
 							field + ".max_turn",
-							"Pack '" + pack.id + "' tutorial.json field '" + field +
-								".max_turn' must be >= 1 (got " +
-								std::to_string(*rule.max_turn) + ").");
+							{ "tutorial.json field '", field, ".max_turn' must be >= 1 (got ", *rule.max_turn, ")." });
 					}
 					if (rule.min_turn.has_value() && rule.max_turn.has_value() &&
 						*rule.min_turn > *rule.max_turn)
 					{
-						add_diag(
-							out,
-							PackDiagnosticSeverity::error,
+						add_pack_err(
+							out, pack.id,
 							"tutorial.json",
 							"tutorial",
 							field + ".min_turn",
-							"Pack '" + pack.id + "' tutorial.json field '" + field +
-								".min_turn' (" + std::to_string(*rule.min_turn) +
-								") must be <= max_turn (" +
-								std::to_string(*rule.max_turn) + ").");
+							{ "tutorial.json field '", field, ".min_turn' (", *rule.min_turn, ") must be <= max_turn (", *rule.max_turn, ")." });
 					}
 				}
 			}
@@ -4658,42 +4169,36 @@ namespace manaclub::world
 			{
 				if (club.npcs.empty())
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"clubs.json",
 						club.id,
 						"npcs",
-						"Club '" + club.id + "' has no NPCs.");
+						{ "Club '", club.id, "' has no NPCs." });
 				}
 				if (club.required_badges > max_reachable_regular_badges)
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"clubs.json",
 						club.id,
 						"required_badges",
-						"Club '" + club.id + "' requires " + std::to_string(club.required_badges) +
-							" badges, but only " + std::to_string(max_reachable_regular_badges) +
-							" regular badges are reachable.");
+						{ "Club '", club.id, "' requires ", club.required_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable." });
 				}
 				for (const NpcDef& npc : club.npcs)
 				{
 					if (npc.unlock_condition.has_value() &&
 						npc.unlock_condition->min_badges > max_reachable_regular_badges)
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"clubs.json",
 							npc.id,
 							"unlock_condition.min_badges",
-							"NPC '" + npc.id + "' unlock_condition requires " +
-								std::to_string(npc.unlock_condition->min_badges) +
-								" badges, but only " +
-								std::to_string(max_reachable_regular_badges) +
-								" regular badges are reachable.");
+							{ "NPC '", npc.id, "' unlock_condition requires ", npc.unlock_condition->min_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable." });
 					}
 				}
 			}
@@ -4702,15 +4207,13 @@ namespace manaclub::world
 			{
 				if (booster.required_badges > max_reachable_regular_badges)
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"boosters.json",
 						booster.id,
 						"required_badges",
-						"Booster '" + booster.id + "' requires " + std::to_string(booster.required_badges) +
-							" badges, but only " + std::to_string(max_reachable_regular_badges) +
-							" regular badges are reachable.");
+						{ "Booster '", booster.id, "' requires ", booster.required_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable." });
 				}
 			}
 
@@ -4723,15 +4226,13 @@ namespace manaclub::world
 				}
 				if (quest.required_badges > max_reachable_regular_badges)
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"quests.json",
 						quest.id,
 						"required_badges",
-						"Quest '" + quest.id + "' requires " + std::to_string(quest.required_badges) +
-							" badges, but only " + std::to_string(max_reachable_regular_badges) +
-							" regular badges are reachable.");
+						{ "Quest '", quest.id, "' requires ", quest.required_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable." });
 				}
 			}
 
@@ -4741,17 +4242,13 @@ namespace manaclub::world
 					cosmetic.required_badges > max_reachable_regular_badges)
 				{
 					const bool quest_granted = quest_granted_cosmetics.contains(cosmetic.id);
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"pack.json",
 						cosmetic.id,
 						"cosmetics.required_badges",
-						"Cosmetic '" + cosmetic.id + "' requires " +
-							std::to_string(cosmetic.required_badges) +
-							" badges, but only " + std::to_string(max_reachable_regular_badges) +
-							" regular badges are reachable" +
-							(quest_granted ? " (only obtainable via quest reward)." : "."));
+						{ "Cosmetic '", cosmetic.id, "' requires ", cosmetic.required_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable", (quest_granted ? " (only obtainable via quest reward)." : ".") });
 				}
 			}
 
@@ -4762,17 +4259,13 @@ namespace manaclub::world
 					const RivalStageDef& stage = arc.stages[si];
 					if (stage.min_badges > max_reachable_regular_badges)
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"rivals.json",
 							arc.id,
 							"stages[" + std::to_string(si) + "].min_badges",
-							"Rival stage '" + stage.id + "' requires " +
-								std::to_string(stage.min_badges) +
-								" badges, but only " +
-								std::to_string(max_reachable_regular_badges) +
-								" regular badges are reachable.");
+							{ "Rival stage '", stage.id, "' requires ", stage.min_badges, " badges, but only ", max_reachable_regular_badges, " regular badges are reachable." });
 					}
 				}
 			}
@@ -4781,13 +4274,13 @@ namespace manaclub::world
 			{
 				if (!deck.id.empty() && !referenced_decks.contains(deck.id))
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"decks.json",
 						deck.id,
 						"id",
-						"Deck '" + deck.id + "' is orphaned (not a starter deck or NPC deck).");
+						{ "Deck '", deck.id, "' is orphaned (not a starter deck or NPC deck)." });
 				}
 			}
 
@@ -4813,14 +4306,13 @@ namespace manaclub::world
 					}
 					if (!any_match)
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"cards.json",
 							card.id,
 							"static_buffs[" + std::to_string(bi) + "].subtype",
-							"Card '" + card.id + "' static_buffs subtype '" + buff.subtype +
-								"' matches no creature cards in the pack.");
+							{ "Card '", card.id, "' static_buffs subtype '", buff.subtype, "' matches no creature cards in the pack." });
 					}
 				}
 
@@ -4840,14 +4332,13 @@ namespace manaclub::world
 						}
 						if (!any_match)
 						{
-							add_diag(
+							add_diag_parts(
 								out,
 								PackDiagnosticSeverity::warning,
 								"cards.json",
 								card.id,
 								"cost_modifiers[" + std::to_string(mi) + "].subtype",
-								"Card '" + card.id + "' cost_modifiers subtype '" + mod.subtype +
-									"' matches no cards in the pack.");
+								{ "Card '", card.id, "' cost_modifiers subtype '", mod.subtype, "' matches no cards in the pack." });
 						}
 					}
 					if (!mod.scale_subtype.empty())
@@ -4863,38 +4354,37 @@ namespace manaclub::world
 						}
 						if (!any_match)
 						{
-							add_diag(
+							add_diag_parts(
 								out,
 								PackDiagnosticSeverity::warning,
 								"cards.json",
 								card.id,
 								"cost_modifiers[" + std::to_string(mi) + "].scale_subtype",
-								"Card '" + card.id + "' cost_modifiers scale_subtype '" +
-									mod.scale_subtype + "' matches no cards in the pack.");
+								{ "Card '", card.id, "' cost_modifiers scale_subtype '", mod.scale_subtype, "' matches no cards in the pack." });
 						}
 					}
 				}
 
 				if (card.is_token && !referenced_tokens.contains(card.id))
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"cards.json",
 						card.id,
 						"is_token",
-						"Token card '" + card.id + "' is never referenced by create_tokens or puzzles.");
+						{ "Token card '", card.id, "' is never referenced by create_tokens or puzzles." });
 				}
 
 				if (is_non_vanilla_card(card) && card.rules_text.empty())
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						"cards.json",
 						card.id,
 						"rules_text",
-						"Non-vanilla card '" + card.id + "' has empty rules_text.");
+						{ "Non-vanilla card '", card.id, "' has empty rules_text." });
 				}
 
 				if (!pack.boosters.empty() && !card.is_token && !is_basic_land(card))
@@ -4917,13 +4407,13 @@ namespace manaclub::world
 					}
 					if (!pullable)
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"cards.json",
 							card.id,
 							"boosters",
-							"Collectible card '" + card.id + "' does not match any booster slot.");
+							{ "Collectible card '", card.id, "' does not match any booster slot." });
 					}
 				}
 			}
@@ -4957,14 +4447,13 @@ namespace manaclub::world
 				{
 					if (!pred.subtype.empty() && !has_subtype_match(pred.subtype, false, true))
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							file,
 							entity_id,
 							field,
-							"Predicate subtype '" + pred.subtype +
-								"' matches no non-token cards in the pack.");
+							{ "Predicate subtype '", pred.subtype, "' matches no non-token cards in the pack." });
 					}
 				};
 				const auto warn_dead_emblem_buff_subtypes = [&](
@@ -4984,15 +4473,14 @@ namespace manaclub::world
 								const std::string& subtype = emb.static_buffs[bi].subtype;
 								if (!subtype.empty() && !has_subtype_match(subtype, true, false))
 								{
-									add_diag(
+									add_diag_parts(
 										out,
 										PackDiagnosticSeverity::warning,
 										file,
 										entity_id,
 										side_prefix + ".emblems[" + std::to_string(ei) +
 											"].static_buffs[" + std::to_string(bi) + "].subtype",
-										"Emblem static_buffs subtype '" + subtype +
-											"' matches no creature cards in the pack.");
+										{ "Emblem static_buffs subtype '", subtype, "' matches no creature cards in the pack." });
 								}
 							}
 						}
@@ -5250,13 +4738,13 @@ namespace manaclub::world
 							else
 							{
 								const std::string overworld_file = "art/" + pack.art_sheets.overworld + ".json";
-								add_diag(
+								add_diag_parts(
 									out,
 									PackDiagnosticSeverity::warning,
 									overworld_file,
 									pack.id,
 									"overworld",
-									"Missing sprite frame '" + pack.icon + "' in '" + overworld_file + "'.");
+									{ "Missing sprite frame '", pack.icon, "' in '", overworld_file, "'." });
 							}
 						}
 					}
@@ -5317,7 +4805,7 @@ namespace manaclub::world
 					referenced_audio_stems.emplace(stem);
 					if (!inventory->audio_stems.contains(std::string(stem)))
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							fatal_if_missing
 								? PackDiagnosticSeverity::error
@@ -5325,8 +4813,7 @@ namespace manaclub::world
 							"audio/" + std::string(stem) + ".ogg",
 							pack.id,
 							std::string("audio.") + audio_field,
-							"Missing audio file 'audio/" + std::string(stem) +
-								".ogg' referenced by audio." + audio_field + ".");
+							{ "Missing audio file 'audio/", stem, ".ogg' referenced by audio.", audio_field, "." });
 					}
 				}
 				for (const ClubDef& club : pack.clubs)
@@ -5336,14 +4823,13 @@ namespace manaclub::world
 						referenced_audio_stems.insert(club.room_bgm);
 						if (!inventory->audio_stems.contains(club.room_bgm))
 						{
-							add_diag(
+							add_diag_parts(
 								out,
 								PackDiagnosticSeverity::warning,
 								"audio/" + club.room_bgm + ".ogg",
 								club.id,
 								"room_bgm",
-								"Missing audio file 'audio/" + club.room_bgm +
-									".ogg' referenced by club '" + club.id + "'.room_bgm.");
+								{ "Missing audio file 'audio/", club.room_bgm, ".ogg' referenced by club '", club.id, "'.room_bgm." });
 						}
 					}
 					if (!club.duel_bgm.empty())
@@ -5351,14 +4837,13 @@ namespace manaclub::world
 						referenced_audio_stems.insert(club.duel_bgm);
 						if (!inventory->audio_stems.contains(club.duel_bgm))
 						{
-							add_diag(
+							add_diag_parts(
 								out,
 								PackDiagnosticSeverity::warning,
 								"audio/" + club.duel_bgm + ".ogg",
 								club.id,
 								"duel_bgm",
-								"Missing audio file 'audio/" + club.duel_bgm +
-									".ogg' referenced by club '" + club.id + "'.duel_bgm.");
+								{ "Missing audio file 'audio/", club.duel_bgm, ".ogg' referenced by club '", club.id, "'.duel_bgm." });
 						}
 					}
 					for (const NpcDef& npc : club.npcs)
@@ -5368,14 +4853,13 @@ namespace manaclub::world
 							referenced_audio_stems.insert(npc.duel_bgm);
 							if (!inventory->audio_stems.contains(npc.duel_bgm))
 							{
-								add_diag(
+								add_diag_parts(
 									out,
 									PackDiagnosticSeverity::warning,
 									"audio/" + npc.duel_bgm + ".ogg",
 									npc.id,
 									"duel_bgm",
-									"Missing audio file 'audio/" + npc.duel_bgm +
-										".ogg' referenced by NPC '" + npc.id + "'.duel_bgm.");
+									{ "Missing audio file 'audio/", npc.duel_bgm, ".ogg' referenced by NPC '", npc.id, "'.duel_bgm." });
 							}
 						}
 					}
@@ -5389,14 +4873,13 @@ namespace manaclub::world
 							referenced_audio_stems.insert(stage.duel_bgm);
 							if (!inventory->audio_stems.contains(stage.duel_bgm))
 							{
-								add_diag(
+								add_diag_parts(
 									out,
 									PackDiagnosticSeverity::warning,
 									"audio/" + stage.duel_bgm + ".ogg",
 									stage.id,
 									"duel_bgm",
-									"Missing audio file 'audio/" + stage.duel_bgm +
-										".ogg' referenced by rival stage '" + stage.id + "'.duel_bgm.");
+									{ "Missing audio file 'audio/", stage.duel_bgm, ".ogg' referenced by rival stage '", stage.id, "'.duel_bgm." });
 							}
 						}
 					}
@@ -5406,28 +4889,26 @@ namespace manaclub::world
 					referenced_audio_stems.insert(pack.tutorial.tutor_npc.duel_bgm);
 					if (!inventory->audio_stems.contains(pack.tutorial.tutor_npc.duel_bgm))
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"audio/" + pack.tutorial.tutor_npc.duel_bgm + ".ogg",
 							pack.tutorial.tutor_npc.id,
 							"tutor_npc.duel_bgm",
-							"Missing audio file 'audio/" + pack.tutorial.tutor_npc.duel_bgm +
-								".ogg' referenced by tutorial tutor_npc.duel_bgm.");
+							{ "Missing audio file 'audio/", pack.tutorial.tutor_npc.duel_bgm, ".ogg' referenced by tutorial tutor_npc.duel_bgm." });
 					}
 				}
 				for (const std::string& stem : inventory->audio_stems)
 				{
 					if (!referenced_audio_stems.contains(stem))
 					{
-						add_diag(
+						add_diag_parts(
 							out,
 							PackDiagnosticSeverity::warning,
 							"audio/" + stem + ".ogg",
 							stem,
 							"audio",
-							"Unused audio file 'audio/" + stem +
-								".ogg' is not referenced by pack, clubs, NPCs, rival stages, or tutorial.");
+							{ "Unused audio file 'audio/", stem, ".ogg' is not referenced by pack, clubs, NPCs, rival stages, or tutorial." });
 					}
 				}
 			}
@@ -5437,28 +4918,25 @@ namespace manaclub::world
 				const std::string png_file = "art/" + png.stem + ".png";
 				if (png.exceeds_256_colors || png.color_count > 256)
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::error,
 						png_file,
 						png.stem,
 						"colors",
-						"PNG '" + png_file + "' exceeds the 256-color limit" +
-							(png.color_count > 0
+						{ "PNG '", png_file, "' exceeds the 256-color limit", (png.color_count > 0
 								? (" (" + std::to_string(png.color_count) + " colors).")
-								: "."));
+								: ".") });
 				}
 				else if (pack.palette.max_colors >= 2 && png.color_count > pack.palette.max_colors)
 				{
-					add_diag(
+					add_diag_parts(
 						out,
 						PackDiagnosticSeverity::warning,
 						png_file,
 						png.stem,
 						"colors",
-						"PNG '" + png_file + "' has " + std::to_string(png.color_count) +
-							" colors (palette max_colors is " +
-							std::to_string(pack.palette.max_colors) + ").");
+						{ "PNG '", png_file, "' has ", png.color_count, " colors (palette max_colors is ", pack.palette.max_colors, ")." });
 				}
 			}
 		}

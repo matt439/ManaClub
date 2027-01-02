@@ -8,6 +8,14 @@ const PRECACHE_URLS = [
   "./index.html",
   "./shell.css",
   "./shell.js",
+  "./shell_app.js",
+  "./shell_dom.js",
+  "./shell_idbfs.js",
+  "./shell_audio.js",
+  "./shell_overlays.js",
+  "./shell_bridge.js",
+  "./shell_zip.js",
+  "./shell_sw.js",
   "./ManaClub.js",
   "./ManaClub.wasm",
   "./ManaClub.data",
@@ -17,13 +25,7 @@ const PRECACHE_URLS = [
   "./apple-touch-icon.png"
 ];
 
-const OPTIONAL_AUDIO_URLS = [
-  "./duel_bgm.ogg",
-  "./boss_bgm.ogg",
-  "./cup_bgm.ogg",
-  "./puzzle_bgm.ogg",
-  "./victory_bgm.ogg"
-];
+const OPTIONAL_AUDIO_URLS = /*__MANACLUB_OPTIONAL_AUDIO_URLS__*/ [];
 
 function buildPathMap(urls) {
   const map = new Map();

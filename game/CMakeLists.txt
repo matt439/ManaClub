@@ -277,13 +277,14 @@ endif()
 if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
     # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
-    # Use -Oz (applied to all ManaClub targets in root CMakeLists.txt and at
-    # link time below) and -sLZ4=1 for Release size wins; avoid --closure 1 because
-    # Module.labradorAudio, FS.syncfs, and window.ManaClubBridge are shared
-    # across shell.js, JS libraries, and EM_JS hooks.
+    # Use -Oz and -flto (applied to all targets in root CMakeLists.txt), plus
+    # -Oz, -sMALLOC=emmalloc, and -sLZ4=1 at link time for Release size wins;
+    # avoid --closure 1 because Module.labradorAudio, FS.syncfs, and
+    # window.ManaClubBridge are shared across shell.js, JS libraries, and EM_JS hooks.
     target_link_options(ManaClub PRIVATE
         "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_manaclub_set_focus_muted"
         "$<$<CONFIG:Release>:-Oz>"
+        "$<$<CONFIG:Release>:-sMALLOC=emmalloc>"
         "$<$<CONFIG:Release>:-sLZ4=1>"
     )
 else()
@@ -388,6 +389,23 @@ else()
     endif()
 endif()
 
+set(MANACLUB_SHELL_JS_FILES
+    "shell.js"
+    "shell_app.js"
+    "shell_dom.js"
+    "shell_idbfs.js"
+    "shell_audio.js"
+    "shell_overlays.js"
+    "shell_bridge.js"
+    "shell_zip.js"
+    "shell_sw.js"
+)
+string(JOIN "," MANACLUB_SHELL_JS_CSV ${MANACLUB_SHELL_JS_FILES})
+set(MANACLUB_SHELL_JS_PATHS "")
+foreach(shell_js IN LISTS MANACLUB_SHELL_JS_FILES)
+    list(APPEND MANACLUB_SHELL_JS_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/web/${shell_js}")
+endforeach()
+
 set(MANACLUB_SW_FILE "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js")
 if(EMSCRIPTEN)
     set(MANACLUB_SW_STAMPED "${CMAKE_CURRENT_BINARY_DIR}/web_stamped/sw.js")
@@ -399,10 +417,16 @@ if(EMSCRIPTEN)
             "-DSW_OUTPUT=${MANACLUB_SW_STAMPED}"
             "-DBUILD_DIR=$<TARGET_FILE_DIR:ManaClub>"
             "-DWEB_DIR=${CMAKE_CURRENT_SOURCE_DIR}/web"
+            "-DSHELL_JS_FILES=${MANACLUB_SHELL_JS_CSV}"
             "-DLAZY_BGM_DIR=${MANACLUB_LAZY_BGM_DIR}"
             "-DLAZY_BGM_FILES=${MANACLUB_LAZY_BGM_CSV}"
             -P "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
-        DEPENDS ManaClub
+        DEPENDS
+            ManaClub
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.css"
+            "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
+            ${MANACLUB_SHELL_JS_PATHS}
         COMMENT "Stamping sw.js with content-hashed CACHE_NAME"
         VERBATIM
     )
@@ -412,7 +436,11 @@ endif()
 
 set(MANACLUB_WEB_EXTRA_FILES
     "shell.css=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.css"
-    "shell.js=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.js"
+)
+foreach(shell_js IN LISTS MANACLUB_SHELL_JS_FILES)
+    list(APPEND MANACLUB_WEB_EXTRA_FILES "${shell_js}=${CMAKE_CURRENT_SOURCE_DIR}/web/${shell_js}")
+endforeach()
+list(APPEND MANACLUB_WEB_EXTRA_FILES
     "manifest.webmanifest=${CMAKE_CURRENT_SOURCE_DIR}/web/manifest.webmanifest"
     "sw.js=${MANACLUB_SW_FILE}"
     "_headers=${CMAKE_CURRENT_SOURCE_DIR}/web/_headers"

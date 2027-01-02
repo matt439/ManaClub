@@ -1383,6 +1383,12 @@ namespace manaclub::game
 		catch (const std::exception& err)
 		{
 			cleanup_staged_dir();
+#if defined(__EMSCRIPTEN__)
+			if (event->is_staged_dir)
+			{
+				labrador::sync_user_save_directory();
+			}
+#endif
 			const std::string msg = err.what();
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(msg, true, 5.0f);
@@ -1416,12 +1422,36 @@ namespace manaclub::game
 			builtin_ids.push_back(active_id);
 		}
 
-		const ZipImportResult result = event->is_staged_dir
-			? validate_and_commit_staged_pack(event->path, packs_root_utf8, builtin_ids)
-			: import_pack_zip_file(event->path, packs_root_utf8, builtin_ids);
+		ZipImportResult result;
+		if (event->is_staged_dir)
+		{
+			result = validate_and_commit_staged_pack(
+				event->path, packs_root_utf8, builtin_ids);
+		}
+#if !defined(__EMSCRIPTEN__)
+		else
+		{
+			result = import_pack_zip_file(event->path, packs_root_utf8, builtin_ids);
+		}
+#else
+		else
+		{
+			result.ok = false;
+			result.error = "Direct ZIP file import is unavailable on web builds.";
+		}
+#endif
 
 		if (!result.ok)
 		{
+#if defined(__EMSCRIPTEN__)
+			if (event->is_staged_dir)
+			{
+				// DirCleanupGuard inside validate_and_commit_staged_pack has removed
+				// the .incoming_ staging directory from MEMFS; flush to IDBFS so
+				// persistent storage stays consistent on validation failure.
+				labrador::sync_user_save_directory();
+			}
+#endif
 			std::string err = result.error.empty()
 				? std::string("Pack ZIP validation failed.")
 				: result.error;

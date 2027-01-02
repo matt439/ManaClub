@@ -444,6 +444,7 @@ namespace manaclub::rules
 				int shield_counters = 0;
 				int pending_damage = 0;
 				bool pending_dt = false;
+				bool indestructible = false;
 			};
 			struct PendingBlkLifelink
 			{
@@ -470,7 +471,8 @@ namespace manaclub::rules
 						entry.perm->damage,
 						entry.perm->shield_counters,
 						0,
-						false });
+						false,
+						entry.keywords.has(Keyword::indestructible) });
 					return atk_damages.back();
 				};
 
@@ -536,7 +538,7 @@ namespace manaclub::rules
 						{
 							const bool would_be_lethal = rec.pending_dt ||
 								(rec.damage + rec.pending_damage >= rec.toughness);
-							absorbed = (rec.shield_counters > 0 && would_be_lethal);
+							absorbed = (!rec.indestructible && rec.shield_counters > 0 && would_be_lethal);
 							break;
 						}
 					}

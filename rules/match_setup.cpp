@@ -281,9 +281,35 @@ namespace manaclub::rules
 
 		void push_undo_action(PlayerState& player, UndoAction action)
 		{
-			if (player.undo_stack.size() >= max_undo_stack_entries)
+			while (player.undo_stack.size() >= max_undo_stack_entries)
 			{
+				const UndoActionKind evicted_kind = player.undo_stack.front().kind;
+				const int evicted_permanent_id = player.undo_stack.front().permanent_id;
 				player.undo_stack.erase(player.undo_stack.begin());
+				if (evicted_kind == UndoActionKind::tap_land ||
+					evicted_kind == UndoActionKind::mana_ability)
+				{
+					const bool was_land_tap = (evicted_kind == UndoActionKind::tap_land);
+					if (!player.manual_mana_taps.empty() &&
+						player.manual_mana_taps.front().permanent_id == evicted_permanent_id &&
+						player.manual_mana_taps.front().was_land_tap == was_land_tap)
+					{
+						player.manual_mana_taps.erase(player.manual_mana_taps.begin());
+					}
+					if (was_land_tap &&
+						!player.manual_tapped_lands.empty() &&
+						player.manual_tapped_lands.front() == evicted_permanent_id)
+					{
+						const bool pop_color =
+							(player.manual_tapped_colors.size() ==
+								player.manual_tapped_lands.size());
+						player.manual_tapped_lands.erase(player.manual_tapped_lands.begin());
+						if (pop_color)
+						{
+							player.manual_tapped_colors.erase(player.manual_tapped_colors.begin());
+						}
+					}
+				}
 			}
 			player.undo_stack.push_back(std::move(action));
 		}

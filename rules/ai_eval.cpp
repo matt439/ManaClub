@@ -1476,6 +1476,10 @@ namespace manaclub::rules
 				int ev = 0;
 				for (const TriggerDef& trig : emblem.triggers)
 				{
+					if (!is_supported_emblem_trigger_event(trig.event))
+					{
+						continue;
+					}
 					const auto effs = resolved_effects(trig.effect, trig.effects);
 					for (const SpellEffect& te : effs)
 					{

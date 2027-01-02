@@ -97,11 +97,44 @@ namespace manaclub::rules
 
 			if (item.kind == StackItemKind::triggered_ability)
 			{
-				const std::string label = item.saga_chapter > 0
-					? (card_label(catalog, item.card_id) + " Ch." + std::to_string(item.saga_chapter))
-					: ((item.source_permanent_id > 0
-						? card_label(catalog, item.card_id)
-						: trigger_source_label(state, catalog, item.controller, item.card_id)) + " trigger");
+				std::string label;
+				if (item.saga_chapter > 0)
+				{
+					label = card_label(catalog, item.card_id) + " Ch." + std::to_string(item.saga_chapter);
+				}
+				else if (item.is_emblem_source)
+				{
+					if (!item.source_label.empty())
+					{
+						label = item.source_label;
+					}
+					else if (const EmblemDef* emblem = find_emblem(state, item.controller, item.card_id))
+					{
+						if (!emblem->label.empty())
+						{
+							label = emblem->label;
+						}
+						else if (!emblem->id.empty())
+						{
+							label = emblem->id;
+						}
+						else
+						{
+							label = "Emblem";
+						}
+					}
+					else
+					{
+						label = item.card_id.empty() ? std::string("Emblem") : item.card_id;
+					}
+					label += " trigger";
+				}
+				else
+				{
+					label = (!item.source_label.empty()
+						? item.source_label
+						: card_label(catalog, item.card_id)) + " trigger";
+				}
 				std::vector<SpellEffect> eff_list;
 				if (item.trigger_effect.kind != EffectKind::none)
 				{
@@ -122,7 +155,9 @@ namespace manaclub::rules
 				ctx.target_card_id = item.target_card_id;
 				ctx.is_spell = false;
 				ctx.log_resolve = true;
-				ctx.source_def = catalog.find(item.card_id);
+				ctx.source_def = item.is_emblem_source ? nullptr : catalog.find(item.card_id);
+				ctx.source_keywords = item.source_keywords;
+				ctx.is_emblem_source = item.is_emblem_source;
 				(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 
 				// Do NOT move triggered abilities to any graveyard.
@@ -170,6 +205,7 @@ namespace manaclub::rules
 					ctx.target_card_id = item.target_card_id;
 					ctx.is_spell = false;
 					ctx.source_def = src_def;
+					ctx.source_keywords = item.source_keywords;
 					(void)resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 					if (has_mid_resolution_choice(state))
 					{
@@ -374,22 +410,50 @@ namespace manaclub::rules
 			const EffectSequenceResult seq_result =
 				resolve_effect_sequence(state, catalog, eff_list, ctx, triggers);
 
-			move_spell_to_post_stack_zone(state, catalog, item);
-			if (!seq_result.fizzled)
+			if (seq_result.fizzled)
 			{
-				if (has_mid_resolution_choice(state))
+				move_spell_to_post_stack_zone(state, catalog, item);
+			}
+			else if (has_mid_resolution_choice(state))
+			{
+				auto attach_deferred_spell = [&item](auto& choice)
 				{
-					enqueue_triggers(state, catalog, triggers);
+					choice.defer_spell_move = true;
+					choice.deferred_spell_card_id = item.card_id;
+					choice.deferred_spell_controller = item.controller;
+					choice.deferred_spell_from_flashback = item.from_flashback;
+				};
+				if (PendingScry* scry = state.pending_scry())
+				{
+					attach_deferred_spell(*scry);
+				}
+				else if (PendingDiscard* discard = state.pending_discard())
+				{
+					attach_deferred_spell(*discard);
+				}
+				else if (PendingSacrifice* sacrifice = state.pending_sacrifice())
+				{
+					attach_deferred_spell(*sacrifice);
+				}
+				else if (PendingLandFetch* fetch = state.pending_land_fetch())
+				{
+					attach_deferred_spell(*fetch);
 				}
 				else
 				{
-					run_state_based_actions_collect_triggers(state, catalog, triggers);
-					enqueue_triggers(state, catalog, triggers);
-					reconcile_pending_sacrifice_after_sba(state, catalog);
-					if (!has_mid_resolution_choice(state))
-					{
-						flush_pending_triggers(state, catalog);
-					}
+					move_spell_to_post_stack_zone(state, catalog, item);
+				}
+				enqueue_triggers(state, catalog, triggers);
+			}
+			else
+			{
+				move_spell_to_post_stack_zone(state, catalog, item);
+				run_state_based_actions_collect_triggers(state, catalog, triggers);
+				enqueue_triggers(state, catalog, triggers);
+				reconcile_pending_sacrifice_after_sba(state, catalog);
+				if (!has_mid_resolution_choice(state))
+				{
+					flush_pending_triggers(state, catalog);
 				}
 			}
 		}
@@ -2011,6 +2075,7 @@ namespace manaclub::rules
 
 		const std::string src_card_id = perm->card_id;
 		const std::string src_name = def->name;
+		const KeywordFlags src_keywords = effective_keywords(state, *perm, catalog);
 		if (ab.tap)
 		{
 			perm->tapped = true;
@@ -2129,6 +2194,7 @@ namespace manaclub::rules
 		item.source_permanent_id = perm_id;
 		item.ability_index = static_cast<int>(ability_index);
 		item.target_card_id = std::move(target_card_id);
+		item.source_keywords = src_keywords;
 		state.stack.push_back(std::move(item));
 		state.consecutive_passes = 0;
 		state.priority_player = player;

@@ -910,7 +910,9 @@ namespace manaclub::rules
 		{
 			return {};
 		}
-		const CardDef* source_def = catalog.find(trigger.source_card_id);
+		const CardDef* source_def = trigger.is_emblem_source
+			? nullptr
+			: catalog.find(trigger.source_card_id);
 		std::vector<Target> targets =
 			legal_targets_for_effect(state, catalog, trigger.controller, *target_eff, source_def);
 		if (target_eff->kind == EffectKind::fight && trigger.source_permanent_id > 0)
@@ -972,7 +974,9 @@ namespace manaclub::rules
 		{
 			return false;
 		}
-		const CardDef* source_def = catalog.find(front.source_card_id);
+		const CardDef* source_def = front.is_emblem_source
+			? nullptr
+			: catalog.find(front.source_card_id);
 		if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target, source_def))
 		{
 			return false;
@@ -1061,6 +1065,9 @@ namespace manaclub::rules
 		item.source_permanent_id = front.source_permanent_id;
 		item.saga_chapter = front.saga_chapter;
 		item.extra_effects = front.extra_effects;
+		item.source_keywords = front.source_keywords;
+		item.is_emblem_source = front.is_emblem_source;
+		item.source_label = front.source_label;
 		if (target.kind == TargetKind::graveyard_card)
 		{
 			const PlayerState& ps = state.players[static_cast<std::size_t>(front.controller)];

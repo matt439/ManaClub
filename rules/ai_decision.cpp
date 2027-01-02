@@ -1002,9 +1002,11 @@ namespace manaclub::rules
 			Target& out_t2,
 			int& out_s)
 		{
+			const std::optional<std::size_t> excluded_gy =
+				is_flashback ? std::optional<std::size_t>{ zone_index } : std::nullopt;
 			if (!evaluate_spell_target(
 				state, catalog, ai_player, def.type, eval_cost, eval_effs,
-				out_t, out_t2, out_s, &def, difficulty))
+				out_t, out_t2, out_s, &def, difficulty, nullptr, 0, excluded_gy))
 			{
 				return false;
 			}
@@ -1022,7 +1024,7 @@ namespace manaclub::rules
 				out_s = -1;
 				if (!evaluate_spell_target(
 					sim_scratch, catalog, ai_player, def.type, eval_cost, eval_effs,
-					out_t, out_t2, out_s, &def, difficulty))
+					out_t, out_t2, out_s, &def, difficulty, nullptr, 0, excluded_gy))
 				{
 					return false;
 				}
@@ -3709,7 +3711,8 @@ namespace manaclub::rules
 					const CardType timing_type = ab.sorcery_speed ? CardType::sorcery : CardType::instant;
 					if (!evaluate_spell_target(
 						state, catalog, ai_player, timing_type, ab.mana_cost, eff_list,
-						cand_target, cand_secondary_target, cand_score, def, difficulty, &ab))
+						cand_target, cand_secondary_target, cand_score, def, difficulty, &ab,
+						perm.instance_id))
 					{
 						continue;
 					}

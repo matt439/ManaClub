@@ -2388,6 +2388,222 @@ namespace manaclub::rules
 		}
 	}
 
+	namespace
+	{
+		void update_min_generic_cost(
+			std::optional<ManaCost>& best,
+			const ManaCost& candidate) noexcept
+		{
+			if (!best.has_value() || candidate.generic < best->generic)
+			{
+				best = candidate;
+			}
+		}
+
+		std::optional<ManaCost> min_cast_cost_for_effect_list(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& base_cost,
+			const std::vector<SpellEffect>& eff_list,
+			const CardDef* card,
+			std::optional<std::size_t> excluded_gy_index)
+		{
+			const AdditionalCostDef* add_cost = (card != nullptr) ? &card->additional_cost : nullptr;
+			for (const SpellEffect& eff : eff_list)
+			{
+				if (eff.kind == EffectKind::create_tokens &&
+					!has_slot_for_token_with_sac(state, catalog, player, eff.token_card_id, add_cost))
+				{
+					return std::nullopt;
+				}
+			}
+
+			if (effects_contain_fight(eff_list))
+			{
+				std::optional<ManaCost> best_cost;
+				std::vector<Target> primaries;
+				for (const Permanent& perm : state.battlefield)
+				{
+					if (perm.controller != player ||
+						!is_targetable_permanent_by(state, catalog, player, perm, card))
+					{
+						continue;
+					}
+					const CardDef* pdef = catalog.find(perm.card_id);
+					if (pdef != nullptr && pdef->type == CardType::creature)
+					{
+						primaries.push_back(Target{ TargetKind::permanent, perm.instance_id });
+					}
+				}
+				for (const Target& t1 : primaries)
+				{
+					for (const Permanent& perm : state.battlefield)
+					{
+						if (perm.controller == player || perm.instance_id == t1.id)
+						{
+							continue;
+						}
+						if (!is_targetable_permanent_by(state, catalog, player, perm, card))
+						{
+							continue;
+						}
+						const CardDef* pdef = catalog.find(perm.card_id);
+						if (pdef == nullptr || pdef->type != CardType::creature)
+						{
+							continue;
+						}
+						const Target t2{ TargetKind::permanent, perm.instance_id };
+						update_min_generic_cost(
+							best_cost,
+							effective_cast_cost_with_base(state, catalog, player, base_cost, t1, t2, 0, card));
+					}
+				}
+				return best_cost;
+			}
+
+			const SpellEffect* primary = primary_targeted_effect_in_list(eff_list);
+			if (primary != nullptr && effect_requires_target(*primary))
+			{
+				if (!has_legal_effect_target(state, catalog, player, *primary, card))
+				{
+					return std::nullopt;
+				}
+				std::vector<Target> targets =
+					legal_targets_for_effect(state, catalog, player, *primary, card);
+				if (excluded_gy_index.has_value())
+				{
+					const PlayerState& ps = state.players[static_cast<std::size_t>(player)];
+					const std::size_t gy_idx = *excluded_gy_index;
+					targets.erase(
+						std::remove_if(targets.begin(), targets.end(),
+							[&ps, gy_idx](const Target& t) noexcept
+							{
+								if (t.kind != TargetKind::graveyard_card)
+								{
+									return false;
+								}
+								const std::optional<std::size_t> found =
+									find_graveyard_index_by_target(ps, t.id);
+								return found.has_value() && *found == gy_idx;
+							}),
+						targets.end());
+				}
+				if (targets.empty())
+				{
+					return std::nullopt;
+				}
+				std::optional<ManaCost> best_cost;
+				for (const Target& t : targets)
+				{
+					update_min_generic_cost(
+						best_cost,
+						effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, card));
+				}
+				return best_cost;
+			}
+
+			return effective_cast_cost_with_base(state, catalog, player, base_cost, {}, {}, 0, card);
+		}
+	}
+
+	ManaShortfall compute_cast_mana_shortfall(
+		const MatchState& state,
+		const CardCatalog& catalog,
+		int player,
+		std::size_t zone_index,
+		bool is_flashback) noexcept
+	{
+		ManaShortfall result;
+		try
+		{
+			if (player < 0 || player > 1)
+			{
+				result.affordable = false;
+				return result;
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			const auto& zone = is_flashback ? current.graveyard : current.hand;
+			if (zone_index >= zone.size())
+			{
+				result.affordable = false;
+				return result;
+			}
+			const CardDef* def = catalog.find(zone[zone_index]);
+			if (def == nullptr || def->type == CardType::land)
+			{
+				result.affordable = false;
+				return result;
+			}
+			if (is_flashback && !def->flashback_cost.has_value())
+			{
+				result.affordable = false;
+				return result;
+			}
+			const ManaCost& base_cost = is_flashback ? *def->flashback_cost : def->cost;
+
+			std::optional<ManaCost> best_cost;
+			if (is_aura_card(*def))
+			{
+				const SpellEffect aura_eff = aura_target_effect(*def);
+				if (has_legal_effect_target(state, catalog, player, aura_eff, def))
+				{
+					const std::vector<Target> targets =
+						legal_targets_for_effect(state, catalog, player, aura_eff, def);
+					for (const Target& t : targets)
+					{
+						update_min_generic_cost(
+							best_cost,
+							effective_cast_cost_with_base(state, catalog, player, base_cost, t, {}, 0, def));
+					}
+				}
+			}
+			else if (def->type == CardType::sorcery || def->type == CardType::instant)
+			{
+				const std::optional<std::size_t> excluded_gy_index = is_flashback
+					? std::optional<std::size_t>(zone_index)
+					: std::nullopt;
+				if (!def->modal_options.empty())
+				{
+					for (std::size_t m = 0; m < def->modal_options.size(); ++m)
+					{
+						const std::vector<SpellEffect> eff_list =
+							mode_effects(*def, static_cast<int>(m));
+						if (const std::optional<ManaCost> mode_cost = min_cast_cost_for_effect_list(
+							state, catalog, player, base_cost, eff_list, def, excluded_gy_index))
+						{
+							update_min_generic_cost(best_cost, *mode_cost);
+						}
+					}
+				}
+				else
+				{
+					const std::vector<SpellEffect> eff_list =
+						resolved_effects(def->effect, def->effects);
+					best_cost = min_cast_cost_for_effect_list(
+						state, catalog, player, base_cost, eff_list, def, excluded_gy_index);
+				}
+			}
+			else
+			{
+				best_cost = effective_cast_cost_with_base(
+					state, catalog, player, base_cost, {}, {}, 0, def);
+			}
+
+			if (!best_cost.has_value())
+			{
+				best_cost = effective_cast_cost_with_base(
+					state, catalog, player, base_cost, {}, {}, 0, def);
+			}
+			return compute_mana_shortfall(state, catalog, player, *best_cost);
+		}
+		catch (...)
+		{
+			result.affordable = false;
+			return result;
+		}
+	}
+
 	std::optional<std::vector<int>> plan_auto_tap(
 		const MatchState& state,
 		const CardCatalog& catalog,

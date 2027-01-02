@@ -935,12 +935,23 @@ namespace manaclub::rules
 			{
 				return nullptr;
 			}
-			for (const EmblemDef& emblem :
-				state.config.overrides.sides[static_cast<std::size_t>(player)].emblems)
+			const auto& emblems =
+				state.config.overrides.sides[static_cast<std::size_t>(player)].emblems;
+			for (const EmblemDef& emblem : emblems)
 			{
-				if (emblem.id == emblem_id || (emblem.id.empty() && emblem_id == "emblem"))
+				if (emblem.id == emblem_id)
 				{
 					return &emblem;
+				}
+			}
+			if (emblem_id == "emblem")
+			{
+				for (const EmblemDef& emblem : emblems)
+				{
+					if (emblem.id.empty())
+					{
+						return &emblem;
+					}
 				}
 			}
 			return nullptr;
@@ -952,6 +963,12 @@ namespace manaclub::rules
 			int controller,
 			const std::string& source_card_id)
 		{
+			// Prefer catalog cards when an emblem ID collides with a card ID;
+			// emblem triggers carry is_emblem_source/source_label explicitly.
+			if (const CardDef* def = catalog.find(source_card_id))
+			{
+				return def->name;
+			}
 			if (const EmblemDef* emblem = find_emblem(state, controller, source_card_id))
 			{
 				if (!emblem->label.empty())
@@ -964,7 +981,7 @@ namespace manaclub::rules
 				}
 				return "Emblem";
 			}
-			return card_label(catalog, source_card_id);
+			return source_card_id;
 		}
 
 		bool static_buff_applies(

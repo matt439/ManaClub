@@ -237,9 +237,10 @@ namespace manaclub::rules
 			const CardDef* pdef = catalog.find(it->card_id);
 			const std::string name = (pdef != nullptr) ? pdef->name : it->card_id;
 			const bool is_creature = (pdef != nullptr && pdef->type == CardType::creature);
+			const KeywordFlags departing_keywords = effective_keywords(state, *it, catalog);
 			if (reason == LeaveReason::destroy && !skip_destroy_guards)
 			{
-				if (effective_keywords(state, *it, catalog).has(Keyword::indestructible))
+				if (departing_keywords.has(Keyword::indestructible))
 				{
 					append_log(state, name + " is indestructible");
 					return false;
@@ -308,21 +309,69 @@ namespace manaclub::rules
 			}
 			state.battlefield.erase(it);
 
+			// Snapshot last-known keywords onto any in-flight triggers, stack items,
+			// or choice continuations referencing the departing permanent.
+			for (TriggerSource& pending_src : out_triggers)
+			{
+				if (pending_src.instance_id == instance_id)
+				{
+					pending_src.source_keywords = departing_keywords;
+				}
+			}
+			for (PendingTrigger& pending : state.pending_triggers)
+			{
+				if (pending.source_permanent_id == instance_id)
+				{
+					pending.source_keywords = departing_keywords;
+				}
+			}
+			for (StackItem& item : state.stack)
+			{
+				if (item.source_permanent_id == instance_id)
+				{
+					item.source_keywords = departing_keywords;
+				}
+			}
+			if (PendingScry* scry = state.pending_scry();
+				scry != nullptr && scry->after_source_permanent_id == instance_id)
+			{
+				scry->source_keywords = departing_keywords;
+			}
+			else if (PendingDiscard* discard = state.pending_discard();
+				discard != nullptr && discard->after_source_permanent_id == instance_id)
+			{
+				discard->source_keywords = departing_keywords;
+			}
+			else if (PendingSacrifice* sac = state.pending_sacrifice();
+				sac != nullptr && sac->after_source_permanent_id == instance_id)
+			{
+				sac->source_keywords = departing_keywords;
+			}
+			else if (PendingLandFetch* fetch = state.pending_land_fetch();
+				fetch != nullptr && fetch->after_source_permanent_id == instance_id)
+			{
+				fetch->source_keywords = departing_keywords;
+			}
+
 			// Always emit when_leaves_battlefield for the departing permanent.
-			out_triggers.push_back(TriggerSource{
-				controller,
-				card_id,
-				instance_id,
-				TriggerEvent::when_leaves_battlefield });
+			TriggerSource leaves_src;
+			leaves_src.controller = controller;
+			leaves_src.card_id = card_id;
+			leaves_src.instance_id = instance_id;
+			leaves_src.event = TriggerEvent::when_leaves_battlefield;
+			leaves_src.source_keywords = departing_keywords;
+			out_triggers.push_back(std::move(leaves_src));
 
 			// Emit when_dies and when_any_creature_dies only if not redirected to exile.
 			if (is_creature && is_death_reason && !exiled_instead)
 			{
-				out_triggers.push_back(TriggerSource{
-					controller,
-					std::move(card_id),
-					instance_id,
-					TriggerEvent::when_dies });
+				TriggerSource dies_src;
+				dies_src.controller = controller;
+				dies_src.card_id = std::move(card_id);
+				dies_src.instance_id = instance_id;
+				dies_src.event = TriggerEvent::when_dies;
+				dies_src.source_keywords = departing_keywords;
+				out_triggers.push_back(std::move(dies_src));
 				const auto& watchers =
 					(precomputed_watchers != nullptr) ? *precomputed_watchers : local_watchers;
 				for (const TriggerSource& w : watchers)
@@ -331,6 +380,120 @@ namespace manaclub::rules
 				}
 			}
 			return true;
+		}
+
+		struct DeferredSpellMove
+		{
+			bool active = false;
+			std::string card_id{};
+			int controller = 0;
+			bool from_flashback = false;
+		};
+
+		template <typename Choice>
+		DeferredSpellMove extract_deferred_spell_move(Choice& choice) noexcept
+		{
+			DeferredSpellMove deferred;
+			if (choice.defer_spell_move)
+			{
+				deferred.active = true;
+				deferred.card_id = std::move(choice.deferred_spell_card_id);
+				deferred.controller = choice.deferred_spell_controller;
+				deferred.from_flashback = choice.deferred_spell_from_flashback;
+				choice.defer_spell_move = false;
+			}
+			return deferred;
+		}
+
+		template <typename Choice>
+		void copy_deferred_spell_move_to_choice(
+			Choice& choice,
+			DeferredSpellMove& deferred) noexcept
+		{
+			choice.defer_spell_move = true;
+			choice.deferred_spell_card_id = std::move(deferred.card_id);
+			choice.deferred_spell_controller = deferred.controller;
+			choice.deferred_spell_from_flashback = deferred.from_flashback;
+			deferred.active = false;
+		}
+
+		void apply_deferred_to_active_choice(
+			MatchState& state,
+			DeferredSpellMove& deferred) noexcept
+		{
+			if (!deferred.active)
+			{
+				return;
+			}
+			if (PendingScry* scry = state.pending_scry())
+			{
+				copy_deferred_spell_move_to_choice(*scry, deferred);
+			}
+			else if (PendingLandFetch* fetch = state.pending_land_fetch())
+			{
+				copy_deferred_spell_move_to_choice(*fetch, deferred);
+			}
+			else if (PendingDiscard* discard = state.pending_discard())
+			{
+				copy_deferred_spell_move_to_choice(*discard, deferred);
+			}
+			else if (PendingSacrifice* sac = state.pending_sacrifice())
+			{
+				copy_deferred_spell_move_to_choice(*sac, deferred);
+			}
+		}
+
+		void execute_deferred_spell_move(
+			MatchState& state,
+			const CardCatalog& catalog,
+			DeferredSpellMove& deferred)
+		{
+			if (!deferred.active)
+			{
+				return;
+			}
+			deferred.active = false;
+			if (deferred.card_id.empty() ||
+				(deferred.controller != 0 && deferred.controller != 1))
+			{
+				deferred.card_id.clear();
+				return;
+			}
+			StackItem item;
+			item.card_id = std::move(deferred.card_id);
+			item.controller = deferred.controller;
+			item.from_flashback = deferred.from_flashback;
+			move_spell_to_post_stack_zone_move(state, catalog, item);
+		}
+
+		void finalize_after_effect_sequence_with_deferred(
+			MatchState& state,
+			const CardCatalog& catalog,
+			std::vector<TriggerSource>& triggers,
+			DeferredSpellMove* deferred_spell_move)
+		{
+			if (has_mid_resolution_choice(state))
+			{
+				if (deferred_spell_move != nullptr && deferred_spell_move->active)
+				{
+					apply_deferred_to_active_choice(state, *deferred_spell_move);
+				}
+				enqueue_triggers(state, catalog, triggers);
+				return;
+			}
+			if (deferred_spell_move != nullptr && deferred_spell_move->active)
+			{
+				execute_deferred_spell_move(state, catalog, *deferred_spell_move);
+			}
+			run_state_based_actions_collect_triggers(state, catalog, triggers);
+			enqueue_triggers(state, catalog, triggers);
+			reconcile_pending_sacrifice_after_sba(state, catalog);
+			if (!match_over(state) &&
+				!has_mid_resolution_choice(state) &&
+				!state.pending_triggers.empty())
+			{
+				flush_pending_triggers(state, catalog);
+			}
 		}
 
 		template <typename Choice>
@@ -355,8 +518,11 @@ namespace manaclub::rules
 			choice.after_source_permanent_id = ctx.source_permanent_id;
 			choice.after_source_label = ctx.source_label;
 			choice.after_target_card_id = ctx.target_card_id;
-			choice.source_card_id = (ctx.source_def != nullptr) ? ctx.source_def->id : std::string{};
+			choice.source_card_id = (!ctx.is_emblem_source && ctx.source_def != nullptr)
+				? ctx.source_def->id
+				: std::string{};
 			choice.is_spell = ctx.is_spell;
+			choice.source_keywords = ctx.source_keywords;
 		}
 
 		template <typename Choice>
@@ -375,6 +541,11 @@ namespace manaclub::rules
 			ctx.target_card_id = completed.after_target_card_id;
 			ctx.is_spell = completed.is_spell;
 			ctx.skip_initial_target_check = true;
+			ctx.source_keywords = completed.source_keywords;
+			ctx.is_emblem_source =
+				completed.source_card_id.empty() &&
+				completed.after_source_permanent_id == 0 &&
+				!completed.is_spell;
 			if (!completed.source_card_id.empty())
 			{
 				ctx.source_def = catalog.find(completed.source_card_id);
@@ -393,7 +564,8 @@ namespace manaclub::rules
 			const MatchState& state,
 			const CardCatalog& catalog,
 			int source_permanent_id,
-			const CardDef* source_def) noexcept
+			const CardDef* source_def,
+			KeywordFlags source_keywords) noexcept
 		{
 			if (source_permanent_id > 0)
 			{
@@ -402,7 +574,31 @@ namespace manaclub::rules
 					return effective_keywords(state, *src_perm, catalog);
 				}
 			}
+			if (!source_keywords.empty())
+			{
+				return source_keywords;
+			}
 			return (source_def != nullptr) ? source_def->keywords : KeywordFlags{};
+		}
+
+		std::string pending_trigger_label(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			const PendingTrigger& trigger)
+		{
+			if (!trigger.source_label.empty())
+			{
+				return trigger.source_label;
+			}
+			if (trigger.is_emblem_source)
+			{
+				return trigger_source_label(state, catalog, trigger.controller, trigger.source_card_id);
+			}
+			if (trigger.source_permanent_id > 0)
+			{
+				return card_label(catalog, trigger.source_card_id);
+			}
+			return trigger_source_label(state, catalog, trigger.controller, trigger.source_card_id);
 		}
 
 		void sort_pending_triggers_apnap(MatchState& state)
@@ -520,6 +716,8 @@ namespace manaclub::rules
 						src.synthetic_extra_effects.assign(eff_list.begin() + 1, eff_list.end());
 					}
 					src.synthetic_label = emblem_label;
+					src.is_emblem_source = true;
+					src.source_label = emblem_label;
 					out_triggers.push_back(std::move(src));
 				}
 			}
@@ -850,11 +1048,13 @@ namespace manaclub::rules
 				{
 					if (trig.event == TriggerEvent::when_any_creature_dies)
 					{
-						out_triggers.push_back(TriggerSource{
-							perm.controller,
-							perm.card_id,
-							perm.instance_id,
-							TriggerEvent::when_any_creature_dies });
+						TriggerSource src;
+						src.controller = perm.controller;
+						src.card_id = perm.card_id;
+						src.instance_id = perm.instance_id;
+						src.event = TriggerEvent::when_any_creature_dies;
+						src.source_keywords = effective_keywords(state, perm, catalog);
+						out_triggers.push_back(std::move(src));
 						break;
 					}
 				}
@@ -1018,7 +1218,16 @@ namespace manaclub::rules
 					pending.event = src.event;
 					pending.effect = *src.synthetic_effect;
 					pending.extra_effects = src.synthetic_extra_effects;
+					pending.source_keywords = src.source_keywords;
+					pending.is_emblem_source = src.is_emblem_source;
+					pending.source_label = !src.source_label.empty()
+						? src.source_label
+						: src.synthetic_label;
 					collected.push_back(std::move(pending));
+					continue;
+				}
+				if (src.is_emblem_source)
+				{
 					continue;
 				}
 				const CardDef* def = catalog.find(src.card_id);
@@ -1045,6 +1254,9 @@ namespace manaclub::rules
 						{
 							pending.extra_effects.assign(eff_list.begin() + 1, eff_list.end());
 						}
+						pending.source_keywords = src.source_keywords;
+						pending.is_emblem_source = src.is_emblem_source;
+						pending.source_label = src.source_label;
 						collected.push_back(std::move(pending));
 					}
 				}
@@ -1083,7 +1295,7 @@ namespace manaclub::rules
 				++state.triggers_queued_this_turn;
 				append_log(state,
 					player_label(pending.controller) + " trigger queued: " +
-					trigger_source_label(state, catalog, pending.controller, pending.source_card_id));
+					pending_trigger_label(state, catalog, pending));
 				state.pending_triggers.push_back(std::move(pending));
 			}
 
@@ -1108,26 +1320,34 @@ namespace manaclub::rules
 					break;
 				}
 				PendingSacrifice completed = std::move(*post_sac);
+				DeferredSpellMove deferred = extract_deferred_spell_move(completed);
 				state.clear_pending_choice();
-				if (match_over(state) ||
-					completed.after_effects.empty() ||
-					(completed.player != 0 && completed.player != 1))
-				{
-					continue;
-				}
-				// PendingSacrifice is created by opponent_sacrifices, so the
-				// effect controller is 1 - completed.player.
-				const EffectResolutionContext ctx =
-					make_resumed_context(state, catalog, 1 - completed.player, completed);
 				std::vector<TriggerSource> after_triggers;
-				(void)resolve_effect_sequence(
-					state, catalog, completed.after_effects, ctx, after_triggers);
+				if (!match_over(state) &&
+					!completed.after_effects.empty() &&
+					(completed.player == 0 || completed.player == 1))
+				{
+					// PendingSacrifice is created by opponent_sacrifices, so the
+					// effect controller is 1 - completed.player.
+					const EffectResolutionContext ctx =
+						make_resumed_context(state, catalog, 1 - completed.player, completed);
+					(void)resolve_effect_sequence(
+						state, catalog, completed.after_effects, ctx, after_triggers);
+				}
 				if (has_mid_resolution_choice(state))
 				{
+					if (deferred.active)
+					{
+						apply_deferred_to_active_choice(state, deferred);
+					}
 					enqueue_triggers(state, catalog, after_triggers);
 				}
 				else
 				{
+					if (deferred.active)
+					{
+						execute_deferred_spell_move(state, catalog, deferred);
+					}
 					run_state_based_actions_collect_triggers(state, catalog, after_triggers);
 					enqueue_triggers(state, catalog, after_triggers);
 				}
@@ -1139,20 +1359,7 @@ namespace manaclub::rules
 			const CardCatalog& catalog,
 			std::vector<TriggerSource>& triggers)
 		{
-			if (has_mid_resolution_choice(state))
-			{
-				enqueue_triggers(state, catalog, triggers);
-				return;
-			}
-			run_state_based_actions_collect_triggers(state, catalog, triggers);
-			enqueue_triggers(state, catalog, triggers);
-			reconcile_pending_sacrifice_after_sba(state, catalog);
-			if (!match_over(state) &&
-				!has_mid_resolution_choice(state) &&
-				!state.pending_triggers.empty())
-			{
-				flush_pending_triggers(state, catalog);
-			}
+			finalize_after_effect_sequence_with_deferred(state, catalog, triggers, nullptr);
 		}
 
 		void flush_pending_triggers(
@@ -1180,6 +1387,9 @@ namespace manaclub::rules
 					item.source_permanent_id = front.source_permanent_id;
 					item.saga_chapter = front.saga_chapter;
 					item.extra_effects = front.extra_effects;
+					item.source_keywords = front.source_keywords;
+					item.is_emblem_source = front.is_emblem_source;
+					item.source_label = front.source_label;
 					if (item.saga_chapter > 0)
 					{
 						++state.stats.total_saga_chapters[static_cast<std::size_t>(item.controller)];
@@ -1196,7 +1406,7 @@ namespace manaclub::rules
 				{
 					append_log(state,
 						"Trigger skipped (no legal targets): " +
-						trigger_source_label(state, catalog, front.controller, front.source_card_id));
+						pending_trigger_label(state, catalog, front));
 					state.pending_triggers.erase(state.pending_triggers.begin());
 					continue;
 				}
@@ -1220,7 +1430,7 @@ namespace manaclub::rules
 			}
 		}
 
-		void execute_effect(
+		static void execute_effect_impl(
 			MatchState& state,
 			const CardCatalog& catalog,
 			int controller,
@@ -1231,7 +1441,8 @@ namespace manaclub::rules
 			std::vector<TriggerSource>& out_triggers,
 			const std::string& target_card_id,
 			const Target& secondary_target,
-			const CardDef* source_def)
+			const CardDef* source_def,
+			KeywordFlags source_keywords)
 		{
 			if (source_def == nullptr && source_permanent_id > 0)
 			{
@@ -1251,7 +1462,7 @@ namespace manaclub::rules
 			case EffectKind::deal_damage:
 			{
 				const KeywordFlags src_kw = resolve_source_keywords(
-					state, catalog, source_permanent_id, source_def);
+					state, catalog, source_permanent_id, source_def, source_keywords);
 				const bool has_deathtouch = src_kw.has(Keyword::deathtouch);
 				const bool has_lifelink = src_kw.has(Keyword::lifelink);
 				if (target.kind == TargetKind::player &&
@@ -1296,7 +1507,7 @@ namespace manaclub::rules
 				if (effect.amount > 0)
 				{
 					const KeywordFlags src_kw = resolve_source_keywords(
-						state, catalog, source_permanent_id, source_def);
+						state, catalog, source_permanent_id, source_def, source_keywords);
 					const bool has_deathtouch = src_kw.has(Keyword::deathtouch);
 					const bool has_lifelink = src_kw.has(Keyword::lifelink);
 					std::vector<int> creature_ids;
@@ -1480,7 +1691,7 @@ namespace manaclub::rules
 			case EffectKind::draw_cards:
 				for (int i = 0; i < effect.amount; ++i)
 				{
-					if (!draw_card(state, controller))
+					if (!internal::draw_card_no_sba(state, controller))
 					{
 						break;
 					}
@@ -2095,6 +2306,34 @@ namespace manaclub::rules
 			}
 		}
 
+		void execute_effect(
+			MatchState& state,
+			const CardCatalog& catalog,
+			int controller,
+			const SpellEffect& effect,
+			const Target& target,
+			int source_permanent_id,
+			const std::string& source_label,
+			std::vector<TriggerSource>& out_triggers,
+			const std::string& target_card_id,
+			const Target& secondary_target,
+			const CardDef* source_def)
+		{
+			execute_effect_impl(
+				state,
+				catalog,
+				controller,
+				effect,
+				target,
+				source_permanent_id,
+				source_label,
+				out_triggers,
+				target_card_id,
+				secondary_target,
+				source_def,
+				KeywordFlags{});
+		}
+
 		EffectSequenceResult resolve_effect_sequence(
 			MatchState& state,
 			const CardCatalog& catalog,
@@ -2115,6 +2354,7 @@ namespace manaclub::rules
 			// MTG Rule 608.2b: if a spell or ability declared any targets and
 			// none of them remain legal on resolution, counter the entire item
 			// and skip all remaining effects (including untargeted trailing effects).
+			const CardDef* const effective_source_def = ctx.is_emblem_source ? nullptr : ctx.source_def;
 			const bool has_declared_target =
 				ctx.target.kind != TargetKind::none ||
 				ctx.secondary_target.kind != TargetKind::none;
@@ -2136,7 +2376,7 @@ namespace manaclub::rules
 								: nullptr;
 							const CardDef* d1 = (p1 != nullptr) ? catalog.find(p1->card_id) : nullptr;
 							if (p1 != nullptr && p1->controller == ctx.controller &&
-								is_targetable_permanent_by(state, catalog, ctx.controller, *p1, ctx.source_def) &&
+								is_targetable_permanent_by(state, catalog, ctx.controller, *p1, effective_source_def) &&
 								d1 != nullptr && d1->type == CardType::creature)
 							{
 								primary_legal = true;
@@ -2145,7 +2385,7 @@ namespace manaclub::rules
 						}
 						else if (effect_requires_target(eff) &&
 							is_valid_effect_target_for_resolution(
-								state, catalog, ctx.controller, eff, ctx.target, ctx.target_card_id, ctx.source_def))
+								state, catalog, ctx.controller, eff, ctx.target, ctx.target_card_id, effective_source_def))
 						{
 							primary_legal = true;
 							break;
@@ -2165,7 +2405,7 @@ namespace manaclub::rules
 							if (p2 != nullptr &&
 								ctx.secondary_target.id != ctx.target.id &&
 								p2->controller != ctx.controller &&
-								is_targetable_permanent_by(state, catalog, ctx.controller, *p2, ctx.source_def) &&
+								is_targetable_permanent_by(state, catalog, ctx.controller, *p2, effective_source_def) &&
 								d2 != nullptr && d2->type == CardType::creature)
 							{
 								secondary_legal = true;
@@ -2204,8 +2444,8 @@ namespace manaclub::rules
 						p1 != nullptr && p2 != nullptr &&
 						p1->controller == ctx.controller &&
 						p2->controller != ctx.controller &&
-						is_targetable_permanent_by(state, catalog, ctx.controller, *p1, ctx.source_def) &&
-						is_targetable_permanent_by(state, catalog, ctx.controller, *p2, ctx.source_def) &&
+						is_targetable_permanent_by(state, catalog, ctx.controller, *p1, effective_source_def) &&
+						is_targetable_permanent_by(state, catalog, ctx.controller, *p2, effective_source_def) &&
 						d1 != nullptr && d1->type == CardType::creature &&
 						d2 != nullptr && d2->type == CardType::creature;
 					if (!fight_ok)
@@ -2216,7 +2456,7 @@ namespace manaclub::rules
 				}
 				else if (effect_requires_target(eff) &&
 					!is_valid_effect_target_for_resolution(
-						state, catalog, ctx.controller, eff, ctx.target, ctx.target_card_id, ctx.source_def))
+						state, catalog, ctx.controller, eff, ctx.target, ctx.target_card_id, effective_source_def))
 				{
 					continue;
 				}
@@ -2227,7 +2467,7 @@ namespace manaclub::rules
 				}
 				result.any_ran = true;
 
-				execute_effect(
+				execute_effect_impl(
 					state,
 					catalog,
 					ctx.controller,
@@ -2238,7 +2478,8 @@ namespace manaclub::rules
 					out_triggers,
 					ctx.target_card_id,
 					ctx.secondary_target,
-					ctx.source_def);
+					effective_source_def,
+					ctx.source_keywords);
 
 				if (needs_scry_choice(state))
 				{
@@ -2301,6 +2542,7 @@ namespace manaclub::rules
 		if (scry->cards.empty())
 		{
 			PendingScry completed = std::move(*scry);
+			DeferredSpellMove deferred = extract_deferred_spell_move(completed);
 			state.clear_pending_choice();
 			std::vector<TriggerSource> triggers;
 			if (!match_over(state) && !completed.after_effects.empty())
@@ -2309,7 +2551,7 @@ namespace manaclub::rules
 					make_resumed_context(state, catalog, player, completed);
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 			}
-			finalize_after_effect_sequence(state, catalog, triggers);
+			finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -2348,6 +2590,7 @@ namespace manaclub::rules
 		if (discard->remaining <= 0 || current.hand.empty())
 		{
 			PendingDiscard completed = std::move(*discard);
+			DeferredSpellMove deferred = extract_deferred_spell_move(completed);
 			state.clear_pending_choice();
 			std::vector<TriggerSource> triggers;
 			if (!match_over(state) && !completed.after_effects.empty())
@@ -2357,7 +2600,7 @@ namespace manaclub::rules
 					make_resumed_context(state, catalog, 1 - player, completed);
 				(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 			}
-			finalize_after_effect_sequence(state, catalog, triggers);
+			finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
 		}
 		MatchCommand cmd;
 		cmd.turn_number = pre_turn;
@@ -2410,6 +2653,7 @@ namespace manaclub::rules
 		if (sacrifice->remaining <= 0)
 		{
 			PendingSacrifice completed = std::move(*sacrifice);
+			DeferredSpellMove deferred = extract_deferred_spell_move(completed);
 			state.clear_pending_choice();
 			if (!match_over(state) && !completed.after_effects.empty())
 			{
@@ -2419,7 +2663,7 @@ namespace manaclub::rules
 				(void)resolve_effect_sequence(
 					state, catalog, completed.after_effects, ctx, triggers);
 			}
-			finalize_after_effect_sequence(state, catalog, triggers);
+			finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
 		}
 		else
 		{
@@ -2476,6 +2720,7 @@ namespace manaclub::rules
 				const std::string lname = ldef->name;
 				ps.library.erase(ps.library.begin() + static_cast<std::ptrdiff_t>(i - 1));
 				PendingLandFetch completed = std::move(*fetch);
+				DeferredSpellMove deferred = extract_deferred_spell_move(completed);
 				state.clear_pending_choice();
 				std::vector<TriggerSource> triggers;
 				EnterBattlefieldOptions enter_opts;
@@ -2490,7 +2735,7 @@ namespace manaclub::rules
 						make_resumed_context(state, catalog, player, completed);
 					(void)resolve_effect_sequence(state, catalog, completed.after_effects, ctx, triggers);
 				}
-				finalize_after_effect_sequence(state, catalog, triggers);
+				finalize_after_effect_sequence_with_deferred(state, catalog, triggers, &deferred);
 				MatchCommand cmd;
 				cmd.turn_number = pre_turn;
 				cmd.phase = pre_phase;

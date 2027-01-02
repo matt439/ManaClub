@@ -316,8 +316,9 @@ namespace manaclub::rules
 				if (target_def != nullptr && target_def->type == CardType::creature &&
 					perm->shield_counters > 0)
 				{
-					const int eff_tough = effective_toughness(state, *perm, catalog);
-					if (grp.any_dt || perm->damage + grp.total_amount >= eff_tough)
+					const EffectiveStats target_stats = effective_stats(state, *perm, catalog);
+					if (!target_stats.keywords.has(Keyword::indestructible) &&
+						(grp.any_dt || perm->damage + grp.total_amount >= target_stats.toughness))
 					{
 						--perm->shield_counters;
 						append_log(state, target_def->name + " shield absorbs combat damage");
@@ -771,7 +772,7 @@ namespace manaclub::rules
 					if (c.pending_damage > 0)
 					{
 						const bool would_be_lethal = c.pending_dt || (c.damage + c.pending_damage >= c.toughness);
-						if (c.shield_counters > 0 && would_be_lethal)
+						if (c.shield_counters > 0 && !c.keywords.has(Keyword::indestructible) && would_be_lethal)
 						{
 							--c.shield_counters;
 							shield_absorbed_ids.push_back(c.instance_id);

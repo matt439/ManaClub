@@ -455,7 +455,8 @@ namespace manaclub::rules
 			const BattlefieldSnapshot& snap,
 			int controller,
 			const CardDef* source_card,
-			const ActivatedAbilityDef* source_ability) noexcept
+			const ActivatedAbilityDef* source_ability,
+			int source_permanent_id = 0) noexcept
 		{
 			if (source_card == nullptr || source_ability == nullptr)
 			{
@@ -476,40 +477,88 @@ namespace manaclub::rules
 				return nullptr;
 			}
 			const std::uint32_t ab_bit = std::uint32_t{ 1 } << static_cast<std::uint32_t>(ab_idx);
-			for (const SnapshotEntry& entry : snap.entries())
+			auto is_usable_source = [&](const SnapshotEntry& entry) noexcept
 			{
 				if (entry.perm == nullptr ||
 					entry.perm->controller != controller ||
 					entry.def != source_card)
 				{
-					continue;
+					return false;
 				}
 				if (source_ability->once_per_turn &&
 					(entry.perm->activated_mask_this_turn & ab_bit) != 0)
 				{
-					continue;
+					return false;
 				}
 				if (source_ability->charge_cost > 0 &&
 					entry.perm->charge_counters < source_ability->charge_cost)
 				{
-					continue;
+					return false;
 				}
 				if (source_ability->tap)
 				{
 					if (entry.perm->tapped)
 					{
-						continue;
+						return false;
 					}
 					if (entry.is_creature &&
 						entry.perm->summoning_sick &&
 						!entry.keywords.has(Keyword::haste))
 					{
-						continue;
+						return false;
 					}
 				}
-				return &entry;
+				return true;
+			};
+			if (source_permanent_id > 0)
+			{
+				const SnapshotEntry* entry = snap.find(source_permanent_id);
+				return (entry != nullptr && is_usable_source(*entry)) ? entry : nullptr;
+			}
+			for (const SnapshotEntry& entry : snap.entries())
+			{
+				if (is_usable_source(entry))
+				{
+					return &entry;
+				}
 			}
 			return nullptr;
+		}
+
+		std::optional<std::vector<PlannedLandTap>> plan_auto_tap_excluding_perm_local(
+			const MatchState& state,
+			const CardCatalog& catalog,
+			int player,
+			const ManaCost& cost,
+			int exclude_perm_id)
+		{
+			if (exclude_perm_id <= 0 || player < 0 || player > 1)
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+			if (current.mana_pool.can_pay(cost))
+			{
+				return std::vector<PlannedLandTap>{};
+			}
+			const Permanent* excl = find_permanent(state, exclude_perm_id);
+			if (excl == nullptr || excl->controller != player || excl->tapped)
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			const CardDef* excl_def = catalog.find(excl->card_id);
+			if (excl_def == nullptr || excl_def->type != CardType::land ||
+				card_mana_colors(*excl_def).empty())
+			{
+				return plan_auto_tap_detailed(state, catalog, player, cost);
+			}
+			MatchState temp_state;
+			copy_for_sim(state, temp_state);
+			if (Permanent* temp_perm = find_permanent(temp_state, exclude_perm_id))
+			{
+				temp_perm->tapped = true;
+			}
+			return plan_auto_tap_detailed(temp_state, catalog, player, cost);
 		}
 
 		int score_graveyard_card(const CardDef& gdef) noexcept
@@ -533,16 +582,32 @@ namespace manaclub::rules
 			const SpellEffect& eff,
 			const CardDef* source_card,
 			const ManaCost& cast_cost,
-			const ActivatedAbilityDef* source_ability = nullptr)
+			const ActivatedAbilityDef* source_ability = nullptr,
+			int source_permanent_id = 0)
 		{
 			if (eff.amount <= 0)
 			{
 				return 0;
 			}
+			const int excluded_tap_perm_id =
+				(source_ability != nullptr && source_ability->tap && source_permanent_id > 0)
+					? source_permanent_id
+					: 0;
 			const PlayerState& me = state.players[static_cast<std::size_t>(ai_player)];
 			ManaPool sim_pool = me.mana_pool;
 			std::vector<MultiColorLandOption> base_lands;
 			collect_base_lands(state, catalog, ai_player, base_lands);
+			if (excluded_tap_perm_id > 0)
+			{
+				for (MultiColorLandOption& land : base_lands)
+				{
+					if (land.instance_id == excluded_tap_perm_id)
+					{
+						land.used = true;
+						break;
+					}
+				}
+			}
 
 			const ManaCost effective_cost = (source_ability != nullptr)
 				? effective_ability_cost(state, catalog, ai_player, *source_ability, {}, source_card)
@@ -550,7 +615,10 @@ namespace manaclub::rules
 
 			// Subtract effective_cost from pool first when already floating; otherwise approximate remaining lands.
 			std::vector<PlannedLandTap> spent;
-			const auto plan = plan_auto_tap_detailed(state, catalog, ai_player, effective_cost);
+			const auto plan = (excluded_tap_perm_id > 0)
+				? plan_auto_tap_excluding_perm_local(
+					state, catalog, ai_player, effective_cost, excluded_tap_perm_id)
+				: plan_auto_tap_detailed(state, catalog, ai_player, effective_cost);
 			if (!plan.has_value())
 			{
 				return 0;
@@ -614,7 +682,7 @@ namespace manaclub::rules
 					continue;
 				}
 				if (card_affordable_with_mana_pool(
-					state, catalog, ai_player, *hdef, sim_pool, base_lands, 0))
+					state, catalog, ai_player, *hdef, sim_pool, base_lands, excluded_tap_perm_id))
 				{
 					const int unlock_val = 25 + hdef->cost.total() * 10;
 					best_unlock = std::max(best_unlock, unlock_val);
@@ -685,7 +753,8 @@ namespace manaclub::rules
 			const ManaCost& cast_cost,
 			const BattlefieldSnapshot& snap,
 			const ActivatedAbilityDef* source_ability = nullptr,
-			bool source_has_deathtouch = false)
+			bool source_has_deathtouch = false,
+			int source_permanent_id = 0)
 		{
 			const int opp = 1 - ai_player;
 			const int ai_life = state.players[static_cast<std::size_t>(ai_player)].life;
@@ -767,7 +836,8 @@ namespace manaclub::rules
 			}
 			case EffectKind::add_mana:
 				return score_add_mana_unlock(
-					state, catalog, ai_player, eff, source_card, cast_cost, source_ability);
+					state, catalog, ai_player, eff, source_card, cast_cost,
+					source_ability, source_permanent_id);
 			case EffectKind::buff_until_eot:
 				return std::max(4, eff.power_delta * 3 + eff.toughness_delta * 2 +
 					keyword_grant_bonus({}, eff.grants_keywords, std::max(1, eff.power_delta), true, false));
@@ -849,7 +919,9 @@ namespace manaclub::rules
 			int& out_score,
 			const CardDef* source_card,
 			AiDifficulty difficulty,
-			const ActivatedAbilityDef* source_ability)
+			const ActivatedAbilityDef* source_ability,
+			int source_permanent_id,
+			std::optional<std::size_t> excluded_graveyard_index)
 		{
 			const int opp = 1 - ai_player;
 			const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
@@ -873,13 +945,20 @@ namespace manaclub::rules
 			out_secondary_target = {};
 			out_score = -1;
 
-			auto can_afford_targets = [&](const Target& t1, const Target& t2 = {}) noexcept
+			const int excluded_tap_perm_id =
+				(source_ability != nullptr && source_ability->tap && source_permanent_id > 0)
+					? source_permanent_id
+					: 0;
+			auto can_afford_targets = [&](const Target& t1, const Target& t2 = {})
 			{
 				const ManaCost total = (source_ability != nullptr)
 					? effective_ability_cost(state, catalog, ai_player, *source_ability, t1, source_card)
 					: effective_cast_cost_with_base(
 						state, catalog, ai_player, cast_cost, t1, t2, 0, source_card);
-				return plan_auto_tap(state, catalog, ai_player, total).has_value();
+				return (excluded_tap_perm_id > 0
+					? plan_auto_tap_excluding_perm_local(
+						state, catalog, ai_player, total, excluded_tap_perm_id)
+					: plan_auto_tap_detailed(state, catalog, ai_player, total)).has_value();
 			};
 
 			if (card_type == CardType::creature)
@@ -1089,7 +1168,8 @@ namespace manaclub::rules
 			if (source_ability != nullptr)
 			{
 				if (const SnapshotEntry* src_entry =
-					find_source_ability_entry(snap, ai_player, source_card, source_ability);
+					find_source_ability_entry(
+						snap, ai_player, source_card, source_ability, source_permanent_id);
 					src_entry != nullptr)
 				{
 					source_keywords = src_entry->keywords;
@@ -1336,17 +1416,13 @@ namespace manaclub::rules
 					{
 						continue;
 					}
-					const CardDef* gdef = catalog.find(ps.graveyard[*gy_idx]);
-					if (gdef == nullptr)
+					if (excluded_graveyard_index.has_value() &&
+						*gy_idx == *excluded_graveyard_index)
 					{
 						continue;
 					}
-					// Interim guard until excluded_graveyard_index is wired through ai_internal.h / ai_decision.cpp (F0073).
-					if (primary_eff.kind == EffectKind::return_from_graveyard &&
-						source_ability == nullptr &&
-						source_card != nullptr &&
-						source_card->flashback_cost.has_value() &&
-						gdef == source_card)
+					const CardDef* gdef = catalog.find(ps.graveyard[*gy_idx]);
+					if (gdef == nullptr)
 					{
 						continue;
 					}
@@ -1368,7 +1444,8 @@ namespace manaclub::rules
 			case EffectKind::add_mana:
 			{
 				const int unlock = score_add_mana_unlock(
-					state, catalog, ai_player, primary_eff, source_card, cast_cost, source_ability);
+					state, catalog, ai_player, primary_eff, source_card, cast_cost,
+					source_ability, source_permanent_id);
 				if (unlock > 0)
 				{
 					primary_score = unlock;
@@ -1506,7 +1583,8 @@ namespace manaclub::rules
 					break;
 				}
 				const SnapshotEntry* src =
-					find_source_ability_entry(snap, ai_player, source_card, source_ability);
+					find_source_ability_entry(
+						snap, ai_player, source_card, source_ability, source_permanent_id);
 				if (src == nullptr || src->perm == nullptr || !src->is_creature)
 				{
 					break;
@@ -1953,7 +2031,8 @@ namespace manaclub::rules
 				if (primary_eff.target == EffectTarget::self)
 				{
 					const SnapshotEntry* self =
-						find_source_ability_entry(snap, ai_player, source_card, source_ability);
+						find_source_ability_entry(
+							snap, ai_player, source_card, source_ability, source_permanent_id);
 					if (self != nullptr)
 					{
 						if (!self->is_creature)
@@ -2080,7 +2159,8 @@ namespace manaclub::rules
 				if (primary_eff.target == EffectTarget::self)
 				{
 					const SnapshotEntry* self =
-						find_source_ability_entry(snap, ai_player, source_card, source_ability);
+						find_source_ability_entry(
+							snap, ai_player, source_card, source_ability, source_permanent_id);
 					if (self != nullptr)
 					{
 						if (!self->is_creature)
@@ -2226,7 +2306,8 @@ namespace manaclub::rules
 				if (primary_eff.target == EffectTarget::self)
 				{
 					const SnapshotEntry* self =
-						find_source_ability_entry(snap, ai_player, source_card, source_ability);
+						find_source_ability_entry(
+							snap, ai_player, source_card, source_ability, source_permanent_id);
 					if (self != nullptr)
 					{
 						if (!self->is_creature)
@@ -2383,7 +2464,8 @@ namespace manaclub::rules
 				if (primary_eff.target == EffectTarget::self)
 				{
 					const SnapshotEntry* self =
-						find_source_ability_entry(snap, ai_player, source_card, source_ability);
+						find_source_ability_entry(
+							snap, ai_player, source_card, source_ability, source_permanent_id);
 					if (self != nullptr)
 					{
 						if (!self->is_creature)
@@ -2673,7 +2755,7 @@ namespace manaclub::rules
 				}
 				secondary_sum += score_secondary_effect(
 					state, catalog, ai_player, effects[i], source_card, cast_cost, snap,
-					source_ability, source_has_deathtouch);
+					source_ability, source_has_deathtouch, source_permanent_id);
 			}
 			if (!primary_ok && !propagate_primary_penalty && secondary_sum <= 0)
 			{

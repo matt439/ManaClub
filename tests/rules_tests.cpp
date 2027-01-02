@@ -108,6 +108,26 @@ namespace
 		}
 		const PendingScry* scry = match.pending_scry();
 		const std::size_t scry_cards = scry != nullptr ? scry->cards.size() : 0;
+		std::size_t deferred_spells = 0;
+		if (scry != nullptr && scry->defer_spell_move && !scry->deferred_spell_card_id.empty())
+		{
+			++deferred_spells;
+		}
+		else if (const PendingDiscard* disc = match.pending_discard();
+			disc != nullptr && disc->defer_spell_move && !disc->deferred_spell_card_id.empty())
+		{
+			++deferred_spells;
+		}
+		else if (const PendingSacrifice* sac = match.pending_sacrifice();
+			sac != nullptr && sac->defer_spell_move && !sac->deferred_spell_card_id.empty())
+		{
+			++deferred_spells;
+		}
+		else if (const PendingLandFetch* fetch = match.pending_land_fetch();
+			fetch != nullptr && fetch->defer_spell_move && !fetch->deferred_spell_card_id.empty())
+		{
+			++deferred_spells;
+		}
 		return match.players[0].library.size() +
 			match.players[0].hand.size() +
 			match.players[0].graveyard.size() +
@@ -118,7 +138,8 @@ namespace
 			match.players[1].exile.size() +
 			battlefield_cards +
 			stack_spells +
-			scry_cards;
+			scry_cards +
+			deferred_spells;
 	}
 
 	CardCatalog make_test_catalog()

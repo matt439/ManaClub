@@ -28,6 +28,9 @@ namespace manaclub::rules::internal
 		std::optional<SpellEffect> synthetic_effect{};
 		std::vector<SpellEffect> synthetic_extra_effects{};
 		std::string synthetic_label{};
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
+		std::string source_label{};
 	};
 
 	enum class LeaveReason : std::uint8_t
@@ -86,6 +89,8 @@ namespace manaclub::rules::internal
 		bool log_resolve = false;
 		bool skip_initial_target_check = false;
 		const CardDef* source_def = nullptr;
+		KeywordFlags source_keywords{};
+		bool is_emblem_source = false;
 	};
 
 	struct EffectSequenceResult
@@ -249,6 +254,7 @@ namespace manaclub::rules::internal
 	// match_setup.cpp
 	int max_lands_per_turn(const MatchState& state) noexcept;
 	std::size_t effective_opening_hand_size(const MatchState& state, int player) noexcept;
+	bool draw_card_no_sba(MatchState& state, int player);
 	void perform_draw_step(MatchState& state, int player);
 	void populate_replacement_state(Permanent& perm, const CardDef* def);
 	std::uint64_t next_random(std::uint64_t& state) noexcept;

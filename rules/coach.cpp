@@ -549,8 +549,6 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 			const PlayerMatchView view = make_player_view(state, analyzed_player, &catalog);
 			const std::uint64_t seed = view_coach_seed(view, i);
 			sample_determinization(view, catalog, {}, seed, det_state);
-			det_state.players[0].adventure_exile = state.players[0].adventure_exile;
-			det_state.players[1].adventure_exile = state.players[1].adventure_exile;
 
 			const int eval_before =
 				evaluate_coach_score(det_state, catalog, analyzed_player, coach_profile);

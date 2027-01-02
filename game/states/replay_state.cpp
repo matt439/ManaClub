@@ -1535,6 +1535,7 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 						  reduce_motion,
 						  vc.opp_emblem_count,
 						  true,
+						  static_cast<int>(vc.opp_allies.size()),
 					  });
 
 	// 3. Shared Creature Slots & Batched Renderer

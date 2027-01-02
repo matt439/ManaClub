@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -20,16 +21,16 @@ struct LocaleTable
 	std::string code;
 	std::string display_name;
 	std::string font_file;
-	std::map<std::string, std::string> ui_strings;
-	std::map<std::string, std::string> card_names;
-	std::map<std::string, std::string> card_rules;
-	std::map<std::string, std::string> card_flavors;
-	std::map<std::string, std::string> club_names;
-	std::map<std::string, std::string> npc_names;
-	std::map<std::string, std::string> npc_greetings;
-	std::map<std::string, std::string> quest_titles;
-	std::map<std::string, std::string> quest_descriptions;
-	std::map<std::string, std::string> beat_lines;
+	std::map<std::string, std::string, std::less<>> ui_strings;
+	std::map<std::string, std::string, std::less<>> card_names;
+	std::map<std::string, std::string, std::less<>> card_rules;
+	std::map<std::string, std::string, std::less<>> card_flavors;
+	std::map<std::string, std::string, std::less<>> club_names;
+	std::map<std::string, std::string, std::less<>> npc_names;
+	std::map<std::string, std::string, std::less<>> npc_greetings;
+	std::map<std::string, std::string, std::less<>> quest_titles;
+	std::map<std::string, std::string, std::less<>> quest_descriptions;
+	std::map<std::string, std::string, std::less<>> beat_lines;
 };
 
 std::string_view default_ui_string(std::string_view key) noexcept;

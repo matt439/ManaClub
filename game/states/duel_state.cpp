@@ -12295,6 +12295,7 @@ void DuelState::draw(labrador::Renderer& renderer) const
 						  reduce_motion,
 						  vc.opp_emblem_count,
 						  this->is_spectator_mode(),
+						  static_cast<int>(vc.opp_allies.size()),
 					  });
 
 	// === Opponent & Player Creature Slots (single shared deferred text flush) ===

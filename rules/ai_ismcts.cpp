@@ -400,9 +400,10 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 	out_state.pending_choice = view.pending_choice;
 	out_state.stats = view.stats;
 	out_state.config = view.config; // preserves max_ally_slots
-	// Note: PlayerMatchView does not yet carry adventure_exile (outside Wave 2
-	// header scope); step_ismcts_beam copies the public adventure_exile zones
-	// from the live MatchState immediately after sample_determinization().
+	out_state.players[0].adventure_exile = view.adventure_exiles[0];
+	out_state.players[1].adventure_exile = view.adventure_exiles[1];
+	out_state.pending_triggers = view.pending_triggers;
+	out_state.consecutive_passes = view.consecutive_passes;
 	out_state.next_command_seq = 1;
 	out_state.next_event_seq = 1;
 
@@ -712,9 +713,6 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 			const std::uint64_t det_seed =
 				hash_mix(job.state_fingerprint, static_cast<std::uint64_t>(job.beam_det_cursor + 1));
 			sample_determinization(view, catalog, opp_prior_pool, det_seed, job.sim_scratch);
-			// Preserve public face-up adventure exile zones pending PlayerMatchView::adventure_exile.
-			job.sim_scratch.players[0].adventure_exile = state.players[0].adventure_exile;
-			job.sim_scratch.players[1].adventure_exile = state.players[1].adventure_exile;
 			const AiBeamCandidate& cand = job.top_candidates[ci];
 			if (apply_ai_decision(job.sim_scratch, catalog, job.ai_player, cand.decision))
 			{

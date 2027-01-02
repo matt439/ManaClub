@@ -167,6 +167,12 @@ void draw_hand_card_tiles_batched(labrador::DrawList& list,
 std::pair<const char*, const char*> card_face_tab_labels(rules::MultiFaceKind kind) noexcept;
 rules::CardDef effective_display_card_def(const rules::CardDef& def, bool show_back_face);
 labrador::RectangleF card_face_tab_rect(float view_height = logical_height) noexcept;
+
+// Max width of the inspector stack/attached summary row (narrowed next to P/T and LYL boxes).
+float card_inspector_summary_max_width(rules::CardType type) noexcept;
+
+// Compact hand-card mechanic badge label (multi-face + v5 + legacy mechanics).
+std::string hand_card_mechanic_label(const rules::CardDef& def);
 bool hit_test_card_face_tab(const labrador::Vector2F& pos, float view_height,
 							bool& out_back_face) noexcept;
 void draw_card_inspector_face_tab(labrador::DrawList& list,

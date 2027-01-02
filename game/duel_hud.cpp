@@ -561,9 +561,11 @@ void draw_duel_top_bar(labrador::DrawList& list, const labrador::RenderResources
 								 model.projected_lethal, model.pulse_time, model.reduce_motion);
 	}
 
+	const bool opp_has_allies = model.opponent_ally_count > 0;
+	const float opp_name_w = layout.opp_name_rect.width - (opp_has_allies ? 34.0f : 0.0f);
 	draw_ui_text(list, mono_font,
-				 truncate_text(resources, mono_font, model.opponent_name,
-							   layout.opp_name_rect.width, model.camera_scale),
+				 truncate_text(resources, mono_font, model.opponent_name, opp_name_w,
+							   model.camera_scale),
 				 labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f),
 				 pal.text);
 
@@ -594,9 +596,22 @@ void draw_duel_top_bar(labrador::DrawList& list, const labrador::RenderResources
 
 	const std::string opp_counts = "H:" + std::to_string(model.opponent_hand_count) +
 								   " L:" + std::to_string(model.opponent_library_count);
-	draw_ui_text(list, small_font, opp_counts,
-				 labrador::Vector2F(layout.opp_counts_rect.x, layout.opp_counts_rect.y + 2.0f),
-				 pal.text_muted);
+	if (opp_has_allies)
+	{
+		// Compact counts beside the name; the counts rect is covered by ally chips.
+		draw_ui_text(list, small_font,
+					 "H" + std::to_string(model.opponent_hand_count) + " L" +
+						 std::to_string(model.opponent_library_count),
+					 labrador::Vector2F(layout.opp_name_rect.x + opp_name_w + 2.0f,
+										layout.opp_name_rect.y + 3.0f),
+					 pal.text_muted);
+	}
+	else
+	{
+		draw_ui_text(list, small_font, opp_counts,
+					 labrador::Vector2F(layout.opp_counts_rect.x, layout.opp_counts_rect.y + 2.0f),
+					 pal.text_muted);
+	}
 
 	const bool cb = colorblind_mode();
 	for (const DuelLandBadge& badge : model.opponent_lands)

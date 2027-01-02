@@ -1793,6 +1793,46 @@ TargetFlowResult DuelTargetFlow::select_additional_cost_discard(rules::MatchStat
 	return this->advance_pending_cast(match, catalog, player);
 }
 
+namespace
+{
+	// Avatar-edge Loyalty Ally chip hit-test derived from the match (first two allies per
+	// controller in battlefield order, matching DuelViewModel's chip build).
+	std::optional<int> hit_test_ally_chip_from_match(const rules::MatchState& match,
+															 const rules::CardCatalog& catalog, int player,
+															 const labrador::Vector2F& pos,
+															 const DuelLayoutRects& layout)
+	{
+		for (int side = 0; side < 2; ++side)
+		{
+			const int controller = (side == 0) ? (1 - player) : player;
+			const auto& rects = (side == 0) ? layout.opp_ally_rects : layout.player_ally_rects;
+			if (!contains(rects[0], pos) && !contains(rects[1], pos))
+			{
+				continue;
+			}
+			std::size_t slot = 0;
+			for (const rules::Permanent& perm : match.battlefield)
+			{
+				if (perm.controller != controller ||
+					rules::effective_card_def(perm, catalog).type != rules::CardType::ally)
+				{
+					continue;
+				}
+				if (slot >= rects.size())
+				{
+					break;
+				}
+				if (contains(rects[slot], pos))
+				{
+					return perm.instance_id;
+				}
+				++slot;
+			}
+		}
+		return std::nullopt;
+	}
+} // namespace
+
 TargetFlowResult DuelTargetFlow::resolve_target_tap(
 	rules::MatchState& match, const rules::CardCatalog& catalog, int player,
 	const labrador::Vector2F& pos, const DuelLayoutRects& layout,
@@ -1812,7 +1852,26 @@ TargetFlowResult DuelTargetFlow::resolve_target_tap(
 	const bool allow_player_targets =
 		mode != TargetingMode::equip_ability && mode != TargetingMode::forced_sacrifice;
 
-	if (allow_player_targets && contains(layout.opp_life_rect, pos))
+	const std::optional<int> ally_hit =
+		hit_test_ally_chip_from_match(match, catalog, player, pos, layout);
+	if (ally_hit.has_value())
+	{
+		const rules::Target cand{rules::TargetKind::permanent, *ally_hit};
+		if (!contains_target(legal, cand))
+		{
+			TargetFlowResult res;
+			res.status = TargetFlowStatus::invalid_target;
+			res.toast = (mode == TargetingMode::trigger_target)
+							? "Invalid trigger target"
+							: (mode == TargetingMode::forced_sacrifice
+								   ? "Can't sacrifice that"
+								   : (mode == TargetingMode::equip_ability ? "Cannot equip there"
+																			   : "Invalid target"));
+			return res;
+		}
+		chosen = cand;
+	}
+	else if (allow_player_targets && contains(layout.opp_life_rect, pos))
 	{
 		chosen = rules::Target{rules::TargetKind::player, opp_player};
 	}

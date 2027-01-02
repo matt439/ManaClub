@@ -76,8 +76,8 @@
             "file": "club_overworld_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "1ce4c6b0153877e8bf0f84acf6c74115a379a1d3cb79fe2a0799689b72538b33",
-            "unique_colors": 2085
+            "sha256": "c8e0208abac06214e5976fdb7b5a0eaa0a7dad351181a8e3a398cb8cc9d6416d",
+            "unique_colors": 2100
         },
         {
             "name": "deck_builder_288x512",
@@ -108,8 +108,8 @@
             "file": "settings_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "eab7266e8f2683aeea61e5a0f557802ffb49768b75bbbd36301f13f0d1a3018c",
-            "unique_colors": 1041
+            "sha256": "ef29ce37d67bb7994ffbc183182a85d2e7e4c22923b1a46055a931c194700001",
+            "unique_colors": 1062
         },
         {
             "name": "puzzle_288x512",

@@ -64,7 +64,7 @@ TEST_CASE(
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{6, 5});
 	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{1, 6});
 	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{7, 6});
-	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 2});
+	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 6});
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")

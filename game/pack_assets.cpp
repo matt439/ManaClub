@@ -1262,7 +1262,8 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 			constexpr const char* stations[] = {
 				"station_shop",	   "station_deck",		"station_tournament",
 				"station_trophy",  "station_directory", "station_limited",
-				"station_puzzles", "station_bounties",	"station_skirmish"};
+				"station_puzzles", "station_bounties",	"station_skirmish",
+				"station_spire"};
 			for (const char* st : stations)
 			{
 				try_resolve_frame(pack.art_sheets.overworld, st, next_overworld);

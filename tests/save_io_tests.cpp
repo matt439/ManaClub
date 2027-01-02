@@ -69,7 +69,7 @@ TEST_CASE("campaign save v2 JSON round-trips and rejects unknown keys")
 
 	// Unsupported schema version rejected.
 	CHECK_THROWS_AS(
-		game::parse_campaign_save(R"({"schema_version":10,"pack_id":"demo"})", "bad_v10.json"),
+		game::parse_campaign_save(R"({"schema_version":11,"pack_id":"demo"})", "bad_v11.json"),
 		std::runtime_error);
 }
 
@@ -385,7 +385,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 		R"({"schema_version":7)",
 		R"({"schema_version":0,"pack_id":"demo"})",
 		R"({"schema_version":-1,"pack_id":"demo"})",
-		R"({"schema_version":10,"pack_id":"demo"})",
+		R"({"schema_version":11,"pack_id":"demo"})",
 		R"({"schema_version":"7","pack_id":"demo"})",
 		std::string(game::max_save_json_nesting_depth + 2, '{') +
 			std::string(game::max_save_json_nesting_depth + 2, '}'),
@@ -1060,4 +1060,191 @@ TEST_CASE(
 		CHECK(clamped.weekly_paid_seed == 0);
 		CHECK(clamped.weekly_paid_rounds_mask == 0);
 	}
+}
+
+TEST_CASE("save v10 round-trips narrative, spire, locale, mood, and adaptive BGM fields")
+{
+	TempPackDir dir("v10_roundtrip");
+	write_base_v1_pack(dir);
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	world::CampaignSave save;
+	save.schema_version = world::current_save_schema_version;
+	save.pack_id = pack.id;
+	save.selected_deck_id = "starter_one";
+	save.story_flags = {"joined_vanguard", "met_archivist"};
+	save.seen_beat_ids = {"intro_beat", "hall_one_beat"};
+	save.quest_branch_choices = {{"quest_fork", "help_scholars"}, {"quest_relic", "keep"}};
+	save.spire_runs_completed = 4;
+	save.spire_highest_floor = 9;
+	save.spire_clears = 2;
+	save.active_locale = "en";
+	save.active_mood_id = "ember_dusk";
+	save.adaptive_bgm_enabled = false;
+
+	const std::string json = game::serialize_campaign_save(save);
+	CHECK(json.find("\"schema_version\": 10") != std::string::npos);
+	CHECK(json.find("\"adaptive_bgm_enabled\": false") != std::string::npos);
+
+	const world::CampaignSave rt = game::parse_campaign_save(json, "v10_rt.json");
+	CHECK(rt.schema_version == 10);
+	CHECK(rt.story_flags == save.story_flags);
+	CHECK(rt.seen_beat_ids == save.seen_beat_ids);
+	CHECK(rt.quest_branch_choices == save.quest_branch_choices);
+	CHECK(rt.spire_runs_completed == 4);
+	CHECK(rt.spire_highest_floor == 9);
+	CHECK(rt.spire_clears == 2);
+	CHECK(rt.active_locale == "en");
+	CHECK(rt.active_mood_id == "ember_dusk");
+	CHECK_FALSE(rt.adaptive_bgm_enabled);
+
+	// Unknown key in v10 rejected.
+	std::string bad_v10 = json;
+	const std::size_t end_pos = bad_v10.rfind('}');
+	REQUIRE(end_pos != std::string::npos);
+	bad_v10.insert(end_pos, ",\"extra_v10\": 1");
+	CHECK_THROWS_AS(game::parse_campaign_save(bad_v10, "bad_v10_key.json"), std::runtime_error);
+
+	// Minimal v10 save omitting optional v10 fields defaults safely (adaptive_bgm_enabled = true).
+	const std::string v9_json = R"({
+  "schema_version": 9,
+  "pack_id": "synth_v1",
+  "selected_deck_id": "starter_one",
+  "currency": 120,
+  "wins": 2,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.8,
+  "music_volume": 0.6,
+  "muted": false,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 42,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 0,
+  "pity_uncommon": 0,
+  "pity_rare": 0,
+  "crafting_shards": 0,
+  "shop_rotation_seed": 1,
+  "duels_since_shop_refresh": 0,
+  "completed_quest_ids": [],
+  "quest_progress": {},
+  "unlocked_cosmetic_ids": [],
+  "foil_card_ids": [],
+  "equipped_playmat_id": "",
+  "equipped_card_back_id": "",
+  "equipped_avatar_id": "",
+  "rival_stage_progress": {},
+  "puzzle_best_actions": {},
+  "sfx_muted": false,
+  "music_muted": false,
+  "high_contrast": false,
+  "large_text": false,
+  "tap_only_mode": false,
+  "left_handed_hud": false,
+  "casual_assist": false,
+  "auto_resume_on_launch": false,
+  "master_league_tier": 0,
+  "title_defenses": 0,
+  "ng_plus_badge_club_ids": [],
+  "completed_lesson_ids": [],
+  "completed_daily_seed": 0,
+  "completed_weekly_seed": 0,
+  "daily_cup_best_score": 0,
+  "swiss_leagues_won": 0,
+  "unlocked_secret_npc_ids": [],
+  "trader_last_swap_seed": 0
+})";
+	world::CampaignSave v9 = game::parse_campaign_save(v9_json, "legacy_v9.json");
+	CHECK(v9.schema_version == 9);
+	CHECK(v9.adaptive_bgm_enabled);
+	world::sanitize_save(v9, pack);
+	CHECK(v9.schema_version == world::current_save_schema_version);
+	CHECK(v9.story_flags.empty());
+	CHECK(v9.seen_beat_ids.empty());
+	CHECK(v9.quest_branch_choices.empty());
+	CHECK(v9.spire_runs_completed == 0);
+	CHECK(v9.spire_highest_floor == 0);
+	CHECK(v9.spire_clears == 0);
+	CHECK(v9.active_locale.empty());
+	CHECK(v9.active_mood_id.empty());
+	CHECK(v9.adaptive_bgm_enabled);
+
+	// v9 must reject v10-only keys.
+	std::string v9_bad = v9_json;
+	const std::size_t v9_end = v9_bad.rfind('}');
+	REQUIRE(v9_end != std::string::npos);
+	v9_bad.insert(v9_end, ",\"story_flags\": [\"x\"]");
+	CHECK_THROWS_AS(game::parse_campaign_save(v9_bad, "bad_v9_v10key.json"), std::runtime_error);
+
+	// Partial v10 omitting all 9 v10 fields defaults safely.
+	std::string v10_minimal = v9_json;
+	const std::size_t ver_pos = v10_minimal.find("\"schema_version\": 9");
+	REQUIRE(ver_pos != std::string::npos);
+	v10_minimal.replace(ver_pos, 19, "\"schema_version\": 10");
+	const world::CampaignSave v10_min = game::parse_campaign_save(v10_minimal, "v10_min.json");
+	CHECK(v10_min.schema_version == 10);
+	CHECK(v10_min.adaptive_bgm_enabled);
+	CHECK(v10_min.story_flags.empty());
+	CHECK(v10_min.quest_branch_choices.empty());
+	CHECK(v10_min.spire_runs_completed == 0);
+
+	// File persistence + .bak recovery preserves v10 fields.
+	const std::string temp_id = make_unique_test_pack_id("save_v10_bak");
+	ScopedCampaignSaveCleanup cleanup(temp_id);
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_id;
+	world::QuestDef q_fork;
+	q_fork.id = "quest_fork";
+	world::QuestDef q_relic;
+	q_relic.id = "quest_relic";
+	temp_pack.quests.push_back(std::move(q_fork));
+	temp_pack.quests.push_back(std::move(q_relic));
+	save.pack_id = temp_id;
+	game::save_campaign_save(save);
+	// Second save rotates first save into .bak.
+	world::CampaignSave updated = save;
+	updated.spire_clears = 3;
+	game::save_campaign_save(updated);
+	// Corrupt primary and verify .bak recovery retains v10 fields.
+	{
+		std::ofstream out(labrador::path_from_utf8(cleanup.primary_path()),
+						  std::ios::binary | std::ios::trunc);
+		out << "{corrupt";
+	}
+	std::string warning;
+	const world::CampaignSave recovered = game::load_campaign_save(temp_pack, &warning);
+	CHECK_FALSE(warning.empty());
+	CHECK(recovered.story_flags == save.story_flags);
+	CHECK(recovered.quest_branch_choices == save.quest_branch_choices);
+	CHECK(recovered.spire_clears == 2);
+	CHECK(recovered.active_mood_id == "ember_dusk");
+	CHECK_FALSE(recovered.adaptive_bgm_enabled);
 }

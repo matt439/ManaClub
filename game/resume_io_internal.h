@@ -33,7 +33,18 @@ void validate_card_list(const world::PackData& pack, const std::vector<std::stri
 void write_block_assignments(labrador::JsonWriter& writer, std::string_view key_name,
 							 const std::vector<rules::BlockAssignment>& blocks);
 std::vector<rules::BlockAssignment> read_block_assignments(const labrador::JsonValue& node,
-														   const char* key_name, int version = 4);
+														   const char* key_name, int version = 5);
+
+void write_match_rules_config(labrador::JsonWriter& writer, std::string_view key_name,
+							  const rules::MatchRulesConfig& config);
+rules::MatchRulesConfig read_match_rules_config(const labrador::JsonValue& node,
+												const char* key_name, int version);
+void validate_match_rules_config(const rules::MatchRulesConfig& config, const world::PackData& pack,
+								 std::string_view prefix);
+
+void write_match_command(labrador::JsonWriter& writer, const rules::MatchCommand& cmd);
+rules::MatchCommand read_match_command(const labrador::JsonValue& node, int version);
+void validate_match_command(const rules::MatchCommand& cmd, std::string_view prefix);
 
 void write_rule_overrides(labrador::JsonWriter& w, std::string_view k,
 						  const rules::MatchRuleOverrides& ov);

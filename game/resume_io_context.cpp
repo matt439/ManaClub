@@ -366,7 +366,11 @@ namespace
 			Field<rules::AiProfile, &rules::AiProfile::hold_creatures_main2, 4>{
 				"hold_creatures_main2", FieldPresence::optional},
 			Field<rules::AiProfile, &rules::AiProfile::max_instant_lookahead_sims, 4>{
-				"max_instant_lookahead_sims", FieldPresence::optional});
+				"max_instant_lookahead_sims", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::search_beam_width, 5>{
+				"search_beam_width", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::ismcts_determinizations, 5>{
+				"ismcts_determinizations", FieldPresence::optional});
 	};
 
 	void write_opt_ai_profile(labrador::JsonWriter& w, std::string_view k,
@@ -462,6 +466,93 @@ namespace
 		}
 	}
 
+	void write_mana_float_array(labrador::JsonWriter& w, std::string_view key_name,
+								const std::array<float, rules::mana_color_count>& values)
+	{
+		w.key(key_name);
+		w.begin_array();
+		for (const float v : values)
+		{
+			w.number(static_cast<double>(v));
+		}
+		w.end_array();
+	}
+
+	void read_mana_float_array(const labrador::JsonValue& n, const char* key_name,
+							   std::array<float, rules::mana_color_count>& out, int)
+	{
+		const labrador::JsonValue arr = n.array(key_name);
+		if (arr.size() != rules::mana_color_count)
+		{
+			throw std::runtime_error(arr.where() + ": expected array of size " +
+									 std::to_string(rules::mana_color_count) + ", got " +
+									 std::to_string(arr.size()) + ".");
+		}
+		for (std::size_t i = 0; i < rules::mana_color_count; ++i)
+		{
+			const double raw = arr.at(i).as_number_double();
+			if (!std::isfinite(raw))
+			{
+				throw std::runtime_error(arr.at(i).where() + ": expected finite number.");
+			}
+			out[i] = static_cast<float>(raw);
+		}
+	}
+
+	struct DraftSeatMemorySchema
+	{
+		static constexpr auto fields = std::make_tuple(
+			Field<world::DraftSeatMemory, &world::DraftSeatMemory::signal_weights, 5>{
+				"signal_weights", FieldPresence::optional, write_mana_float_array,
+				read_mana_float_array},
+			Field<world::DraftSeatMemory, &world::DraftSeatMemory::picked_weights, 5>{
+				"picked_weights", FieldPresence::optional, write_mana_float_array,
+				read_mana_float_array},
+			Field<world::DraftSeatMemory, &world::DraftSeatMemory::primary_color, 5>{
+				"primary_color", FieldPresence::optional},
+			Field<world::DraftSeatMemory, &world::DraftSeatMemory::secondary_color, 5>{
+				"secondary_color", FieldPresence::optional},
+			Field<world::DraftSeatMemory, &world::DraftSeatMemory::picks_made, 5>{
+				"picks_made", FieldPresence::optional});
+	};
+
+	void write_seat_memories(
+		labrador::JsonWriter& w, std::string_view key_name,
+		const std::array<world::DraftSeatMemory, world::limited_seat_count>& memories)
+	{
+		w.key(key_name);
+		w.begin_array();
+		for (const world::DraftSeatMemory& mem : memories)
+		{
+			w.begin_object();
+			write_fields<DraftSeatMemorySchema>(w, mem, current_resume_schema_version);
+			w.end_object();
+		}
+		w.end_array();
+	}
+
+	void read_seat_memories(const labrador::JsonValue& n, const char* key_name,
+							std::array<world::DraftSeatMemory, world::limited_seat_count>& out,
+							int version)
+	{
+		const labrador::JsonValue arr = n.array(key_name);
+		if (arr.size() != world::limited_seat_count)
+		{
+			throw std::runtime_error(arr.where() + ": expected array of size " +
+									 std::to_string(world::limited_seat_count) + ", got " +
+									 std::to_string(arr.size()) + ".");
+		}
+		for (std::size_t i = 0; i < world::limited_seat_count; ++i)
+		{
+			const labrador::JsonValue mnode = arr.at(i);
+			reject_unknown_keys_for_version<5, current_resume_schema_version,
+											DraftSeatMemorySchema>(mnode, version);
+			world::DraftSeatMemory mem;
+			read_fields<DraftSeatMemorySchema>(mnode, mem, version);
+			out[i] = mem;
+		}
+	}
+
 	struct LimitedRunStateSchema
 	{
 		static constexpr auto fields = std::make_tuple(
@@ -495,7 +586,9 @@ namespace
 			Field<world::LimitedRunState, &world::LimitedRunState::cube_id, 3>{
 				"cube_id", FieldPresence::optional_omit_default},
 			Field<world::LimitedRunState, &world::LimitedRunState::pool_granted_to_collection, 3>{
-				"pool_granted_to_collection", FieldPresence::optional_omit_default});
+				"pool_granted_to_collection", FieldPresence::optional_omit_default},
+			Field<world::LimitedRunState, &world::LimitedRunState::seat_memories, 5>{
+				"seat_memories", FieldPresence::optional, write_seat_memories, read_seat_memories});
 	};
 
 	struct TournamentMatchupSchema
@@ -857,6 +950,44 @@ void validate_limited_run(const world::LimitedRunState& run, const world::PackDa
 		const std::string s_idx = std::to_string(s);
 		validate_card_list(pack, run.seat_pools[s], "limited_run.seat_pools[" + s_idx + "]");
 		validate_card_list(pack, run.current_packs[s], "limited_run.current_packs[" + s_idx + "]");
+		const world::DraftSeatMemory& mem = run.seat_memories[s];
+		const std::string mem_prefix = "limited_run.seat_memories[" + s_idx + "]";
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			if (!std::isfinite(mem.signal_weights[c]) || mem.signal_weights[c] < 0.0f)
+			{
+				throw std::runtime_error("Resume snapshot field '" + mem_prefix +
+										 ".signal_weights[" + std::to_string(c) +
+										 "]' must be finite and >= 0.");
+			}
+			if (!std::isfinite(mem.picked_weights[c]) || mem.picked_weights[c] < 0.0f)
+			{
+				throw std::runtime_error("Resume snapshot field '" + mem_prefix +
+										 ".picked_weights[" + std::to_string(c) +
+										 "]' must be finite and >= 0.");
+			}
+		}
+		if (mem.primary_color < -1 ||
+			mem.primary_color >= static_cast<int>(rules::mana_color_count))
+		{
+			throw std::runtime_error("Resume snapshot field '" + mem_prefix +
+									 ".primary_color' out of range [-1, " +
+									 std::to_string(static_cast<int>(rules::mana_color_count) - 1) +
+									 "].");
+		}
+		if (mem.secondary_color < -1 ||
+			mem.secondary_color >= static_cast<int>(rules::mana_color_count))
+		{
+			throw std::runtime_error("Resume snapshot field '" + mem_prefix +
+									 ".secondary_color' out of range [-1, " +
+									 std::to_string(static_cast<int>(rules::mana_color_count) - 1) +
+									 "].");
+		}
+		if (mem.picks_made < 0)
+		{
+			throw std::runtime_error("Resume snapshot field '" + mem_prefix +
+									 ".picks_made' must be >= 0.");
+		}
 	}
 	validate_limited_player_deck_entries(run.player_deck,
 										 "Resume snapshot field 'limited_run.player_deck'");

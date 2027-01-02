@@ -16,7 +16,7 @@
 
 namespace manaclub::game
 {
-inline constexpr int current_resume_schema_version = 4;
+inline constexpr int current_resume_schema_version = 5;
 inline constexpr std::size_t max_resume_json_bytes = 1u * 1024u * 1024u;
 inline constexpr std::size_t max_resume_json_nesting_depth = 32u;
 
@@ -67,7 +67,7 @@ struct ResumeSnapshot
 std::string resume_snapshot_path(std::string_view pack_id);
 
 std::string serialize_resume_snapshot(const ResumeSnapshot& snapshot);
-// Parses v2, v3, or v4 resume snapshots, additively migrating older
+// Parses v2, v3, v4, or v5 resume snapshots, additively migrating older
 // versions to current_resume_schema_version with per-field defaults.
 // Throws on breaking/unsupported schema versions or unknown keys for that version.
 ResumeSnapshot parse_resume_snapshot(std::string_view json,
@@ -82,7 +82,7 @@ void validate_resume_snapshot(const ResumeSnapshot& snapshot, const world::PackD
 
 bool resume_snapshot_exists(std::string_view pack_id);
 
-// Loads and validates resume_<pack_id>.json (additively migrating v2/v3 -> v4),
+// Loads and validates resume_<pack_id>.json (additively migrating v2/v3/v4 -> v5),
 // falling back to resume_<pack_id>.json.bak if the primary is missing, corrupt,
 // or incompatible. Legacy breaking v1 snapshots are safely discarded without
 // touching save_<pack_id>.json. Returns std::nullopt if neither yields a valid

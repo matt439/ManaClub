@@ -3,19 +3,38 @@
 #include "engine/render/colour.h"
 #include "engine/render/renderer.h"
 
+#include <cstdint>
+
 namespace manaclub::game
 {
-// Lightweight retro handheld screen fade transition helper.
-// Quantizes opacity into crisp 4-step handheld levels (0, 0.25, 0.5, 0.75, 1.0)
-// and automatically suppresses visual fading when reduce_motion is enabled.
+enum class TransitionStyle : std::uint8_t
+{
+	fade,
+	bayer_dither,
+};
+
+// Lightweight retro handheld screen transition helper.
+// Supports quantized 4-step alpha fades and row-merged 4x4 Bayer ordered dither
+// tiles (8x8 logical px), automatically suppressed when reduce_motion is enabled.
 class ScreenTransition
 {
 public:
 	void start_fade_in(const labrador::Colour& colour, float duration = 0.15f,
-					   bool reduce_motion = false) noexcept;
+					   bool reduce_motion = false,
+					   TransitionStyle style = TransitionStyle::bayer_dither) noexcept;
 
 	void start_fade_out(const labrador::Colour& colour, float duration = 0.15f,
-						bool reduce_motion = false) noexcept;
+						bool reduce_motion = false,
+						TransitionStyle style = TransitionStyle::bayer_dither) noexcept;
+
+	void set_style(TransitionStyle style) noexcept
+	{
+		this->style_ = style;
+	}
+	TransitionStyle style() const noexcept
+	{
+		return this->style_;
+	}
 
 	void clear() noexcept;
 	void update(float dt, bool reduce_motion) noexcept;
@@ -38,7 +57,10 @@ private:
 		hold_out,
 	};
 
+	float raw_progress() const noexcept;
+
 	Mode mode_ = Mode::none;
+	TransitionStyle style_ = TransitionStyle::bayer_dither;
 	labrador::Colour colour_ = labrador::Colour::black;
 	float elapsed_ = 0.0f;
 	float duration_ = 0.15f;

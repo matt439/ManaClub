@@ -7,11 +7,12 @@ flowchart TD
     engine["LabradorEngine + LabradorMath<br/>(external/labrador)"]
     rules["ManaClubRules<br/>(rules/ + rules/internal/ — zero engine deps)"]
     world["ManaClubWorld<br/>(world/ — zero engine deps)"]
-    loader["ManaClubPackLoader<br/>(json_codec, pack_loader, save_io v9, resume_io v4)"]
-    validator["ManaClubPackValidator CLI<br/>(tools/pack_validator.cpp)"]
+    loader["ManaClubPackLoader<br/>(json_codec, hardened_fs, split pack_loader_*, save_io v9, resume_io v4)"]
+    validator["ManaClubPackValidator CLI<br/>(tools/pack_validator.cpp — --init/--watch/suggestions)"]
     balance["ManaClubBalanceTool CLI<br/>(tools/balance_sim.cpp)"]
-    core["ManaClubCore<br/>(SessionModel, desktop_prefs, diagnostics_log, zip_import, audio, assets,<br/>theme, ui_input, card_renderer, overworld, vfx, transition, duel_*)"]
-    app["ManaClub executable<br/>(game/ — 288x512..288x640 portrait UI + platform_transfer +<br/>post_fx + golden_capture)"]
+    core["ManaClubCore<br/>(SessionModel, desktop_prefs, diagnostics_log, zip_import, audio,<br/>card_filter_sheet, assets, theme, ui_input, card_renderer, overworld, vfx, duel_*)"]
+    states["ManaClubStates<br/>(18 CTest-linkable portrait UI states)"]
+    app["ManaClub executable<br/>(game/ — 288x512..288x640 shell + platform_transfer +<br/>post_fx + golden_capture)"]
     packs["Content packs<br/>(content/packs/demo + multi-root external dirs)"]
 
     world --> rules
@@ -27,6 +28,12 @@ flowchart TD
     core --> world
     core --> rules
     core --> engine
+    states --> core
+    states --> loader
+    states --> world
+    states --> rules
+    states --> engine
+    app --> states
     app --> core
     app --> loader
     app --> world
@@ -61,9 +68,13 @@ flowchart TD
   `compute_open_mana()` (`OpenManaProducer` / `OpenManaSummary` covering pool
   mana, untapped lands, and non-land pure mana producers),
   `effective_equip_cost()` / `effective_cycling_cost()`, bounded 1-ply
-  instant/flash lookahead, extended `CombatOutcomePreview`, and resumable
-  budgeted `AiThinkJob` / `step_ai_budgeted()` with reusable `sim_scratch` and
-  cached `BoardPosture`. Zero engine dependencies.
+  instant/flash lookahead, extended `CombatOutcomePreview`, contiguous indexed
+  catalog storage with `CardDefId`, structured `rules::MatchEvent` stream,
+  redacted `rules::PlayerMatchView`, `rules/compact_sort.h`, pack-authored
+  numeric `AiProfile` + honest `AiTellKind` tells (`holding_mana`,
+  `all_in_attack`, `mulligan_aggro`, `mulligan_keep`, `low_life_defend`,
+  `big_spell`), and resumable budgeted `AiThinkJob` / `step_ai_budgeted()` with
+  reusable `sim_scratch` and cached `BoardPosture`. Zero engine dependencies.
 - **`ManaClubWorld`** holds pack data structures, combinable `ModifierFlags`
   (8 flags including `peasant` [`peasant_max_uncommons = 5`] and `tribal`
   [`tribal_min_nonlands = 12` or `>= 50%` creatures], auto-conflict resolution
@@ -83,30 +94,38 @@ flowchart TD
   achievements/bounties (claimable slots, `BountyRollContext` eligibility
   filtering + 3/6/10 streak milestones), starter
   deck metadata, room layout/BFS validation, `MC1:` and `MC2:` deck share codes,
-  `lint_pack()`, and `validate_pack()`. Links only `ManaClubRules`.
-- **`ManaClubPackLoader`** (`game/json_codec.h`, `pack_loader.*`, `save_io.*`,
-  `resume_io.cpp`, `resume_io_match.cpp`, `resume_io_context.cpp`) — uses a
-  declarative C++20 `Field<Struct, MemberPtr, MinVersion>` codec with v4.0
-  helpers (`is_valid_modifier_flags`, `read/write_mana_color_flags`,
-  `read/write_modifier_flags`, `read/write_replacement_def(s)`, shared
+  `effective_npc_ai_profile()`, `AiTellLine`, `quest_only` cosmetics (with
+  duplicate quest-cosmetic Coin/shard refunds), Damerau-Levenshtein
+  `closest_match()` / `PackDiagnostic::suggestion`, `lint_pack()`, and
+  `validate_pack()`. Links only `ManaClubRules`.
+- **`ManaClubPackLoader`** (`game/json_codec.h`, `game/hardened_fs.*`, split
+  `pack_loader.cpp` + `pack_loader_{cards,world,campaign}.cpp`, `save_io.*`,
+  `resume_io.cpp`, `resume_io_match.cpp`, `resume_io_context.cpp`,
+  `resume_io_internal.h`) — uses a declarative C++20
+  `Field<Struct, MemberPtr, MinVersion>` codec with compile-time type checks and
+  v4.0 helpers (`is_valid_modifier_flags`, `read/write_mana_color_flags`,
+  `read/write_modifier_flags`, `read/write_replacement_def(s)`, `ai_profile` /
+  `master_ai_profile` / `ai_tells`, `quest_only`, shared
   `to_string_target_kind`/`parse_target_kind`, default block version `4`),
   bounded JSON (`<= 4 MiB` packs / `<= 1 MiB` saves and resumes, depth `<= 32`,
-  `reject_unknown_keys`), ASCII slug validation, path containment + symlink
+  `reject_unknown_keys`), aggregated multi-error `world::PackDiagnostic`
+  reporting, ASCII slug validation, `hardened_fs` path containment + symlink
   rejection, multi-root `discover_staged_packs()` with UTF-8-safe non-ASCII
   path handling and quarantine, persisted `active_pack.json`, **Save schema v9**
   (`v1–v8 -> v9` migration + `.bak` recovery), and **Resume schema v4**
   (additive `v2/v3 -> v4` migration persisting `duel_context.is_title_defense`
-  [optional, default `false`, campaign only], `cup_modifiers`,
-  `combat.prevent_combat_damage`, `Permanent` v4.0 counters/`replacements`,
-  `MatchRulesConfig::{modifiers, overrides, goldfish_mode}`, and
-  `TournamentBracket` v4 fields; breaking `v1` safely discarded). Loads
-  optional `boosters.json`, `puzzles.json`, `achievements.json`,
-  `bounties.json`, `quests.json`, `rivals.json`, and `tutorial.json` (plus
-  `cosmetics[].target_card_id`).
+  [optional, default `false`, campaign only], `duel_context.ai_profile`,
+  `cup_modifiers`, `combat.prevent_combat_damage`, `Permanent` v4.0
+  counters/`replacements`, `MatchRulesConfig::{modifiers, overrides,
+  goldfish_mode}`, and `TournamentBracket` v4 fields; breaking `v1` safely
+  discarded). Loads optional `boosters.json`, `puzzles.json`,
+  `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`, and
+  `tutorial.json` (plus `cosmetics[].target_card_id` / `quest_only`).
 - **`ManaClubPackValidator`** (`tools/pack_validator.cpp`) — standalone CLI
-  (`--pack`, `--all-in`, `--strict`, `--json`) enforcing schema, slugs,
-  `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG decoding, and
-  `audio/*.ogg` presence.
+  (`--pack`, `--all-in`, `--strict`, `--json`, `--init [--id] [--name]`,
+  `--watch [--interval-ms]`) enforcing schema, slugs, `lint_pack()` with
+  Damerau-Levenshtein "did you mean" suggestions, `art/*.json`, `lodepng`
+  `<=256`-color PNG decoding, and `audio/*.ogg` presence.
 - **`ManaClubBalanceTool`** (`tools/balance_sim.cpp`) — deterministic,
   lock-free multithreaded (`--threads N`) AI-vs-AI round-robin simulator across
   `--mode constructed|limited|puzzles`: constructed round-robin with card-level
@@ -145,7 +164,9 @@ flowchart TD
     dot-prefixed staging commits (`validate_and_commit_staged_pack()`,
     `import_pack_zip_bytes()`, `import_pack_zip_file()`).
   - `audio_manager` (`AudioManager`) — 6 global + per-club/NPC/rival BGM
-    overrides, 30 procedural retro SFX, fanfare ducking envelope, split
+    overrides, 30 procedural retro SFX with PolyBLEP/PolyBLAMP bandlimited
+    oscillators, tilted noise, combo pitch escalation (`reset_sfx_combo()`),
+    `SfxId::counter_shatter`, fanfare ducking envelope, split
     `sfx_muted`/`music_muted`, transient `set_focus_muted(bool)`, and
     equal-power sin/cos crossfades with fade-in from `BgmTrack::none`.
   - `pack_assets` (`PackAssets`) — sorted flat `CachedFrame` and `MusicHandle`
@@ -176,28 +197,38 @@ flowchart TD
     shared `PagedListModal`, consolidated `rules_help`, safe vertical centering,
     Board-Peek headers),
     `duel_target_flow` (manual GY/support targeting, modal/X-cost/additional
-    cost, Ward, mixed-token disambiguation), `duel_vfx` (`DuelVfxState` adding
-    `spawn_combat_lunge`, `spawn_projectile_stream`, `spawn_lifelink_stream`,
-    `spawn_damage_stream`, `spawn_saga_flip` / `SagaFlipFx`,
-    `spawn_exile_implosion` / `ExileImplosionFx`, `spawn_death_burst`, and
-    `spawn_counter_shatter` / `CounterShatterFx`, all gated on `reduce_motion`),
-    `screen_transition`, `overworld_map` (`ClubProp` lore props, secret
-    challenger placements with pulsing `!` alerts, Hub visitors Scout Mina &
-    Trader Vex), `tutorial_script` (6-Lesson Interactive Academy presets via
-    `build_all_academy_lessons()` / `create_academy_lesson_match()`, plus
+    cost, Ward, mixed-token disambiguation), `duel_view_model`
+    (`DuelViewModelBuilder`), `duel_feedback_observer` (`DuelFeedbackObserver`
+    consuming typed `rules::MatchEvent` streams for hitstop, counter SFX, and
+    haptic signals), `card_filter_sheet` (unified `CardSearchIndex` / filter
+    sheet), `duel_vfx` (`DuelVfxState` with integer-snapped `hitstop`,
+    `CardSlam`, `spawn_combat_lunge`, `spawn_projectile_stream`,
+    `spawn_lifelink_stream`, `spawn_damage_stream`, `spawn_saga_flip` /
+    `SagaFlipFx`, `spawn_exile_implosion` / `ExileImplosionFx`,
+    `spawn_death_burst`, and `spawn_counter_shatter` / `CounterShatterFx`, all
+    gated on `reduce_motion`), `screen_transition` (row-merged 4×4 Bayer
+    ordered dither + quantized fade), `overworld_map` (`ClubProp` lore props,
+    secret challenger placements with pulsing `!` alerts, Hub visitors Scout
+    Mina & Trader Vex), `tutorial_script` (6-Lesson Interactive Academy presets
+    via `build_all_academy_lessons()` / `create_academy_lesson_match()`, plus
     `tutorial_hint_for_pack()` reading declarative `pack.tutorial.hints` with
-    built-in fallback),
-    `ui_input`.
-- **`ManaClub`** is the thin Labrador application shell (18 portrait states,
-  `PostFxController` + `handheld_lcd.hlsl` fed float `effective_scale`,
-  `golden_capture` (`game/golden_capture.*`, offscreen
-  `Renderer::read_back_buffer()` regression/update state driving
-  `ManaClubGoldenTests` against 7 checked-in frames in `tests/golden/manifest.json`,
-  including 2x-scale `duel_lcd_576x1024.png`),
-  cross-platform Windows + POSIX `platform_transfer.*` with SDL3 clipboard,
-  symlink-safe atomic backups, diagnostics text export, and native/Web `.zip`
-  import hooks, desktop `F5` transactional pack reload, `F11`/`Alt+Enter`
-  fullscreen toggle, and WebGL2 PWA shell).
+    built-in fallback), `ui_input`.
+- **`ManaClubStates`** is the CTest-linkable static library containing all 18
+  portrait UI states (including `DuelState` with `AiProfile` / rate-limited
+  honest tell pill beside `opp_portrait_rect`, hitstop & `CardSlam`, exact
+  `last_played_hand_anchor_` & `DuelLandBadge::rect` VFX anchors, and
+  `SfxId::counter_shatter`).
+- **`ManaClub`** is the thin Labrador application shell (`PostFxController` +
+  `handheld_lcd.hlsl` fed float `effective_scale`, `golden_capture`
+  (`game/golden_capture.*`, offscreen `Renderer::read_back_buffer()`
+  regression/update state driving `ManaClubGoldenTests` against **15 checked-in
+  frames** in `tests/golden/manifest.json`, including 2x-scale
+  `duel_lcd_576x1024.png`), cross-platform Windows + POSIX
+  `platform_transfer.*` with SDL3 clipboard, cooldown-gated Web haptics &
+  gamepad rumble (`GameSession::trigger_rumble()`), symlink-safe atomic
+  backups, diagnostics text export, and native/Web streaming `.zip` import
+  hooks, desktop `F5` transactional pack reload, `F11`/`Alt+Enter` fullscreen
+  toggle, and strict-CSP flat ES-module WebGL2 PWA shell).
 
 ### Build hygiene & layer include-wall enforcement
 
@@ -452,23 +483,26 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `announce_aria(text, assertive)` (1024-byte UTF-8 cap via `EM_JS`, no-op on
   desktop; coalesced in `GameSession::announce_accessibility()` at 180 ms polite
   / 120 ms assertive and flushed in `poll_audio()`).
-- **Strict-CSP PWA shell (`game/web/shell.{html,css,js}`, `sw.js`, `_headers`):**
-  zero inline scripts/styles/handlers, visually hidden `.sr-only` live regions
-  (`#mc-aria-polite`, `#mc-aria-assertive`) fed by
-  `window.ManaClubBridge.announce()` (512-char surrogate-safe cap, 250 ms
-  repeat suppression, `textContent`-only, clear-then-reannounce), capture-phase
-  `Tab`/`Shift+Tab`/`Escape` + `focusin` modal focus trap on `#mc-modal`
-  (`tabindex="-1"` fallback, `<main aria-hidden="true">` while open,
-  `aria-describedby="mc-modal-hint"`), inline SVG portrait boot splash with
-  `role="progressbar"` and "Offline Ready" badge, session-dismissible mobile
-  landscape `#mc-rotate-overlay` (toggled via `.mc-rotate-active`),
-  `#mc-transfer-toast` reparented above `#mc-modal-backdrop`,
-  `#mc-storage-banner.error` with assertive ARIA announcement on
-  `FS.syncfs(false)` failure, `visualViewport` modal height clamping, iOS
-  edge-swipe/gesture guards, `visibilitychange`/`pagehide`/`freeze` audio pause
-  and IDBFS flush, atomic precaching, and asynchronous lazy-BGM warming.
+- **Strict-CSP PWA shell (`game/web/shell.{html,css,js}`, flat ES modules
+  `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`, `sw.js`, `_headers`):**
+  zero inline scripts/styles/handlers, streaming `.zip` import validation
+  aligned with `game/zip_import.cpp`, WebGL context-loss recovery overlay,
+  visually hidden `.sr-only` live regions (`#mc-aria-polite`,
+  `#mc-aria-assertive`) fed by `window.ManaClubBridge.announce()` (512-char
+  surrogate-safe cap, 250 ms repeat suppression, `textContent`-only,
+  clear-then-reannounce), capture-phase `Tab`/`Shift+Tab`/`Escape` + `focusin`
+  modal focus trap on `#mc-modal` (`tabindex="-1"` fallback,
+  `<main aria-hidden="true">` while open, `aria-describedby="mc-modal-hint"`),
+  inline SVG portrait boot splash with `role="progressbar"` and "Offline Ready"
+  badge, session-dismissible mobile landscape `#mc-rotate-overlay` (toggled via
+  `.mc-rotate-active`), `#mc-transfer-toast` reparented above
+  `#mc-modal-backdrop`, `#mc-storage-banner.error` with assertive ARIA
+  announcement on `FS.syncfs(false)` failure, `visualViewport` modal height
+  clamping, iOS edge-swipe/gesture guards, `visibilitychange`/`pagehide`/`freeze`
+  audio pause and IDBFS flush, atomic precaching, and asynchronous lazy-BGM
+  warming.
 - **Demo asset pipeline (`tools/demo_assets/`):** modular Python package
   (`palette`, `canvas`, `sheets`, `audio`, `card_art_v1`, `card_art_v2`,
   `card_art_v25`, `card_art_v3`, `card_art_v4`, `card_art_v45`, `validate`)
-  exporting 8-bit paletted mode `'P'` PNGs with `tRNS` transparency; legacy
-  scripts in `tools/` delegate as thin compatibility shims.
+  exporting 8-bit paletted mode `'P'` PNGs with `tRNS` transparency (obsolete
+  legacy shim scripts pruned).

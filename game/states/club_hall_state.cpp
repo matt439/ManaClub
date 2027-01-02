@@ -1162,6 +1162,22 @@ void ClubHallState::launch_selected_duel()
 		npc.defeat_line = entry.defeat_line;
 		npc.ai_tier = entry.ai_tier;
 		npc.duel_bgm = entry.duel_bgm;
+		if (entry.is_rival)
+		{
+			if (const world::RivalArcDef* arc =
+					world::find_rival_arc(this->session_->pack, entry.id))
+			{
+				for (const world::RivalStageDef& st : arc->stages)
+				{
+					if (st.stage_index == entry.rival_stage_index)
+					{
+						npc.ai_profile = st.ai_profile;
+						npc.ai_tells = st.ai_tells;
+						break;
+					}
+				}
+			}
+		}
 	}
 
 	const std::string club_id = club.id;
@@ -1170,6 +1186,8 @@ void ClubHallState::launch_selected_duel()
 	const bool is_secret = entry.is_secret;
 	const rules::AiDifficulty ai_tier = world::effective_npc_ai_tier(
 		this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier);
+	const rules::AiProfile ai_profile = world::effective_npc_ai_profile(
+		this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier > 0);
 	const bool boss_bgm =
 		rematch_mode || npc.role == world::NpcRole::champion || is_rival || is_secret;
 	this->modal_npc_index_.reset();
@@ -1182,6 +1200,7 @@ void ClubHallState::launch_selected_duel()
 	auto duel = std::make_unique<DuelState>(this->session_, club_id, npc, seed,
 											DuelState::MatchCompleteCallback{}, false, ai_tier,
 											boss_bgm, rematch_mode);
+	duel->set_seat_ai_profile(1, ai_profile, npc.ai_tells);
 	duel->set_match_complete_with_telemetry_callback(
 		[this, club_id, opp_id, is_rival, is_secret,
 		 rematch_mode](int outcome, const world::DuelTelemetry& tel) -> world::DuelRewardSummary

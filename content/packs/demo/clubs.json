@@ -151,7 +151,29 @@
           "reward_booster_id": "ember_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "founders_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "veteran",
+            "aggression": 1.15,
+            "card_advantage": 1.0,
+            "tempo": 1.25,
+            "patience": 0.9,
+            "risk_tolerance": 1.1,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 3,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Raise the banner! Forward, everyone!"
+            },
+            {
+              "trigger": "mulligan_keep",
+              "text": "Solid opening formation. Ready!"
+            }
+          ]
         }
       ],
       "room_bgm": "club_bgm",
@@ -324,7 +346,29 @@
           "reward_booster_id": "dusk_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "verdant_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "veteran",
+            "aggression": 0.85,
+            "card_advantage": 1.15,
+            "tempo": 1.05,
+            "patience": 1.35,
+            "risk_tolerance": 0.8,
+            "mulligan_min_lands": 3,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 0,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "big_spell",
+              "text": "Feel the deepwood stir beneath us."
+            },
+            {
+              "trigger": "low_life_defend",
+              "text": "Roots bend, yet they hold the storm."
+            }
+          ]
         }
       ],
       "room_bgm": "club_bgm",
@@ -492,7 +536,29 @@
           "reward_booster_id": "spire_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "spire_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "veteran",
+            "aggression": 0.8,
+            "card_advantage": 1.45,
+            "tempo": 1.1,
+            "patience": 1.6,
+            "risk_tolerance": 0.75,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 0,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "holding_mana",
+              "text": "The wind stays quiet... for now."
+            },
+            {
+              "trigger": "mulligan_aggro",
+              "text": "No line through those clouds. Redraw."
+            }
+          ]
         },
         {
           "id": "club_secret_celeste",
@@ -542,6 +608,28 @@
             {
               "trigger": "after_champion",
               "line": "A reigning Champion visits the observatory! Let's read a grander chart."
+            }
+          ],
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 0.75,
+            "card_advantage": 1.55,
+            "tempo": 1.2,
+            "patience": 1.75,
+            "risk_tolerance": 0.7,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 0,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "holding_mana",
+              "text": "I keep a star reserved for your move."
+            },
+            {
+              "trigger": "mulligan_keep",
+              "text": "The constellation aligns cleanly."
             }
           ]
         }
@@ -712,7 +800,29 @@
           "reward_booster_id": "vault_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "vault_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 0.9,
+            "card_advantage": 1.5,
+            "tempo": 0.95,
+            "patience": 1.4,
+            "risk_tolerance": 0.85,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 0,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "holding_mana",
+              "text": "The vault waits with a price ready."
+            },
+            {
+              "trigger": "big_spell",
+              "text": "Unsealing a heavier page of ink."
+            }
+          ]
         }
       ],
       "room_bgm": "puzzle_bgm",
@@ -880,7 +990,29 @@
           "reward_booster_id": "bastion_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "bastion_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 1.35,
+            "card_advantage": 0.95,
+            "tempo": 1.35,
+            "patience": 0.8,
+            "risk_tolerance": 1.3,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 3,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Every blade forward! Break the line!"
+            },
+            {
+              "trigger": "low_life_defend",
+              "text": "Shields up! The ridge still stands."
+            }
+          ]
         }
       ],
       "room_bgm": "club_bgm",
@@ -1015,7 +1147,29 @@
           "reward_booster_id": "citadel_pack",
           "duel_bgm": "boss_bgm",
           "master_deck_id": "champion_master_deck",
-          "master_ai_tier": "master"
+          "master_ai_tier": "master",
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 1.05,
+            "card_advantage": 1.25,
+            "tempo": 1.2,
+            "patience": 1.25,
+            "risk_tolerance": 1.05,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 3,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "holding_mana",
+              "text": "Patience crowns every careful turn."
+            },
+            {
+              "trigger": "big_spell",
+              "text": "Behold the weight of the Citadel."
+            }
+          ]
         },
         {
           "id": "club_secret_vorn",
@@ -1065,6 +1219,28 @@
             {
               "trigger": "after_champion",
               "line": "Still reigning high above the clouds? My Sunseal guard stands ready."
+            }
+          ],
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 0.7,
+            "card_advantage": 1.3,
+            "tempo": 1.1,
+            "patience": 1.5,
+            "risk_tolerance": 0.65,
+            "mulligan_min_lands": 3,
+            "mulligan_max_lands": 5,
+            "mulligan_curve_cap": 0,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "low_life_defend",
+              "text": "Iron bends late; my guard remains."
+            },
+            {
+              "trigger": "big_spell",
+              "text": "Entering a grand chapter in steel."
             }
           ]
         }

@@ -1657,16 +1657,45 @@ void GameSession::reset_ui_input() noexcept
 
 void GameSession::trigger_rumble(float low_freq, float high_freq, float seconds) noexcept
 {
+	if (!this->model.save.rumble_enabled || this->model.save.reduce_motion)
+	{
+		return;
+	}
+	const float safe_low = std::isfinite(low_freq) ? std::clamp(low_freq, 0.0f, 1.0f) : 0.0f;
+	const float safe_high = std::isfinite(high_freq) ? std::clamp(high_freq, 0.0f, 1.0f) : 0.0f;
+	const float safe_sec = std::isfinite(seconds) ? seconds : 0.0f;
+	const float intensity = std::max(safe_low, safe_high);
+	if (intensity <= 0.0f || safe_sec <= 0.0f)
+	{
+		return;
+	}
+	constexpr auto rumble_cooldown = std::chrono::milliseconds(90);
+	const auto now = std::chrono::steady_clock::now();
+	if (this->has_rumbled_ && (now - this->last_rumble_at_) < rumble_cooldown &&
+		intensity <= this->last_rumble_intensity_)
+	{
+		return;
+	}
+	this->has_rumbled_ = true;
+	this->last_rumble_at_ = now;
+	this->last_rumble_intensity_ = intensity;
+
 	labrador::Gamepads* gamepads = (this->app != nullptr) ? this->app->gamepads() : nullptr;
 	(void)trigger_gamepad_rumble(gamepads, this->model.save.rumble_enabled,
-								 this->model.save.reduce_motion, low_freq, high_freq, seconds,
+								 this->model.save.reduce_motion, safe_low, safe_high, safe_sec,
 								 this->model.last_active_gamepad_slot());
+	const int haptic_ms =
+		static_cast<int>(std::lround(std::clamp(safe_sec * 1000.0f, 10.0f, 200.0f)));
+	trigger_web_haptic(haptic_ms, intensity);
 }
 
 void GameSession::stop_rumble() noexcept
 {
+	this->has_rumbled_ = false;
+	this->last_rumble_intensity_ = 0.0f;
 	labrador::Gamepads* gamepads = (this->app != nullptr) ? this->app->gamepads() : nullptr;
 	stop_all_gamepad_rumble(gamepads);
+	stop_web_haptic();
 }
 
 std::uint64_t GameSession::next_rng_seed() noexcept

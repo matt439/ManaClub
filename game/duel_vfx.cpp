@@ -9,6 +9,8 @@ namespace manaclub::game
 namespace
 {
 	constexpr std::size_t max_lunges = 48u;
+	constexpr std::size_t max_card_slams = 16u;
+	constexpr float max_hitstop_sec = 0.065f;
 	constexpr std::size_t max_projectiles = 64u;
 	constexpr std::size_t max_floating_texts = 24u;
 	constexpr std::size_t max_particles = 256u;
@@ -66,6 +68,7 @@ namespace
 void DuelVfxState::reset() noexcept
 {
 	this->lunges_.clear();
+	this->card_slams_.clear();
 	this->projectiles_.clear();
 	this->floating_texts_.clear();
 	this->particles_.clear();
@@ -78,6 +81,7 @@ void DuelVfxState::reset() noexcept
 	this->banner_timer_ = 0.0f;
 	this->shake_timer_ = 0.0f;
 	this->shake_intensity_ = 0.0f;
+	this->hitstop_timer_ = 0.0f;
 	this->elapsed_ = 0.0f;
 }
 
@@ -86,6 +90,7 @@ void DuelVfxState::update(float dt, bool reduce_motion)
 	if (reduce_motion)
 	{
 		this->lunges_.clear();
+		this->card_slams_.clear();
 		this->projectiles_.clear();
 		this->particles_.clear();
 		this->card_flights_.clear();
@@ -95,6 +100,7 @@ void DuelVfxState::update(float dt, bool reduce_motion)
 		this->counter_shatters_.clear();
 		this->shake_timer_ = 0.0f;
 		this->shake_intensity_ = 0.0f;
+		this->hitstop_timer_ = 0.0f;
 	}
 	if (dt <= 0.0f || std::isnan(dt))
 	{
@@ -116,6 +122,7 @@ void DuelVfxState::update(float dt, bool reduce_motion)
 	if (!reduce_motion)
 	{
 		decay_vec(this->lunges_);
+		decay_vec(this->card_slams_);
 		for (std::size_t i = this->projectiles_.size(); i > 0; --i)
 		{
 			DuelProjectile& pr = this->projectiles_[i - 1];
@@ -198,6 +205,33 @@ void DuelVfxState::trigger_shake(float intensity, float duration, bool reduce_mo
 	this->shake_duration_ = std::max(0.05f, this->shake_timer_);
 }
 
+void DuelVfxState::trigger_hitstop(float duration, bool reduce_motion) noexcept
+{
+	if (reduce_motion || !std::isfinite(duration) || duration <= 0.0f)
+	{
+		return;
+	}
+	this->hitstop_timer_ = std::max(this->hitstop_timer_, std::min(max_hitstop_sec, duration));
+}
+
+bool DuelVfxState::in_hitstop() const noexcept
+{
+	return this->hitstop_timer_ > 0.0f;
+}
+
+bool DuelVfxState::tick_hitstop(float dt) noexcept
+{
+	if (this->hitstop_timer_ <= 0.0f)
+	{
+		return false;
+	}
+	if (dt > 0.0f && std::isfinite(dt))
+	{
+		this->hitstop_timer_ = std::max(0.0f, this->hitstop_timer_ - dt);
+	}
+	return this->hitstop_timer_ > 0.0f;
+}
+
 void DuelVfxState::trigger_lunge(int instance_id, const labrador::Vector2F& offset, float duration,
 								 bool reduce_motion)
 {
@@ -216,6 +250,39 @@ void DuelVfxState::trigger_lunge(int instance_id, const labrador::Vector2F& offs
 		}
 	}
 	push_capped(this->lunges_, max_lunges, PermLunge{instance_id, offset, duration, duration});
+}
+
+void DuelVfxState::trigger_card_slam(int instance_id, const labrador::Vector2F& center, bool heavy,
+									 float duration, float peak_scale, bool reduce_motion)
+{
+	if (reduce_motion || !std::isfinite(duration) || duration <= 0.0f || !std::isfinite(peak_scale))
+	{
+		return;
+	}
+	const float safe_scale = std::clamp(peak_scale, 1.0f, 1.6f);
+	bool updated = false;
+	for (CardSlam& s : this->card_slams_)
+	{
+		if (s.instance_id == instance_id)
+		{
+			s.timer = duration;
+			s.duration = duration;
+			s.peak_scale = safe_scale;
+			s.heavy = heavy;
+			updated = true;
+			break;
+		}
+	}
+	if (!updated)
+	{
+		push_capped(this->card_slams_, max_card_slams,
+					CardSlam{instance_id, duration, duration, safe_scale, heavy});
+	}
+	if (heavy)
+	{
+		this->spawn_burst(center, labrador::Colour(214, 198, 168), 6, 40.0f, false);
+		this->spawn_clash_ring(center, labrador::Colour(248, 224, 148), 0.18f, 18.0f, false);
+	}
 }
 
 void DuelVfxState::spawn_projectile(const labrador::Vector2F& from, const labrador::Vector2F& to,
@@ -502,10 +569,46 @@ labrador::Vector2F DuelVfxState::lunge_offset(int instance_id, bool reduce_motio
 		{
 			const float t = 1.0f - (l.timer / l.duration);
 			const float arc = std::sin(t * 3.14159265f);
-			return labrador::Vector2F(l.offset.x * arc, l.offset.y * arc);
+			return labrador::Vector2F(std::round(l.offset.x * arc), std::round(l.offset.y * arc));
 		}
 	}
 	return labrador::Vector2F::zero;
+}
+
+bool DuelVfxState::card_slam_offset_and_scale(int instance_id, bool reduce_motion,
+											  labrador::Vector2F& out_offset,
+											  float& out_scale) const noexcept
+{
+	out_offset = labrador::Vector2F::zero;
+	out_scale = 1.0f;
+	if (reduce_motion)
+	{
+		return false;
+	}
+	for (const CardSlam& s : this->card_slams_)
+	{
+		if (s.instance_id == instance_id && s.duration > 0.0f)
+		{
+			const float t = std::clamp(1.0f - (s.timer / s.duration), 0.0f, 1.0f);
+			if (t < 0.35f)
+			{
+				const float u = t / 0.35f;
+				const float ease = u * u;
+				out_offset = labrador::Vector2F(0.0f, std::round(-10.0f * (1.0f - ease)));
+				out_scale = s.peak_scale - (s.peak_scale - 1.0f) * ease * 0.4f;
+			}
+			else
+			{
+				const float u = (t - 0.35f) / 0.65f;
+				const float bounce = std::sin(u * 3.14159265f) * (1.0f - u);
+				const float drop_px = s.heavy ? 3.0f : 2.0f;
+				out_offset = labrador::Vector2F(0.0f, std::round(drop_px * bounce));
+				out_scale = 1.0f - 0.08f * bounce;
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 void DuelVfxState::draw(labrador::DrawList& list, const labrador::RenderResources& resources,

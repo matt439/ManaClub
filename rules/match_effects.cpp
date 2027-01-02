@@ -1,4 +1,5 @@
 #include "rules/internal/match_internal.h"
+#include "rules/compact_sort.h"
 #include "rules/match.h"
 #include <algorithm>
 #include <array>
@@ -661,23 +662,23 @@ namespace
 		// non-Saga triggers so Chapter I sits on top of the LIFO stack,
 		// matching resolve_top_stack_item() in rules/match_stack.cpp.
 		const int active = state.active_player;
-		std::stable_sort(state.pending_triggers.begin(), state.pending_triggers.end(),
-						 [active](const PendingTrigger& a, const PendingTrigger& b) noexcept
-						 {
-							 const int group_a = (a.controller == active) ? 0 : 1;
-							 const int group_b = (b.controller == active) ? 0 : 1;
-							 if (group_a != group_b)
-							 {
-								 return group_a < group_b;
-							 }
-							 if (a.source_permanent_id != b.source_permanent_id)
-							 {
-								 return a.source_permanent_id < b.source_permanent_id;
-							 }
-							 const int saga_a = (a.saga_chapter > 0) ? 1 : 0;
-							 const int saga_b = (b.saga_chapter > 0) ? 1 : 0;
-							 return saga_a < saga_b;
-						 });
+		compact_stable_sort(state.pending_triggers.begin(), state.pending_triggers.end(),
+							[active](const PendingTrigger& a, const PendingTrigger& b) noexcept
+							{
+								const int group_a = (a.controller == active) ? 0 : 1;
+								const int group_b = (b.controller == active) ? 0 : 1;
+								if (group_a != group_b)
+								{
+									return group_a < group_b;
+								}
+								if (a.source_permanent_id != b.source_permanent_id)
+								{
+									return a.source_permanent_id < b.source_permanent_id;
+								}
+								const int saga_a = (a.saga_chapter > 0) ? 1 : 0;
+								const int saga_b = (b.saga_chapter > 0) ? 1 : 0;
+								return saga_a < saga_b;
+							});
 	}
 
 	void queue_entering_saga_chapter_1(MatchState& state, const CardDef& def, int controller,
@@ -1347,17 +1348,17 @@ namespace internal
 		// player's triggers second, preserving instance_id and trigger
 		// declaration order within each player.
 		const int active = state.active_player;
-		std::stable_sort(collected.begin(), collected.end(),
-						 [active](const PendingTrigger& a, const PendingTrigger& b) noexcept
-						 {
-							 const int group_a = (a.controller == active) ? 0 : 1;
-							 const int group_b = (b.controller == active) ? 0 : 1;
-							 if (group_a != group_b)
-							 {
-								 return group_a < group_b;
-							 }
-							 return a.source_permanent_id < b.source_permanent_id;
-						 });
+		compact_stable_sort(collected.begin(), collected.end(),
+							[active](const PendingTrigger& a, const PendingTrigger& b) noexcept
+							{
+								const int group_a = (a.controller == active) ? 0 : 1;
+								const int group_b = (b.controller == active) ? 0 : 1;
+								if (group_a != group_b)
+								{
+									return group_a < group_b;
+								}
+								return a.source_permanent_id < b.source_permanent_id;
+							});
 
 		for (PendingTrigger& pending : collected)
 		{

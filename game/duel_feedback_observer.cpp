@@ -106,6 +106,23 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 		return signals;
 	}
 
+	auto bump_hitstop = [&signals](float sec) noexcept
+	{
+		if (sec > signals.recommended_hitstop_s)
+		{
+			signals.recommended_hitstop_s = sec > 0.065f ? 0.065f : sec;
+		}
+	};
+	auto bump_haptic = [&signals](int ms, float intensity) noexcept
+	{
+		if (intensity > signals.haptic_intensity ||
+			(intensity == signals.haptic_intensity && ms > signals.haptic_duration_ms))
+		{
+			signals.haptic_intensity = intensity;
+			signals.haptic_duration_ms = ms;
+		}
+	};
+
 	for (const rules::MatchEvent& ev : match.events)
 	{
 		if (ev.seq <= this->last_event_seq_)
@@ -121,11 +138,27 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			{
 				signals.has_lifelink_gain = true;
 			}
+			else if (ev.delta <= -5)
+			{
+				bump_hitstop(0.045f);
+				bump_haptic(50, 0.72f);
+			}
 			break;
 		case rules::MatchEventKind::damage_dealt:
 			if (ev.prevented_by_shield)
 			{
 				signals.has_shield_prevent = true;
+				bump_haptic(25, 0.35f);
+			}
+			else if (ev.is_lethal || ev.amount >= 5)
+			{
+				bump_hitstop(ev.is_lethal ? 0.060f : 0.045f);
+				bump_haptic(ev.is_lethal ? 65 : 45, ev.is_lethal ? 0.90f : 0.65f);
+			}
+			else if (ev.amount >= 2)
+			{
+				bump_hitstop(0.025f);
+				bump_haptic(28, 0.38f);
 			}
 			break;
 		case rules::MatchEventKind::zone_changed:
@@ -135,11 +168,20 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			{
 				signals.has_bounce = true;
 			}
+			else if (ev.zone_reason == rules::ZoneChangeReason::destroy ||
+					 ev.zone_reason == rules::ZoneChangeReason::exile)
+			{
+				bump_hitstop(0.032f);
+				bump_haptic(35, 0.50f);
+			}
 			break;
 		case rules::MatchEventKind::stack_resolved:
 			if (ev.countered_by_stack_id > 0)
 			{
 				signals.has_counter_spell = true;
+				signals.trigger_counter_sfx = true;
+				bump_hitstop(0.050f);
+				bump_haptic(55, 0.80f);
 			}
 			break;
 		case rules::MatchEventKind::trigger_queued:
@@ -153,15 +195,20 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			if (ev.replacement_kind == rules::ReplacementKind::exile_instead_of_graveyard)
 			{
 				signals.has_exile_replacement = true;
+				bump_hitstop(0.032f);
+				bump_haptic(35, 0.50f);
 			}
 			else if (ev.replacement_kind == rules::ReplacementKind::none)
 			{
 				// Shield counter absorbing destruction emits replacement_applied with kind none.
 				signals.has_shield_prevent = true;
+				bump_haptic(25, 0.35f);
 			}
 			break;
 		case rules::MatchEventKind::match_ended:
 			signals.has_match_ended = true;
+			bump_hitstop(0.065f);
+			bump_haptic(ev.is_draw ? 50 : 80, ev.is_draw ? 0.55f : 0.95f);
 			break;
 		case rules::MatchEventKind::turn_started:
 		case rules::MatchEventKind::phase_changed:

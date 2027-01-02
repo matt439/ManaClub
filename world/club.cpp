@@ -354,6 +354,39 @@ rules::AiDifficulty effective_npc_ai_tier(std::size_t club_index, const NpcDef& 
 	return casual_assist ? step_down_ai_tier(tier) : tier;
 }
 
+rules::AiProfile effective_npc_ai_profile(std::size_t club_index, const NpcDef& npc,
+										  bool rematch_mode, bool casual_assist,
+										  bool master_league) noexcept
+{
+	const rules::AiDifficulty tier =
+		effective_npc_ai_tier(club_index, npc, rematch_mode, casual_assist, master_league ? 1 : 0);
+	rules::AiProfile profile = rules::AiProfile::from_difficulty(tier);
+	const std::optional<rules::AiProfile>& authored =
+		(master_league && npc.master_ai_profile.has_value()) ? npc.master_ai_profile
+															 : npc.ai_profile;
+	if (authored.has_value())
+	{
+		profile.aggression = authored->aggression;
+		profile.card_advantage = authored->card_advantage;
+		profile.tempo = authored->tempo;
+		profile.patience = authored->patience;
+		profile.risk_tolerance = authored->risk_tolerance;
+		profile.mulligan_min_lands = authored->mulligan_min_lands;
+		profile.mulligan_max_lands = authored->mulligan_max_lands;
+		profile.mulligan_curve_cap = authored->mulligan_curve_cap;
+		profile.max_mulligans = authored->max_mulligans;
+		if (!casual_assist)
+		{
+			profile.use_lookahead = authored->use_lookahead;
+			profile.hold_creatures_main2 = authored->hold_creatures_main2;
+			profile.max_instant_lookahead_sims = authored->max_instant_lookahead_sims;
+		}
+	}
+	profile.base_difficulty = tier;
+	profile.clamp_to_valid_ranges();
+	return profile;
+}
+
 std::string_view effective_npc_deck_id(const NpcDef& npc, bool rematch_mode,
 									   int master_league_tier) noexcept
 {

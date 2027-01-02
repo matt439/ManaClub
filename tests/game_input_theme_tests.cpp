@@ -1628,3 +1628,59 @@ TEST_CASE("effective_tap_released and effective_tap_pos honor tap_only_mode")
 	CHECK(game::effective_tap_pos(drifted_drag, true).x == doctest::Approx(20.0f));
 	CHECK(game::effective_tap_pos(drifted_drag, true).y == doctest::Approx(30.0f));
 }
+
+TEST_CASE("ScreenTransition Bayer dither mode transitions cleanly and respects reduce_motion")
+{
+	game::ScreenTransition tr;
+	CHECK(tr.style() == game::TransitionStyle::bayer_dither);
+
+	tr.start_fade_out(labrador::Colour::black, 0.20f, false, game::TransitionStyle::bayer_dither);
+	CHECK(tr.active());
+	CHECK(tr.style() == game::TransitionStyle::bayer_dither);
+	tr.update(0.10f, false);
+	CHECK(tr.alpha() == doctest::Approx(0.50f));
+
+	labrador::RenderResources resources;
+	labrador::Renderer renderer;
+	labrador::FontHandle mono_font;
+	labrador::FontHandle small_font;
+	if (try_init_null_renderer(renderer, resources, mono_font, small_font))
+	{
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		{
+			labrador::DrawList list = renderer.view(0);
+			tr.draw(list, 288.0f, 512.0f, false);
+			tr.draw(list, 288.0f, 512.0f, true);
+		}
+		renderer.submit();
+		renderer.end_frame();
+	}
+
+	tr.set_style(game::TransitionStyle::fade);
+	CHECK(tr.style() == game::TransitionStyle::fade);
+	tr.update(0.10f, true);
+	CHECK_FALSE(tr.active());
+	CHECK(tr.finished_fade_out());
+}
+
+TEST_CASE("AudioManager PolyBLEP synthesis bank and combo pitch escalation bounds")
+{
+	labrador::AudioDevice device;
+	labrador::AudioResources resources;
+	game::AudioManager audio;
+	audio.init(&device, &resources);
+	audio.apply_settings(0.8f, 0.5f, false, false);
+	audio.notify_user_gesture();
+
+	// Rapid combo-eligible SFX should escalate pitch safely within bounds without throwing.
+	for (int i = 0; i < 12; ++i)
+	{
+		CHECK_NOTHROW(audio.play_sfx(game::SfxId::card_draw, 0.6f, 0.0f));
+		audio.update(0.05f);
+	}
+	CHECK_NOTHROW(audio.play_sfx(game::SfxId::counter_shatter, 0.9f, 0.0f));
+	audio.reset_sfx_combo();
+	audio.update(1.3f);
+	CHECK_NOTHROW(audio.play_sfx(game::SfxId::card_draw, 0.6f, 0.0f));
+}

@@ -1231,6 +1231,8 @@ DuelState::DuelState(std::shared_ptr<GameSession> session, std::string club_id, 
 	  catalog_(require_pack(this->session_).cards)
 {
 	this->seat_ai_tiers_ = {ai_tier, ai_tier};
+	this->seat_ai_profiles_ = {rules::AiProfile::from_difficulty(ai_tier),
+							   rules::AiProfile::from_difficulty(ai_tier)};
 	if (this->tutorial_mode_)
 	{
 		this->player_deck_name_ = "Practice Deck";
@@ -1372,6 +1374,53 @@ std::unique_ptr<DuelState> DuelState::create_resumed(std::shared_ptr<GameSession
 	state->player_deck_name_ = ctx.player_deck_name;
 	state->player_deck_cards_ = ctx.player_deck_cards;
 	state->opp_deck_cards_ = ctx.opp_deck_cards;
+	std::vector<world::AiTellLine> tells = ctx.npc.ai_tells;
+	std::size_t club_idx = 0u;
+	if (state->session_ != nullptr && !ctx.club_id.empty())
+	{
+		for (std::size_t i = 0u; i < state->session_->pack.clubs.size(); ++i)
+		{
+			const auto& club = state->session_->pack.clubs[i];
+			if (club.id != ctx.club_id)
+				continue;
+			club_idx = i;
+			if (tells.empty())
+			{
+				for (const world::NpcDef& cnpc : club.npcs)
+				{
+					if (cnpc.id == ctx.npc.id)
+					{
+						tells = cnpc.ai_tells;
+						break;
+					}
+				}
+			}
+			break;
+		}
+		if (tells.empty() && ctx.npc.role == world::NpcRole::rival)
+		{
+			if (const world::RivalArcDef* arc =
+					world::find_rival_arc(state->session_->pack, ctx.npc.id))
+			{
+				for (const world::RivalStageDef& st : arc->stages)
+				{
+					if (st.club_id == ctx.club_id && st.deck_id == ctx.npc.deck_id)
+					{
+						tells = st.ai_tells;
+						break;
+					}
+				}
+			}
+		}
+	}
+	const rules::AiProfile resumed_profile =
+		ctx.ai_profile.has_value()
+			? *ctx.ai_profile
+			: world::effective_npc_ai_profile(
+				  club_idx, ctx.npc, ctx.rematch_mode,
+				  state->session_ != nullptr && state->session_->save.casual_assist,
+				  state->session_ != nullptr && state->session_->save.master_league_tier > 0);
+	state->set_seat_ai_profile(1, resumed_profile, tells);
 	state->pending_attackers_ = std::move(snapshot.pending_attackers);
 	state->pending_blocks_ = std::move(snapshot.pending_blocks);
 	return state;
@@ -1478,10 +1527,31 @@ void DuelState::set_seat_ai_tier(int seat, rules::AiDifficulty tier) noexcept
 	{
 		return;
 	}
-	this->seat_ai_tiers_[static_cast<std::size_t>(seat)] = tier;
+	const std::size_t idx = static_cast<std::size_t>(seat);
+	this->seat_ai_tiers_[idx] = tier;
+	this->seat_ai_profiles_[idx] = rules::AiProfile::from_difficulty(tier);
 	if (seat == 1)
 	{
 		this->ai_tier_ = tier;
+	}
+}
+
+void DuelState::set_seat_ai_profile(int seat, const rules::AiProfile& profile,
+									const std::vector<world::AiTellLine>& tells)
+{
+	if (seat < 0 || seat > 1)
+	{
+		return;
+	}
+	const std::size_t idx = static_cast<std::size_t>(seat);
+	rules::AiProfile clamped = profile;
+	clamped.clamp_to_valid_ranges();
+	this->seat_ai_profiles_[idx] = clamped;
+	this->seat_ai_tiers_[idx] = clamped.base_difficulty;
+	this->seat_ai_tells_[idx] = tells;
+	if (seat == 1)
+	{
+		this->ai_tier_ = clamped.base_difficulty;
 	}
 }
 
@@ -2753,6 +2823,7 @@ void DuelState::checkpoint_resume_state()
 		ctx.player_deck_name = this->player_deck_name_;
 		ctx.player_deck_cards = this->player_deck_cards_;
 		ctx.opp_deck_cards = this->opp_deck_cards_;
+		ctx.ai_profile = this->seat_ai_profiles_[1];
 		snap.duel_context = std::move(ctx);
 		snap.match_state = this->match_;
 		snap.limited_run = this->resumed_limited_run_;
@@ -4316,6 +4387,9 @@ void DuelState::observe_match_feedback()
 										  layout.opp_counts_rect.y +
 											  layout.opp_counts_rect.height * 0.5f);
 	const labrador::Vector2F plr_hand_pos = rect_center(layout.hand_area);
+	const labrador::Vector2F plr_play_pos = this->last_played_hand_anchor_.has_value()
+												? rect_center(*this->last_played_hand_anchor_)
+												: plr_hand_pos;
 	const labrador::Vector2F opp_hand_pos(layout.opp_counts_rect.x + 12.0f,
 										  layout.opp_counts_rect.y +
 											  layout.opp_counts_rect.height * 0.5f);
@@ -4350,6 +4424,12 @@ void DuelState::observe_match_feedback()
 	const bool new_log_has_counter = signals.has_counter_spell;
 	const bool new_log_has_bounce = signals.has_bounce;
 	const bool log_appended = !signals.new_events.empty();
+	bool used_play_anchor = false;
+	if (signals.recommended_hitstop_s > 0.0f && !reduce_motion &&
+		this->session_->save.ai_speed != world::AiSpeed::fast)
+	{
+		this->vfx_.trigger_hitstop(signals.recommended_hitstop_s, reduce_motion);
+	}
 
 	auto prev_perm_center = [&](int perm_id) -> std::optional<labrador::Vector2F>
 	{
@@ -4688,7 +4768,11 @@ void DuelState::observe_match_feedback()
 			const labrador::Vector2F src =
 				item.from_flashback
 					? (item.controller == this->human_seat() ? plr_gy_pos : opp_gy_pos)
-					: (item.controller == this->human_seat() ? plr_hand_pos : opp_hand_pos);
+					: (item.controller == this->human_seat() ? plr_play_pos : opp_hand_pos);
+			if (!item.from_flashback && item.controller == this->human_seat())
+			{
+				used_play_anchor = true;
+			}
 			this->vfx_.spawn_card_flight(
 				src, stack_pos,
 				item.from_flashback ? pal.accent : this->flight_colour_for_card(item.card_id),
@@ -4711,7 +4795,7 @@ void DuelState::observe_match_feedback()
 	}
 
 	// Detect countered spells via action log OR disappearing spell targeted by a counter spell.
-	bool counter_detected = new_log_has_counter;
+	bool counter_detected = new_log_has_counter || signals.trigger_counter_sfx;
 	if (!counter_detected && !log_appended && stack_shrank)
 	{
 		for (const StackItemSnapshot& prev_item : this->last_stack_items_)
@@ -4740,7 +4824,7 @@ void DuelState::observe_match_feedback()
 	if (counter_detected)
 	{
 		this->vfx_.spawn_counter_shatter(stack_pos, reduce_motion, 0.38f);
-		this->session_->audio.play_sfx(SfxId::ui_back);
+		this->session_->audio.play_sfx(SfxId::counter_shatter);
 	}
 
 	this->last_stack_ids_.swap(cur_stack_ids);
@@ -4777,6 +4861,36 @@ void DuelState::observe_match_feedback()
 		return labrador::Vector2F(logical_width * 0.5f, row_y + 30.0f);
 	};
 	int etb_flights = 0;
+	std::optional<std::vector<DuelLandBadge>> human_land_badges_cache;
+	std::optional<std::vector<DuelLandBadge>> opp_land_badges_cache;
+	auto land_anchor_for = [&](int controller, const rules::CardDef* def) -> labrador::Vector2F
+	{
+		const bool is_human = (controller == this->human_seat());
+		auto& cache = is_human ? human_land_badges_cache : opp_land_badges_cache;
+		if (!cache.has_value())
+		{
+			cache = this->compute_land_badges(controller, layout);
+		}
+		if (def != nullptr)
+		{
+			for (const rules::ManaColor mc : def->produces_colors)
+			{
+				for (const DuelLandBadge& badge : *cache)
+				{
+					if (badge.color == mc)
+					{
+						return rect_center(badge.rect);
+					}
+				}
+			}
+		}
+		if (!cache->empty())
+		{
+			return rect_center(cache->front().rect);
+		}
+		return is_human ? labrador::Vector2F(90.0f, layout.player_land_y + 13.0f)
+						: labrador::Vector2F(176.0f, layout.opp_land_y + 10.0f);
+	};
 
 	for (const rules::Permanent& perm : this->match_.battlefield)
 	{
@@ -4785,6 +4899,7 @@ void DuelState::observe_match_feedback()
 
 		const rules::CardDef* def = this->catalog_.find(perm.card_id);
 		const bool is_creature = (def != nullptr && def->type == rules::CardType::creature);
+		const bool is_land_card = (def != nullptr && def->type == rules::CardType::land);
 		const labrador::Vector2F slot_center = slot_center_from(perm.controller, perm.instance_id);
 		const bool is_new_perm = !contains_id(this->last_seen_perm_ids_, perm.instance_id);
 		if (is_creature)
@@ -4795,17 +4910,27 @@ void DuelState::observe_match_feedback()
 				upsert_anim(this->perm_pop_ins_, perm.instance_id, pop_in_duration);
 			}
 		}
+		if (is_new_perm && !is_land_card && !reduce_motion)
+		{
+			const int eff_pow =
+				is_creature ? rules::effective_power(this->match_, perm, this->catalog_) : 0;
+			const bool heavy_slam =
+				(def != nullptr && def->rarity == rules::CardRarity::rare) || eff_pow >= 4;
+			this->vfx_.trigger_card_slam(perm.instance_id, slot_center, heavy_slam,
+										 heavy_slam ? 0.24f : 0.18f, heavy_slam ? 1.32f : 1.20f,
+										 reduce_motion);
+		}
 		if (is_new_perm && etb_flights < 4)
 		{
 			++etb_flights;
-			const labrador::Vector2F from =
-				(perm.controller == this->human_seat()) ? plr_hand_pos : opp_hand_pos;
+			const bool from_human = (perm.controller == this->human_seat());
+			const labrador::Vector2F from = from_human ? plr_play_pos : opp_hand_pos;
+			if (from_human)
+			{
+				used_play_anchor = true;
+			}
 			const labrador::Vector2F to =
-				(def != nullptr && def->type == rules::CardType::land)
-					? (perm.controller == this->human_seat()
-						   ? labrador::Vector2F(90.0f, layout.player_land_y + 13.0f)
-						   : labrador::Vector2F(176.0f, layout.opp_land_y + 10.0f))
-					: slot_center;
+				is_land_card ? land_anchor_for(perm.controller, def) : slot_center;
 			this->vfx_.spawn_card_flight(from, to, this->flight_colour_for_card(perm.card_id),
 										 this->flight_label_for_card(perm.card_id), 0.22f, 18.0f,
 										 reduce_motion);
@@ -5016,7 +5141,16 @@ void DuelState::observe_match_feedback()
 		this->session_->audio.play_sfx(SfxId::creature_die);
 	if (play_draw)
 		this->session_->audio.play_sfx(SfxId::card_draw);
-	if (any_lethal_hit)
+	if (used_play_anchor)
+	{
+		this->last_played_hand_anchor_.reset();
+	}
+	if (signals.haptic_duration_ms > 0 && signals.haptic_intensity > 0.0f)
+	{
+		this->session_->trigger_rumble(signals.haptic_intensity, signals.haptic_intensity * 0.65f,
+									   static_cast<float>(signals.haptic_duration_ms) * 0.001f);
+	}
+	else if (any_lethal_hit)
 	{
 		this->session_->trigger_rumble(0.45f, 0.28f, 0.12f);
 	}
@@ -5135,6 +5269,10 @@ void DuelState::start_match(std::uint64_t seed)
 	this->auto_pass_timer_ = this->current_auto_pass_delay();
 	this->player_life_flash_ = 0.0f;
 	this->opp_life_flash_ = 0.0f;
+	this->active_tell_text_.clear();
+	this->active_tell_timer_ = 0.0f;
+	this->tell_cooldown_timer_ = 0.0f;
+	this->last_played_hand_anchor_.reset();
 	this->perm_flashes_.clear();
 	this->perm_pop_ins_.clear();
 	this->trigger_pulses_.clear();
@@ -8007,6 +8145,15 @@ void DuelState::try_play_or_begin_targeting(std::size_t hand_index)
 	{
 		return;
 	}
+	this->last_played_hand_anchor_.reset();
+	for (const CardLayoutItem& item : this->compute_hand_layout())
+	{
+		if (item.hand_index == hand_index)
+		{
+			this->last_played_hand_anchor_ = item.rect;
+			break;
+		}
+	}
 
 	if (def->type == rules::CardType::land)
 	{
@@ -9674,6 +9821,15 @@ void DuelState::handle_drag_released(const PointerSnapshot& ptr)
 			return;
 		if (this->hand_card_needs_drag_target(hand_idx))
 		{
+			this->last_played_hand_anchor_.reset();
+			for (const CardLayoutItem& item : this->compute_hand_layout())
+			{
+				if (item.hand_index == hand_idx)
+				{
+					this->last_played_hand_anchor_ = item.rect;
+					break;
+				}
+			}
 			const std::vector<rules::Target> legal = this->target_flow_.legal_targets(
 				this->match_, this->catalog_, this->human_seat(), hand_idx);
 			const std::optional<rules::Target> target = this->hit_test_legal_target(ptr.pos, legal);
@@ -10672,6 +10828,21 @@ void DuelState::update(float dt)
 			this->mark_view_cache_dirty();
 		}
 	}
+	if (this->tell_cooldown_timer_ > 0.0f)
+	{
+		this->tell_cooldown_timer_ = std::max(0.0f, this->tell_cooldown_timer_ - dt);
+	}
+	if (this->active_tell_timer_ > 0.0f)
+	{
+		this->active_tell_timer_ = std::max(0.0f, this->active_tell_timer_ - dt);
+		if (this->active_tell_timer_ <= 0.0f)
+		{
+			this->active_tell_text_.clear();
+		}
+	}
+	const bool hitstop_active = !this->session_->save.reduce_motion &&
+								this->session_->save.ai_speed != world::AiSpeed::fast &&
+								this->vfx_.tick_hitstop(dt);
 	if (this->session_->save.reduce_motion)
 	{
 		this->player_life_flash_ = 0.0f;
@@ -10680,7 +10851,7 @@ void DuelState::update(float dt)
 		this->perm_pop_ins_.clear();
 		this->trigger_pulses_.clear();
 	}
-	else
+	else if (!hitstop_active)
 	{
 		this->player_life_flash_ = std::max(0.0f, this->player_life_flash_ - dt * 2.5f);
 		this->opp_life_flash_ = std::max(0.0f, this->opp_life_flash_ - dt * 2.5f);
@@ -11312,7 +11483,10 @@ void DuelState::update(float dt)
 
 	const bool modal_open = !this->modals_.empty() || this->target_flow_.awaits_modal_overlay();
 
-	this->vfx_.update(dt, this->session_->save.reduce_motion);
+	if (!hitstop_active)
+	{
+		this->vfx_.update(dt, this->session_->save.reduce_motion);
+	}
 	this->transition_.update(dt, this->session_->save.reduce_motion);
 	if (modal_open || rules::match_over(this->match_) ||
 		this->match_.phase == rules::Phase::mulligan)
@@ -11322,7 +11496,7 @@ void DuelState::update(float dt)
 
 	// Time-sliced AI stepping using AiThinkJob (supports AI-vs-AI Spectator mode via
 	// seat_is_ai_[2]).
-	if (!modal_open && !rules::match_over(this->match_))
+	if (!hitstop_active && !modal_open && !rules::match_over(this->match_))
 	{
 		const int ai_seat = this->active_ai_seat();
 		const bool spectator = this->is_spectator_mode();
@@ -11333,8 +11507,9 @@ void DuelState::update(float dt)
 		{
 			if (spec_can_step)
 			{
-				const rules::AiDifficulty tier =
-					this->seat_ai_tiers_[static_cast<std::size_t>(ai_seat)];
+				const std::size_t ai_idx = static_cast<std::size_t>(ai_seat);
+				const rules::AiDifficulty tier = this->seat_ai_tiers_[ai_idx];
+				const rules::AiProfile& profile = this->seat_ai_profiles_[ai_idx];
 				const float speed_div =
 					spectator ? static_cast<float>(std::max(1, this->spectator_speed_)) : 1.0f;
 				const float delay = this->current_ai_step_delay() / speed_div;
@@ -11342,6 +11517,7 @@ void DuelState::update(float dt)
 				const bool job_stale =
 					!this->ai_think_job_.active || this->ai_think_job_.ai_player != ai_seat ||
 					this->ai_think_job_.difficulty != tier ||
+					this->ai_think_job_.profile != profile ||
 					this->ai_think_job_.turn_number != this->match_.turn_number ||
 					this->ai_think_job_.phase != this->match_.phase ||
 					this->ai_think_job_.active_player != this->match_.active_player ||
@@ -11350,26 +11526,47 @@ void DuelState::update(float dt)
 					this->ai_think_job_.stack_size != this->match_.stack.size();
 				if (job_stale)
 				{
-					rules::begin_ai_think(this->ai_think_job_, this->match_, ai_seat, tier);
+					rules::begin_ai_think(this->ai_think_job_, this->match_, ai_seat, tier,
+										  &profile);
 				}
 				if (!this->ai_think_job_.ready)
 				{
-					(void)rules::step_ai_think(this->ai_think_job_, this->match_, this->catalog_,
-											   this->spectator_step_requested_ ? 16
-																			   : ai_sims_per_tick);
+					(void)rules::step_ai_think(
+						this->ai_think_job_, this->match_, this->catalog_,
+						this->spectator_step_requested_ ? 16 : ai_sims_per_tick, &profile);
 				}
 				if ((this->spectator_step_requested_ || this->ai_timer_ <= 0.0f) &&
 					this->ai_think_job_.ready)
 				{
+					const rules::AiTellKind tell_kind = this->ai_think_job_.best_decision.tell_kind;
 					std::string summary;
 					bool complete = false;
 					if (rules::step_ai_budgeted(this->match_, this->catalog_, ai_seat,
 												this->ai_think_job_, ai_sims_per_tick, &summary,
-												tier, &complete))
+												tier, &complete, &profile))
 					{
 						if (this->spectator_step_requested_)
 						{
 							this->spectator_step_requested_ = false;
+						}
+						if (tell_kind != rules::AiTellKind::none && !this->puzzle_mode_ &&
+							!spectator && this->tell_cooldown_timer_ <= 0.0f)
+						{
+							for (const world::AiTellLine& line : this->seat_ai_tells_[ai_idx])
+							{
+								if (line.trigger == tell_kind && !line.text.empty())
+								{
+									this->active_tell_text_ = line.text;
+									this->active_tell_timer_ = 2.8f;
+									this->tell_cooldown_timer_ = 6.0f;
+									if (this->session_ != nullptr)
+									{
+										this->session_->announce_accessibility(
+											this->npc_.name + ": " + line.text, false);
+									}
+									break;
+								}
+							}
 						}
 						if (!summary.empty() && summary != "AI waits")
 						{
@@ -11595,9 +11792,22 @@ void DuelState::draw(labrador::Renderer& renderer) const
 					: ((controller == this->human_seat() ? 1.0f : -1.0f) * std::round(pop * 6.0f));
 			const labrador::Vector2F lunge =
 				this->vfx_.lunge_offset(data.representative_perm_id, reduce_motion);
-			const labrador::RectangleF draw_rect(slot.rect.x + lunge.x,
-												 slot.rect.y + pop_offset_y + lunge.y,
-												 slot.rect.width, slot.rect.height);
+			labrador::Vector2F slam_off{};
+			float slam_scale = 1.0f;
+			const bool has_slam = this->vfx_.card_slam_offset_and_scale(
+				data.representative_perm_id, reduce_motion, slam_off, slam_scale);
+			labrador::RectangleF draw_rect(slot.rect.x + lunge.x + slam_off.x,
+										   slot.rect.y + pop_offset_y + lunge.y + slam_off.y,
+										   slot.rect.width, slot.rect.height);
+			if (has_slam && std::fabs(slam_scale - 1.0f) > 0.01f)
+			{
+				const float nw = std::round(draw_rect.width * slam_scale);
+				const float nh = std::round(draw_rect.height * slam_scale);
+				draw_rect.x -= std::round((nw - draw_rect.width) * 0.5f);
+				draw_rect.y -= std::round((nh - draw_rect.height) * 0.5f);
+				draw_rect.width = nw;
+				draw_rect.height = nh;
+			}
 			const float flash_alpha = reduce_motion ? 0.0f : std::max(hit_flash, pop * 0.42f);
 
 			if (!reduce_motion && trig_pulse > 0.02f)
@@ -12563,6 +12773,25 @@ void DuelState::draw(labrador::Renderer& renderer) const
 						   : (is_cup ? "CUP BRACKET" : (is_limited ? "LIMITED RUN" : "CLUB HALL")));
 			draw_button(list, resources, mono_font, this->result_exit_btn_rect(), exit_lbl, pal);
 		}
+	}
+
+	// === Opponent Honest Tell Pill (beside opp_portrait_rect; never touches banner_strip) ===
+	if (this->active_tell_timer_ > 0.0f && !this->active_tell_text_.empty() &&
+		!this->puzzle_mode_ && !this->is_spectator_mode())
+	{
+		const std::string tell_label =
+			truncate_text(resources, small_font, this->active_tell_text_, 156.0f, cam_scale);
+		const float tw = std::clamp(
+			measure_ui_text(resources, small_font, tell_label, cam_scale).x + 10.0f, 36.0f, 168.0f);
+		const float raw_x =
+			layout.left_handed
+				? (layout.opp_portrait_rect.x - tw - 4.0f)
+				: (layout.opp_portrait_rect.x + layout.opp_portrait_rect.width + 4.0f);
+		const labrador::RectangleF tell_rect(std::clamp(raw_x, 4.0f, logical_width - tw - 4.0f),
+											 layout.opp_bar.y + layout.opp_bar.height + 1.0f, tw,
+											 14.0f);
+		draw_panel(list, tell_rect, pal.accent, pal.panel_alt, 1.0f);
+		draw_centered_text(list, resources, small_font, tell_rect, tell_label, pal.text);
 	}
 
 	this->vfx_.draw(list, resources, small_font, mono_font, pal,

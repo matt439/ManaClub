@@ -19,6 +19,12 @@ inline bool ai_contains_id(const std::vector<int>& ids, int id) noexcept
 	return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
+inline int scale_ai_weight(int value, float weight) noexcept
+{
+	const int pct = static_cast<int>(std::clamp(weight, 0.0f, 2.0f) * 100.0f + 0.5f);
+	return (value * pct) / 100;
+}
+
 struct BoardPosture
 {
 	int my_creatures = 0;
@@ -72,7 +78,8 @@ bool is_in_combat_as_attacker_or_blocker(const MatchState& state, int perm_id) n
 bool is_urgent_removal_target(const MatchState& state, const SnapshotEntry& entry,
 							  int ai_player) noexcept;
 bool should_keep_mulligan_hand(const MatchState& state, const CardCatalog& catalog, int ai_player,
-							   AiDifficulty difficulty) noexcept;
+							   AiDifficulty difficulty,
+							   const AiProfile* profile = nullptr) noexcept;
 std::size_t choose_discard_or_bottom_index(const MatchState& state, const CardCatalog& catalog,
 										   int player, int land_keep_threshold) noexcept;
 ManaColor choose_land_fetch_color(const MatchState& state, const CardCatalog& catalog,
@@ -88,9 +95,11 @@ bool choose_additional_cost_options(const MatchState& state, const CardCatalog& 
 
 // ai_combat.cpp
 std::vector<int> choose_attackers(const MatchState& state, const CardCatalog& catalog,
-								  int ai_player);
+								  int ai_player, const AiProfile* profile = nullptr,
+								  AiTellKind* out_tell = nullptr);
 std::vector<BlockAssignment> choose_blockers(const MatchState& state, const CardCatalog& catalog,
-											 int ai_player);
+											 int ai_player, const AiProfile* profile = nullptr,
+											 AiTellKind* out_tell = nullptr);
 
 // ai_targeting.cpp
 bool evaluate_spell_target(const MatchState& state, const CardCatalog& catalog, int ai_player,
@@ -101,7 +110,8 @@ bool evaluate_spell_target(const MatchState& state, const CardCatalog& catalog, 
 						   AiDifficulty difficulty = AiDifficulty::veteran,
 						   const ActivatedAbilityDef* source_ability = nullptr,
 						   int source_permanent_id = 0,
-						   std::optional<std::size_t> excluded_graveyard_index = std::nullopt);
+						   std::optional<std::size_t> excluded_graveyard_index = std::nullopt,
+						   const AiProfile* profile = nullptr);
 Target choose_best_trigger_target(const MatchState& state, const CardCatalog& catalog,
 								  int ai_player, const PendingTrigger& trigger);
 

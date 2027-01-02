@@ -19,6 +19,10 @@ struct DuelFeedbackSignals
 	bool has_exile_replacement = false;
 	bool has_saga_chapter = false;
 	bool has_match_ended = false;
+	float recommended_hitstop_s = 0.0f;
+	bool trigger_counter_sfx = false;
+	int haptic_duration_ms = 0;
+	float haptic_intensity = 0.0f;
 	std::vector<rules::MatchEvent> new_events;
 
 	bool any_signal() const noexcept
@@ -26,7 +30,8 @@ struct DuelFeedbackSignals
 		return this->has_lifelink_gain || this->has_counter_spell || this->has_bounce ||
 			   this->has_trigger_queued || this->has_shield_prevent ||
 			   this->has_exile_replacement || this->has_saga_chapter || this->has_match_ended ||
-			   !this->new_events.empty();
+			   this->trigger_counter_sfx || this->recommended_hitstop_s > 0.0f ||
+			   this->haptic_duration_ms > 0 || !this->new_events.empty();
 	}
 };
 

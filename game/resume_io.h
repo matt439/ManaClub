@@ -45,6 +45,7 @@ struct DuelResumeContext
 	std::string player_deck_name;
 	std::vector<std::string> player_deck_cards;
 	std::vector<std::string> opp_deck_cards;
+	std::optional<rules::AiProfile> ai_profile;
 };
 
 struct ResumeSnapshot

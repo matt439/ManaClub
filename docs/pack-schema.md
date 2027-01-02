@@ -197,6 +197,7 @@ without `#`.
 | `accent_hex` | hex string | no | Optional `RRGGBB`/`RRGGBBAA` fallback tint |
 | `target_card_id` | identifier string | no | Optional non-token, non-basic-land card ID from `cards.json` (allowed only when `kind` is `"foil_upgrade"`; syncs foil state on purchase/ownership/sanitize) |
 | `default_unlocked` | boolean | no | Default `false` |
+| `quest_only` | boolean | no | Default `false`; hides item from Shop so it is earned exclusively via quests (duplicate quest awards refund Coins/shards) |
 
 ### `limited_cubes` entry object (optional)
 
@@ -504,6 +505,14 @@ entries per JSON array:
 | `secret_slot` | object | no | v4.0 `{ "x": 0..8, "y": 0..7, "facing": "down"|"up"|"left"|"right" }` room placement override |
 | `master_deck_id` | string | no | v4.0 optional deck ID override used in Master League / NG+ (default `""`) |
 | `master_ai_tier` | string | no | v4.0 optional `"rookie"`/`"veteran"`/`"master"` override in Master League / NG+ |
+| `ai_profile` | object | no | M12.4 numeric `AiProfile` (competence × personality × archetype mulligans; see below) |
+| `master_ai_profile` | object | no | M12.4 optional `AiProfile` override in Master League / NG+ |
+| `ai_tells` | object[] | no | M12.4 honest opponent tell lines `{ "trigger": AiTellKind, "text": string }` (rate-limited `>= 6s` beside `opp_portrait_rect`) |
+
+#### `ai_profile` & `ai_tells` (optional, M12.4)
+
+- `ai_profile` fields (all optional; clamped to valid ranges via `AiProfile::clamp_to_valid_ranges()`): `base_difficulty` (`"rookie"`/`"veteran"`/`"master"`), `aggression`, `card_advantage`, `tempo`, `patience`, `risk_tolerance`, `mulligan_min_lands`, `mulligan_max_lands`, `mulligan_curve_cap`, `max_mulligans`, `use_lookahead`, `hold_creatures_main2`, `max_instant_lookahead_sims`.
+- `ai_tells[]` entry: `{ "trigger": "<AiTellKind>", "text": "<non-empty line>" }`. Supported `AiTellKind` values: `"holding_mana"`, `"all_in_attack"`, `"mulligan_aggro"`, `"mulligan_keep"`, `"low_life_defend"`, `"big_spell"`. Suppressed in puzzle and spectator modes.
 
 #### `unlock_condition` object (optional, v4.0)
 
@@ -687,6 +696,8 @@ Stage object keys:
 | `defeat_line` | string | no | Default `""` |
 | `dialogue_variants` | object[] | no | Optional contextual lines (same format as NPCs) |
 | `duel_bgm` | slug string | no | Optional `audio/<stem>.ogg` override |
+| `ai_profile` | object | no | M12.4 optional numeric `AiProfile` for this rival stage |
+| `ai_tells` | object[] | no | M12.4 optional honest `ai_tells` lines for this rival stage |
 
 ## `tutorial.json` (optional)
 

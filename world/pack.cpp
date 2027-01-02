@@ -359,8 +359,101 @@ namespace
 			std::string(entity_id),
 			std::string(field),
 			std::string(message),
+			{},
 		});
 	}
+
+#if !defined(__EMSCRIPTEN__)
+	enum class CardMatchFilter : std::uint8_t
+	{
+		non_token,
+		non_token_non_basic,
+		valid_token,
+	};
+
+	inline char lower_ascii_char(char ch) noexcept
+	{
+		if (ch >= 'A' && ch <= 'Z')
+		{
+			return static_cast<char>(ch - 'A' + 'a');
+		}
+		return ch;
+	}
+
+	void set_last_suggestion(std::vector<PackDiagnostic>& out, std::string_view suggestion)
+	{
+		if (!out.empty() && !suggestion.empty())
+		{
+			out.back().suggestion.assign(suggestion);
+		}
+	}
+
+	std::string_view closest_in_set(std::string_view input, const std::set<std::string>& ids)
+	{
+		if (ids.empty() || input.empty())
+		{
+			return {};
+		}
+		std::vector<std::string_view> candidates;
+		candidates.reserve(ids.size());
+		for (const std::string& id : ids)
+		{
+			candidates.push_back(id);
+		}
+		return closest_match(input, candidates);
+	}
+
+	std::string_view
+	closest_in_sheet_map(std::string_view input,
+						 const std::map<std::string, std::set<std::string>>& sheets)
+	{
+		if (sheets.empty() || input.empty())
+		{
+			return {};
+		}
+		std::vector<std::string_view> candidates;
+		candidates.reserve(sheets.size());
+		for (const auto& entry : sheets)
+		{
+			candidates.push_back(entry.first);
+		}
+		return closest_match(input, candidates);
+	}
+
+	bool is_token_allowed_type(const rules::CardDef& card) noexcept;
+
+	std::string_view
+	closest_in_card_map(std::string_view input,
+						const std::map<std::string, const rules::CardDef*>& card_map,
+						CardMatchFilter filter)
+	{
+		if (card_map.empty() || input.empty())
+		{
+			return {};
+		}
+		std::vector<std::string_view> candidates;
+		candidates.reserve(card_map.size());
+		for (const auto& [id, def] : card_map)
+		{
+			if (filter == CardMatchFilter::valid_token &&
+				(!def->is_token || !is_token_allowed_type(*def)))
+			{
+				continue;
+			}
+			if (filter == CardMatchFilter::non_token && def->is_token)
+			{
+				continue;
+			}
+			if (filter == CardMatchFilter::non_token_non_basic &&
+				(def->is_token || is_basic_land(*def)))
+			{
+				continue;
+			}
+			candidates.push_back(id);
+		}
+		return closest_match(input, candidates);
+	}
+#endif
 
 	MANACLUB_NOINLINE void add_diag_parts(std::vector<PackDiagnostic>& out,
 										  PackDiagnosticSeverity severity, std::string_view file,
@@ -707,6 +800,10 @@ namespace
 				{
 					err(".token_id", {" 'create_tokens' references unknown token_id '",
 									  effect.token_card_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_card_map(effect.token_card_id, card_map,
+																 CardMatchFilter::valid_token));
+#endif
 				}
 				else if (!found->second->is_token || !is_token_allowed_type(*found->second))
 				{
@@ -891,6 +988,9 @@ namespace
 						   sheet_field,
 						   {"Sprite sheet '", sheet_file, "' referenced by art_sheets.",
 							sheet_field, " was not found."});
+#if !defined(__EMSCRIPTEN__)
+			set_last_suggestion(out, closest_in_sheet_map(sheet_stem, inventory.sprite_frames));
+#endif
 			return;
 		}
 
@@ -902,6 +1002,9 @@ namespace
 				add_diag_parts(out, PackDiagnosticSeverity::warning, sheet_file, entity_id,
 							   sheet_field,
 							   {"Missing sprite frame '", frame_name, "' in '", sheet_file, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(frame_name, available));
+#endif
 			}
 		}
 
@@ -1043,17 +1146,26 @@ namespace
 		{
 			add_pack_err(out, pack_id, file, entity_id, field_prefix + ".club_id",
 						 {"'", entity_id, "' references unknown club_id '", pred.club_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+			set_last_suggestion(out, closest_in_set(pred.club_id, club_ids));
+#endif
 		}
 		if (!pred.npc_id.empty() && !npc_ids.contains(pred.npc_id))
 		{
 			add_pack_err(out, pack_id, file, entity_id, field_prefix + ".npc_id",
 						 {"'", entity_id, "' references unknown npc_id '", pred.npc_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+			set_last_suggestion(out, closest_in_set(pred.npc_id, npc_ids));
+#endif
 		}
 		if (!pred.puzzle_id.empty() && !puzzle_ids.contains(pred.puzzle_id))
 		{
 			add_pack_err(
 				out, pack_id, file, entity_id, field_prefix + ".puzzle_id",
 				{"'", entity_id, "' references unknown puzzle_id '", pred.puzzle_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+			set_last_suggestion(out, closest_in_set(pred.puzzle_id, puzzle_ids));
+#endif
 		}
 		if (pred.metric == PredicateMetric::win_with_color && !pred.color.has_value())
 		{
@@ -2041,6 +2153,10 @@ namespace
 					add_pack_err(
 						out, pack.id, "decks.json", deck.id, "entries",
 						{"deck '", deck.id, "' references unknown card '", entry.card_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_card_map(entry.card_id, card_map,
+																 CardMatchFilter::non_token));
+#endif
 					continue;
 				}
 				if (found->second->is_token)
@@ -2087,6 +2203,9 @@ namespace
 			{
 				add_pack_err(out, pack.id, "pack.json", pack.id, "starter_decks",
 							 {"starter_decks references unknown deck '", starter_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(starter_id, deck_ids));
+#endif
 			}
 		}
 
@@ -2396,12 +2515,18 @@ namespace
 					add_pack_err(
 						out, pack.id, "clubs.json", npc.id, "deck_id",
 						{"NPC '", npc.id, "' references unknown deck '", npc.deck_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(npc.deck_id, deck_ids));
+#endif
 				}
 				if (!npc.reward_booster_id.empty() && !booster_ids.contains(npc.reward_booster_id))
 				{
 					add_pack_err(out, pack.id, "clubs.json", npc.id, "reward_booster_id",
 								 {"NPC '", npc.id, "' references unknown reward_booster_id '",
 								  npc.reward_booster_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(npc.reward_booster_id, booster_ids));
+#endif
 				}
 				if (!npc.rematch_deck_id.empty())
 				{
@@ -2411,6 +2536,9 @@ namespace
 						add_pack_err(out, pack.id, "clubs.json", npc.id, "rematch_deck_id",
 									 {"NPC '", npc.id, "' references unknown rematch_deck_id '",
 									  npc.rematch_deck_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out, closest_in_set(npc.rematch_deck_id, deck_ids));
+#endif
 					}
 				}
 				if (!npc.master_deck_id.empty())
@@ -2421,6 +2549,9 @@ namespace
 						add_pack_err(out, pack.id, "clubs.json", npc.id, "master_deck_id",
 									 {"NPC '", npc.id, "' references unknown master_deck_id '",
 									  npc.master_deck_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out, closest_in_set(npc.master_deck_id, deck_ids));
+#endif
 					}
 				}
 				for (std::size_t ai = 0; ai < npc.ambient_lines.size(); ++ai)
@@ -2697,6 +2828,11 @@ namespace
 							out, pack.id, "pack.json", cosmetic.id, "cosmetics.target_card_id",
 							{"cosmetic '", cosmetic.id, "' references unknown target_card_id '",
 							 cosmetic.target_card_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(
+							out, closest_in_card_map(cosmetic.target_card_id, card_map,
+													 CardMatchFilter::non_token_non_basic));
+#endif
 					}
 					else if (found->second->is_token || is_basic_land(*found->second))
 					{
@@ -2779,6 +2915,10 @@ namespace
 					add_pack_err(
 						out, pack.id, "pack.json", cube.id, "limited_cubes.card_ids",
 						{"limited cube '", cube.id, "' references unknown card '", cid, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(
+						out, closest_in_card_map(cid, card_map, CardMatchFilter::non_token));
+#endif
 				}
 				else if (found->second->is_token)
 				{
@@ -2978,12 +3118,18 @@ namespace
 				add_pack_err(
 					out, pack.id, "quests.json", quest.id, "club_id",
 					{"quest '", quest.id, "' references unknown club_id '", quest.club_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(quest.club_id, club_ids));
+#endif
 			}
 			if (!quest.reward_booster_id.empty() && !booster_ids.contains(quest.reward_booster_id))
 			{
 				add_pack_err(out, pack.id, "quests.json", quest.id, "reward_booster_id",
 							 {"quest '", quest.id, "' references unknown reward_booster_id '",
 							  quest.reward_booster_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(quest.reward_booster_id, booster_ids));
+#endif
 			}
 			if (!quest.reward_cosmetic_id.empty() &&
 				!cosmetic_ids.contains(quest.reward_cosmetic_id))
@@ -2991,12 +3137,18 @@ namespace
 				add_pack_err(out, pack.id, "quests.json", quest.id, "reward_cosmetic_id",
 							 {"quest '", quest.id, "' references unknown reward_cosmetic_id '",
 							  quest.reward_cosmetic_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(quest.reward_cosmetic_id, cosmetic_ids));
+#endif
 			}
 			if (!quest.unlocks_npc_id.empty() && !npc_ids.contains(quest.unlocks_npc_id))
 			{
 				add_pack_err(out, pack.id, "quests.json", quest.id, "unlocks_npc_id",
 							 {"quest '", quest.id, "' references unknown unlocks_npc_id '",
 							  quest.unlocks_npc_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+				set_last_suggestion(out, closest_in_set(quest.unlocks_npc_id, npc_ids));
+#endif
 			}
 			validate_predicate_refs(out, pack.id, "quests.json", quest.id, "objective",
 									quest.objective, club_ids, npc_ids, puzzle_ids);
@@ -3071,6 +3223,9 @@ namespace
 					add_pack_err(out, pack.id, "rivals.json", arc.id, field + ".club_id",
 								 {"rival stage '", stage.id, "' references unknown club_id '",
 								  stage.club_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(stage.club_id, club_ids));
+#endif
 				}
 				referenced_decks.insert(stage.deck_id);
 				if (!deck_ids.contains(stage.deck_id))
@@ -3078,6 +3233,9 @@ namespace
 					add_pack_err(out, pack.id, "rivals.json", arc.id, field + ".deck_id",
 								 {"rival stage '", stage.id, "' references unknown deck_id '",
 								  stage.deck_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(stage.deck_id, deck_ids));
+#endif
 				}
 				if (!stage.reward_booster_id.empty() &&
 					!booster_ids.contains(stage.reward_booster_id))
@@ -3086,6 +3244,9 @@ namespace
 								 {"rival stage '", stage.id,
 								  "' references unknown reward_booster_id '",
 								  stage.reward_booster_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(stage.reward_booster_id, booster_ids));
+#endif
 				}
 				if (stage.greeting.empty())
 				{
@@ -3762,6 +3923,22 @@ namespace
 										   {"Missing sprite frame '", pack.icon, "' in '",
 											overworld_file, "'."});
 						}
+#if !defined(__EMSCRIPTEN__)
+						{
+							std::set<std::string> icon_candidates;
+							if (has_badges_sheet)
+							{
+								icon_candidates.insert(badges_it->second.begin(),
+													   badges_it->second.end());
+							}
+							if (has_overworld_sheet)
+							{
+								icon_candidates.insert(overworld_it->second.begin(),
+													   overworld_it->second.end());
+							}
+							set_last_suggestion(out, closest_in_set(pack.icon, icon_candidates));
+						}
+#endif
 					}
 				}
 			}
@@ -3826,6 +4003,9 @@ namespace
 								   std::string("audio.") + audio_field,
 								   {"Missing audio file 'audio/", stem,
 									".ogg' referenced by audio.", audio_field, "."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(stem, inventory->audio_stems));
+#endif
 				}
 			}
 			for (const ClubDef& club : pack.clubs)
@@ -3839,6 +4019,10 @@ namespace
 									   "audio/" + club.room_bgm + ".ogg", club.id, "room_bgm",
 									   {"Missing audio file 'audio/", club.room_bgm,
 										".ogg' referenced by club '", club.id, "'.room_bgm."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out,
+											closest_in_set(club.room_bgm, inventory->audio_stems));
+#endif
 					}
 				}
 				if (!club.duel_bgm.empty())
@@ -3850,6 +4034,10 @@ namespace
 									   "audio/" + club.duel_bgm + ".ogg", club.id, "duel_bgm",
 									   {"Missing audio file 'audio/", club.duel_bgm,
 										".ogg' referenced by club '", club.id, "'.duel_bgm."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out,
+											closest_in_set(club.duel_bgm, inventory->audio_stems));
+#endif
 					}
 				}
 				for (const NpcDef& npc : club.npcs)
@@ -3863,6 +4051,10 @@ namespace
 										   "audio/" + npc.duel_bgm + ".ogg", npc.id, "duel_bgm",
 										   {"Missing audio file 'audio/", npc.duel_bgm,
 											".ogg' referenced by NPC '", npc.id, "'.duel_bgm."});
+#if !defined(__EMSCRIPTEN__)
+							set_last_suggestion(
+								out, closest_in_set(npc.duel_bgm, inventory->audio_stems));
+#endif
 						}
 					}
 				}
@@ -3881,6 +4073,10 @@ namespace
 										   {"Missing audio file 'audio/", stage.duel_bgm,
 											".ogg' referenced by rival stage '", stage.id,
 											"'.duel_bgm."});
+#if !defined(__EMSCRIPTEN__)
+							set_last_suggestion(
+								out, closest_in_set(stage.duel_bgm, inventory->audio_stems));
+#endif
 						}
 					}
 				}
@@ -3895,6 +4091,10 @@ namespace
 								   pack.tutorial.tutor_npc.id, "tutor_npc.duel_bgm",
 								   {"Missing audio file 'audio/", pack.tutorial.tutor_npc.duel_bgm,
 									".ogg' referenced by tutorial tutor_npc.duel_bgm."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(pack.tutorial.tutor_npc.duel_bgm,
+															inventory->audio_stems));
+#endif
 				}
 			}
 			for (const std::string& stem : inventory->audio_stems)
@@ -4339,6 +4539,101 @@ void synthesize_default_boosters(PackData& pack)
 	}
 
 	pack.boosters.push_back(std::move(booster));
+}
+
+std::string_view closest_match(std::string_view input,
+							   std::span<const std::string_view> candidates) noexcept
+{
+#if defined(__EMSCRIPTEN__)
+	(void)input;
+	(void)candidates;
+	return {};
+#else
+	constexpr std::size_t k_max_len = 256u;
+	if (input.empty() || input.size() > k_max_len || candidates.empty())
+	{
+		return {};
+	}
+	const std::size_t n = input.size();
+	const std::size_t max_dist = std::clamp<std::size_t>((n / 3u) + 1u, 1u, 3u);
+
+	std::array<std::size_t, k_max_len + 1u> row_a{};
+	std::array<std::size_t, k_max_len + 1u> row_b{};
+	std::array<std::size_t, k_max_len + 1u> row_c{};
+
+	std::size_t best_dist = max_dist + 1u;
+	std::string_view best{};
+
+	for (const std::string_view cand : candidates)
+	{
+		if (cand.empty() || cand.size() > k_max_len)
+		{
+			continue;
+		}
+		const std::size_t m = cand.size();
+		const std::size_t len_diff = (n > m) ? (n - m) : (m - n);
+		if (len_diff > max_dist || len_diff >= best_dist)
+		{
+			continue;
+		}
+
+		std::size_t* prev2 = row_a.data();
+		std::size_t* prev = row_b.data();
+		std::size_t* curr = row_c.data();
+		for (std::size_t j = 0u; j <= m; ++j)
+		{
+			prev[j] = j;
+		}
+
+		bool aborted = false;
+		for (std::size_t i = 1u; i <= n; ++i)
+		{
+			curr[0] = i;
+			std::size_t row_min = curr[0];
+			const char ca = lower_ascii_char(input[i - 1u]);
+			const char ca_prev = (i > 1u) ? lower_ascii_char(input[i - 2u]) : '\0';
+			for (std::size_t j = 1u; j <= m; ++j)
+			{
+				const char cb = lower_ascii_char(cand[j - 1u]);
+				const std::size_t cost = (ca == cb) ? 0u : 1u;
+				std::size_t d = std::min({prev[j] + 1u, curr[j - 1u] + 1u, prev[j - 1u] + cost});
+				if (i > 1u && j > 1u && ca == lower_ascii_char(cand[j - 2u]) && ca_prev == cb)
+				{
+					d = std::min(d, prev2[j - 2u] + 1u);
+				}
+				curr[j] = d;
+				if (d < row_min)
+				{
+					row_min = d;
+				}
+			}
+			if (row_min >= best_dist)
+			{
+				aborted = true;
+				break;
+			}
+			std::size_t* tmp = prev2;
+			prev2 = prev;
+			prev = curr;
+			curr = tmp;
+		}
+		if (aborted)
+		{
+			continue;
+		}
+		const std::size_t dist = prev[m];
+		if (dist <= max_dist && dist < best_dist)
+		{
+			best_dist = dist;
+			best = cand;
+			if (best_dist == 0u)
+			{
+				return best;
+			}
+		}
+	}
+	return best;
+#endif
 }
 
 std::vector<PackDiagnostic> lint_pack(const PackData& pack, const PackAssetInventory& inventory)

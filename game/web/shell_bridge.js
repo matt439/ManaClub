@@ -17,6 +17,9 @@ const MAX_SAVE_JSON_BYTES = 1024 * 1024;
 const MAX_ZIP_QUEUE_LEN = 8;
 const EXPORT_REVOKE_DELAY_MS = 30000;
 const MAX_TOAST_TEXT_CHARS = 180;
+const HAPTIC_MIN_MS = 10;
+const HAPTIC_MAX_MS = 200;
+const HAPTIC_COOLDOWN_MS = 80;
 const CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
 
 let bridgeInitialized = false;
@@ -26,6 +29,7 @@ let activeCancelHandler = null;
 let dragDepth = 0;
 let zipModulePromise = null;
 let localZipImportInFlight = false;
+let lastVibrateAtMs = 0;
 
 function sanitizeDisplayText(text, maxChars) {
   if (text === undefined || text === null) {
@@ -401,12 +405,70 @@ export function initBridge(deps = {}) {
     }
     dispatchPackZipFile(files[0]);
   });
-  window.addEventListener("blur", hideDropOverlay);
+  function stopVibrate() {
+    if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") {
+      return;
+    }
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+      return;
+    }
+    if (lastVibrateAtMs === 0) {
+      return;
+    }
+    try {
+      navigator.vibrate(0);
+    } catch (_err) {
+      // Ignore blocked or unsupported vibration cancellation.
+    }
+  }
+
+  function vibrate(durationMs, intensity) {
+    if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") {
+      return false;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      return false;
+    }
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+      return false;
+    }
+    const rawMs = Number(durationMs);
+    if (!Number.isFinite(rawMs) || rawMs <= 0) {
+      return false;
+    }
+    const rawIntensity = (intensity === undefined) ? 0.5 : Number(intensity);
+    if (!Number.isFinite(rawIntensity) || rawIntensity <= 0) {
+      return false;
+    }
+    const now = Date.now();
+    if (now - lastVibrateAtMs < HAPTIC_COOLDOWN_MS) {
+      return false;
+    }
+    const clampedMs = Math.max(HAPTIC_MIN_MS, Math.min(HAPTIC_MAX_MS, Math.round(rawMs)));
+    lastVibrateAtMs = now;
+    try {
+      return Boolean(navigator.vibrate(clampedMs));
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  window.addEventListener("blur", () => {
+    hideDropOverlay();
+    stopVibrate();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopVibrate();
+    }
+  });
 
   window.ManaClubBridge = {
     isNonStandaloneWebKit: isNonStandaloneWebKitFn,
     requestStoragePersistence: requestStoragePersistenceFn,
     announce: announceAria,
+    vibrate: vibrate,
+    stopVibrate: stopVibrate,
 
     requestImportPackZip: function () {
       if (!zipInput) {

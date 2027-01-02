@@ -224,8 +224,74 @@ inline bool is_valid_ai_difficulty(rules::AiDifficulty difficulty) noexcept
 	return false;
 }
 
+namespace detail
+{
+	inline void append_enum_suggestion(std::string& msg, std::string_view text,
+									   std::span<const std::string_view> known_values)
+	{
+#if !defined(__EMSCRIPTEN__)
+		if (!known_values.empty())
+		{
+			const std::string_view match = world::closest_match(text, known_values);
+			if (!match.empty())
+			{
+				msg += " Did you mean '";
+				msg += match;
+				msg += "'?";
+			}
+		}
+#else
+		(void)msg;
+		(void)text;
+		(void)known_values;
+#endif
+	}
+} // namespace detail
+
+// Rejects duplicate or unknown object keys using node.keys(), appending a
+// Damerau-Levenshtein typo suggestion on native builds.
+inline void reject_unknown_keys_suggest(const labrador::JsonValue& node,
+										std::span<const std::string_view> allowed)
+{
+#if defined(__EMSCRIPTEN__)
+	node.reject_unknown_keys(allowed);
+#else
+	const std::vector<std::string> keys = node.keys();
+	std::set<std::string_view> seen;
+	for (const std::string& key : keys)
+	{
+		if (!seen.insert(key).second)
+		{
+			throw std::runtime_error(node.where() + ": duplicate key '" + key + "'.");
+		}
+		bool found = false;
+		for (const std::string_view ok : allowed)
+		{
+			if (ok == key)
+			{
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+		{
+			std::string msg = node.where() + ": unknown key '" + key + "'.";
+			const std::string_view match = world::closest_match(key, allowed);
+			if (!match.empty())
+			{
+				msg += " Did you mean '";
+				msg += match;
+				msg += "'?";
+			}
+			throw std::runtime_error(std::move(msg));
+		}
+	}
+#endif
+}
+
 template <typename ParseFn>
-auto parse_enum_field(const labrador::JsonValue& node, const char* key_name, ParseFn parse_fn)
+auto parse_enum_field(const labrador::JsonValue& node, const char* key_name, ParseFn parse_fn,
+					  std::span<const std::string_view> known_values = {})
 {
 	const std::string text = node.string(key_name);
 	try
@@ -234,12 +300,19 @@ auto parse_enum_field(const labrador::JsonValue& node, const char* key_name, Par
 	}
 	catch (const std::invalid_argument& err)
 	{
-		throw std::runtime_error(node.where() + " field '" + key_name + "': " + err.what());
+		std::string msg = node.where() + " field '" + key_name + "': " + err.what();
+#if !defined(__EMSCRIPTEN__)
+		detail::append_enum_suggestion(msg, text, known_values);
+#else
+		(void)known_values;
+#endif
+		throw std::runtime_error(std::move(msg));
 	}
 }
 
 template <typename ParseFn>
-auto parse_enum_element(const labrador::JsonValue& elem, const char* field_name, ParseFn parse_fn)
+auto parse_enum_element(const labrador::JsonValue& elem, const char* field_name, ParseFn parse_fn,
+						std::span<const std::string_view> known_values = {})
 {
 	const std::string text = elem.as_string();
 	try
@@ -248,7 +321,13 @@ auto parse_enum_element(const labrador::JsonValue& elem, const char* field_name,
 	}
 	catch (const std::invalid_argument& err)
 	{
-		throw std::runtime_error(elem.where() + " (" + field_name + "): " + err.what());
+		std::string msg = elem.where() + " (" + field_name + "): " + err.what();
+#if !defined(__EMSCRIPTEN__)
+		detail::append_enum_suggestion(msg, text, known_values);
+#else
+		(void)known_values;
+#endif
+		throw std::runtime_error(std::move(msg));
 	}
 }
 

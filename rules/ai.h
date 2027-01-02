@@ -21,6 +21,41 @@ enum class AiDifficulty : std::uint8_t
 std::string_view to_string(AiDifficulty difficulty) noexcept;
 AiDifficulty parse_ai_difficulty(std::string_view text);
 
+enum class AiTellKind : std::uint8_t
+{
+	none,
+	holding_mana,
+	all_in_attack,
+	mulligan_aggro,
+	mulligan_keep,
+	low_life_defend,
+	big_spell,
+};
+
+std::string_view to_string(AiTellKind kind) noexcept;
+AiTellKind parse_ai_tell_kind(std::string_view text);
+
+struct AiProfile
+{
+	AiDifficulty base_difficulty = AiDifficulty::veteran;
+	float aggression = 1.0f;
+	float card_advantage = 1.0f;
+	float tempo = 1.0f;
+	float patience = 1.0f;
+	float risk_tolerance = 1.0f;
+	int mulligan_min_lands = 2;
+	int mulligan_max_lands = 5;
+	int mulligan_curve_cap = 0;
+	int max_mulligans = 2;
+	bool use_lookahead = true;
+	bool hold_creatures_main2 = true;
+	int max_instant_lookahead_sims = 6;
+
+	static AiProfile from_difficulty(AiDifficulty tier) noexcept;
+	bool operator==(const AiProfile&) const noexcept = default;
+	void clamp_to_valid_ranges() noexcept;
+};
+
 enum class AiActionKind : std::uint8_t
 {
 	pass,
@@ -61,6 +96,7 @@ struct AiDecision
 	std::size_t ability_index = 0;
 	bool scry_put_on_bottom = false;
 	ManaColor land_fetch_color = ManaColor::white;
+	AiTellKind tell_kind = AiTellKind::none;
 	std::string summary;
 };
 
@@ -83,6 +119,7 @@ struct AiThinkJob
 	bool ready = false;
 	int ai_player = 0;
 	AiDifficulty difficulty = AiDifficulty::veteran;
+	AiProfile profile{};
 	AiThinkStage stage = AiThinkStage::init;
 	std::size_t cursor = 0;
 	std::size_t sub_cursor = 0;
@@ -125,6 +162,7 @@ struct AiThinkJob
 		this->ready = false;
 		this->ai_player = 0;
 		this->difficulty = AiDifficulty::veteran;
+		this->profile = {};
 		this->stage = AiThinkStage::init;
 		this->cursor = 0;
 		this->sub_cursor = 0;
@@ -168,19 +206,22 @@ struct AiThinkJob
 	}
 };
 
-int evaluate_board(const MatchState& state, const CardCatalog& catalog, int player) noexcept;
+int evaluate_board(const MatchState& state, const CardCatalog& catalog, int player,
+				   const AiProfile* profile = nullptr) noexcept;
 
 AiDecision choose_ai_action(const MatchState& state, const CardCatalog& catalog, int ai_player,
-							AiDifficulty difficulty = AiDifficulty::veteran);
+							AiDifficulty difficulty = AiDifficulty::veteran,
+							const AiProfile* profile = nullptr);
 
 void begin_ai_think(AiThinkJob& job, const MatchState& state, int ai_player,
-					AiDifficulty difficulty = AiDifficulty::veteran) noexcept;
+					AiDifficulty difficulty = AiDifficulty::veteran,
+					const AiProfile* profile = nullptr) noexcept;
 
 // Advances `job` by up to `max_sims_per_tick` lookahead simulations.
 // Automatically restarts `job` if `state` mutated since begin_ai_think()
 // (including mid-phase changes when state.record_commands is false).
 bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& catalog,
-				   int max_sims_per_tick = 1);
+				   int max_sims_per_tick = 1, const AiProfile* profile = nullptr);
 
 bool apply_ai_decision(MatchState& state, const CardCatalog& catalog, int ai_player,
 					   const AiDecision& decision);
@@ -188,13 +229,14 @@ bool apply_ai_decision(MatchState& state, const CardCatalog& catalog, int ai_pla
 // Chooses and executes one legal deterministic AI action. Returns false if
 // the match is over or the AI is not the player expected to act.
 bool step_ai(MatchState& state, const CardCatalog& catalog, int ai_player,
-			 std::string* out_summary = nullptr, AiDifficulty difficulty = AiDifficulty::veteran);
+			 std::string* out_summary = nullptr, AiDifficulty difficulty = AiDifficulty::veteran,
+			 const AiProfile* profile = nullptr);
 
 // Resumable frame-budgeted AI step for WebAssembly / UI frames. Advances
 // `job` by up to `max_sims_per_tick` lookahead simulations and applies the
 // chosen action once ready. Returns true if an action executed this tick.
 bool step_ai_budgeted(MatchState& state, const CardCatalog& catalog, int ai_player, AiThinkJob& job,
 					  int max_sims_per_tick = 1, std::string* out_summary = nullptr,
-					  AiDifficulty difficulty = AiDifficulty::veteran,
-					  bool* out_complete = nullptr);
+					  AiDifficulty difficulty = AiDifficulty::veteran, bool* out_complete = nullptr,
+					  const AiProfile* profile = nullptr);
 } // namespace manaclub::rules

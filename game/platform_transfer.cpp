@@ -182,6 +182,28 @@ EM_JS(void, manaclub_bridge_announce, (const char* text, int assertive), {
 	}
 });
 
+EM_JS(void, manaclub_bridge_vibrate, (int duration_ms, float intensity), {
+	if (typeof window === 'undefined' || !window.ManaClubBridge ||
+		typeof window.ManaClubBridge.vibrate !== 'function') {
+		return;
+	}
+	try {
+		window.ManaClubBridge.vibrate(duration_ms, intensity);
+	} catch (_err) {
+	}
+});
+
+EM_JS(void, manaclub_bridge_stop_vibrate, (), {
+	if (typeof window === 'undefined' || !window.ManaClubBridge ||
+		typeof window.ManaClubBridge.stopVibrate !== 'function') {
+		return;
+	}
+	try {
+		window.ManaClubBridge.stopVibrate();
+	} catch (_err) {
+	}
+});
+
 EM_JS(int, manaclub_bridge_is_non_standalone_webkit, (), {
 	if (typeof window !== 'undefined' &&
 		window.ManaClubBridge &&
@@ -2522,6 +2544,29 @@ void announce_aria(std::string_view text, bool assertive) noexcept
 #else
 	static_cast<void>(text);
 	static_cast<void>(assertive);
+#endif
+}
+
+void trigger_web_haptic(int duration_ms, float intensity) noexcept
+{
+#if defined(__EMSCRIPTEN__)
+	if (duration_ms <= 0 || !(intensity > 0.0f))
+	{
+		return;
+	}
+	const int clamped_ms = duration_ms < 10 ? 10 : (duration_ms > 200 ? 200 : duration_ms);
+	const float clamped_intensity = intensity > 1.0f ? 1.0f : intensity;
+	manaclub_bridge_vibrate(clamped_ms, clamped_intensity);
+#else
+	static_cast<void>(duration_ms);
+	static_cast<void>(intensity);
+#endif
+}
+
+void stop_web_haptic() noexcept
+{
+#if defined(__EMSCRIPTEN__)
+	manaclub_bridge_stop_vibrate();
 #endif
 }
 } // namespace manaclub::game

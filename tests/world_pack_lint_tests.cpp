@@ -1760,3 +1760,41 @@ TEST_CASE("D4A emblem trigger event validation across pack and puzzle schemas (F
 		}
 	}
 }
+
+TEST_CASE("closest_match Damerau-Levenshtein and lint_pack PackDiagnostic::suggestion")
+{
+#if !defined(__EMSCRIPTEN__)
+	const std::array<std::string_view, 4> cands = {"starter", "ember_bolt", "sun_knight", "imp"};
+	CHECK(world::closest_match("", cands).empty());
+	CHECK(world::closest_match("statrer", cands) == "starter");
+	CHECK(world::closest_match("EMBER_BLOT", cands) == "ember_bolt");
+	CHECK(world::closest_match("ipm", cands) == "imp");
+	CHECK(world::closest_match("sun_kngith", cands) == "sun_knight");
+	CHECK(world::closest_match("zzzzzzzzzz", cands).empty());
+
+	world::PackData pack = make_valid_pack();
+	pack.decks[0].entries.push_back({"ipm", 1});
+	pack.clubs[0].npcs[0].deck_id = "statrer";
+	const auto diags = world::lint_pack(pack);
+	bool saw_card_suggestion = false;
+	bool saw_deck_suggestion = false;
+	for (const world::PackDiagnostic& d : diags)
+	{
+		if (d.message.find("unknown card 'ipm'") != std::string::npos)
+		{
+			CHECK(d.suggestion == "imp");
+			saw_card_suggestion = true;
+		}
+		if (d.message.find("unknown deck 'statrer'") != std::string::npos)
+		{
+			CHECK(d.suggestion == "starter");
+			saw_deck_suggestion = true;
+		}
+	}
+	CHECK(saw_card_suggestion);
+	CHECK(saw_deck_suggestion);
+#else
+	const std::array<std::string_view, 1> cands = {"starter"};
+	CHECK(world::closest_match("statrer", cands).empty());
+#endif
+}

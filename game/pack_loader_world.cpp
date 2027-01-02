@@ -239,6 +239,71 @@ world::NpcUnlockCondition load_unlock_condition(const labrador::JsonValue& node)
 	return cond;
 }
 
+rules::AiProfile load_ai_profile(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 13> allowed = {
+		"base_difficulty",
+		"aggression",
+		"card_advantage",
+		"tempo",
+		"patience",
+		"risk_tolerance",
+		"mulligan_min_lands",
+		"mulligan_max_lands",
+		"mulligan_curve_cap",
+		"max_mulligans",
+		"use_lookahead",
+		"hold_creatures_main2",
+		"max_instant_lookahead_sims",
+	};
+	node.reject_unknown_keys(allowed);
+	rules::AiProfile p;
+	if (node.has("base_difficulty"))
+	{
+		p = rules::AiProfile::from_difficulty(
+			codec::parse_enum_field(node, "base_difficulty", rules::parse_ai_difficulty));
+	}
+	p.aggression = node.number_or("aggression", p.aggression);
+	p.card_advantage = node.number_or("card_advantage", p.card_advantage);
+	p.tempo = node.number_or("tempo", p.tempo);
+	p.patience = node.number_or("patience", p.patience);
+	p.risk_tolerance = node.number_or("risk_tolerance", p.risk_tolerance);
+	p.mulligan_min_lands = node.integer_or("mulligan_min_lands", p.mulligan_min_lands);
+	p.mulligan_max_lands = node.integer_or("mulligan_max_lands", p.mulligan_max_lands);
+	p.mulligan_curve_cap = node.integer_or("mulligan_curve_cap", p.mulligan_curve_cap);
+	p.max_mulligans = node.integer_or("max_mulligans", p.max_mulligans);
+	p.use_lookahead = node.boolean_or("use_lookahead", p.use_lookahead);
+	p.hold_creatures_main2 = node.boolean_or("hold_creatures_main2", p.hold_creatures_main2);
+	p.max_instant_lookahead_sims =
+		node.integer_or("max_instant_lookahead_sims", p.max_instant_lookahead_sims);
+	p.clamp_to_valid_ranges();
+	return p;
+}
+
+std::vector<world::AiTellLine> load_ai_tells(const labrador::JsonValue& arr)
+{
+	constexpr std::array<std::string_view, 2> allowed = {"trigger", "text"};
+	codec::require_element_limit(arr, arr.size(), 16u, "ai_tells");
+	std::vector<world::AiTellLine> tells;
+	tells.reserve(arr.size());
+	for (std::size_t i = 0; i < arr.size(); ++i)
+	{
+		const labrador::JsonValue tnode = arr.at(i);
+		tnode.reject_unknown_keys(allowed);
+		world::AiTellLine tell;
+		tell.trigger = codec::parse_enum_field(tnode, "trigger", rules::parse_ai_tell_kind);
+		tell.text = tnode.string("text");
+		if (tell.text.empty() || tell.text.size() > 46u)
+		{
+			throw std::runtime_error(tnode.where() + ": ai_tells[" + std::to_string(i) +
+									 "].text length must be in [1, 46] (got " +
+									 std::to_string(tell.text.size()) + ").");
+		}
+		tells.push_back(std::move(tell));
+	}
+	return tells;
+}
+
 std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 									   std::vector<world::PackDiagnostic>& diags)
 {
@@ -252,7 +317,7 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 		"badge_art", "modifier", "modifiers",  "master_modifier", "master_modifiers",
 		"room",		 "props",	 "room_bgm",   "duel_bgm",		  "npcs",
 	};
-	constexpr std::array<std::string_view, 23> npc_allowed = {
+	constexpr std::array<std::string_view, 26> npc_allowed = {
 		"id",
 		"name",
 		"title",
@@ -276,6 +341,9 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 		"secret_slot",
 		"master_deck_id",
 		"master_ai_tier",
+		"ai_profile",
+		"master_ai_profile",
+		"ai_tells",
 	};
 
 	codec::require_element_limit(clubs_node, clubs_node.size(), codec::k_max_array_items, "clubs");
@@ -393,6 +461,18 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 				{
 					npc.master_ai_tier = codec::parse_enum_field(npc_node, "master_ai_tier",
 																 rules::parse_ai_difficulty);
+				}
+				if (npc_node.has("ai_profile"))
+				{
+					npc.ai_profile = load_ai_profile(npc_node.object("ai_profile"));
+				}
+				if (npc_node.has("master_ai_profile"))
+				{
+					npc.master_ai_profile = load_ai_profile(npc_node.object("master_ai_profile"));
+				}
+				if (npc_node.has("ai_tells"))
+				{
+					npc.ai_tells = load_ai_tells(npc_node.array("ai_tells"));
 				}
 				club.npcs.push_back(std::move(npc));
 			}

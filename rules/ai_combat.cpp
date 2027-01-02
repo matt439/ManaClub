@@ -1,4 +1,5 @@
 #include "rules/internal/ai_internal.h"
+#include "rules/compact_sort.h"
 #include "rules/ai.h"
 #include <algorithm>
 #include <array>
@@ -350,18 +351,18 @@ namespace
 			}
 		}
 
-		std::sort(distinct.begin(), distinct.end(),
-				  [&blockers](const BlockerCandidate& a, const BlockerCandidate& b) noexcept
-				  {
-					  const int pa = blocker_diversity_priority(*blockers[a.primary_idx]);
-					  const int pb = blocker_diversity_priority(*blockers[b.primary_idx]);
-					  if (pa != pb)
-					  {
-						  return pa > pb;
-					  }
-					  return blockers[a.primary_idx]->perm->instance_id <
-							 blockers[b.primary_idx]->perm->instance_id;
-				  });
+		compact_sort(distinct.begin(), distinct.end(),
+					 [&blockers](const BlockerCandidate& a, const BlockerCandidate& b) noexcept
+					 {
+						 const int pa = blocker_diversity_priority(*blockers[a.primary_idx]);
+						 const int pb = blocker_diversity_priority(*blockers[b.primary_idx]);
+						 if (pa != pb)
+						 {
+							 return pa > pb;
+						 }
+						 return blockers[a.primary_idx]->perm->instance_id <
+								blockers[b.primary_idx]->perm->instance_id;
+					 });
 
 		distinct.resize(max_distinct_blockers);
 		const auto found = std::find_if(distinct.begin(), distinct.end(),
@@ -390,31 +391,31 @@ namespace
 		const int atk_life = state.players[static_cast<std::size_t>(attacking_player)].life;
 
 		std::vector<const SnapshotEntry*> attackers(attackers_in.begin(), attackers_in.end());
-		std::sort(attackers.begin(), attackers.end(),
-				  [&catalog](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
-				  {
-					  const int ta = estimated_attacker_threat(*a, catalog);
-					  const int tb = estimated_attacker_threat(*b, catalog);
-					  if (ta != tb)
-					  {
-						  return ta > tb;
-					  }
-					  return a->perm->instance_id < b->perm->instance_id;
-				  });
+		compact_sort(attackers.begin(), attackers.end(),
+					 [&catalog](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
+					 {
+						 const int ta = estimated_attacker_threat(*a, catalog);
+						 const int tb = estimated_attacker_threat(*b, catalog);
+						 if (ta != tb)
+						 {
+							 return ta > tb;
+						 }
+						 return a->perm->instance_id < b->perm->instance_id;
+					 });
 
 		std::vector<const SnapshotEntry*> blockers(available_blockers.begin(),
 												   available_blockers.end());
-		std::sort(blockers.begin(), blockers.end(),
-				  [](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
-				  {
-					  const int va = creature_value(*a);
-					  const int vb = creature_value(*b);
-					  if (va != vb)
-					  {
-						  return va < vb;
-					  }
-					  return a->perm->instance_id < b->perm->instance_id;
-				  });
+		compact_sort(blockers.begin(), blockers.end(),
+					 [](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
+					 {
+						 const int va = creature_value(*a);
+						 const int vb = creature_value(*b);
+						 if (va != vb)
+						 {
+							 return va < vb;
+						 }
+						 return a->perm->instance_id < b->perm->instance_id;
+					 });
 
 		std::vector<int> all_attacker_ids;
 		all_attacker_ids.reserve(attackers.size());
@@ -575,7 +576,7 @@ namespace
 					est_pick_blks.clear();
 					if (ra_trample)
 					{
-						std::sort(
+						compact_sort(
 							est_cand_blks.begin(), est_cand_blks.end(),
 							[&](std::size_t a, std::size_t b) noexcept
 							{
@@ -609,7 +610,7 @@ namespace
 					}
 					else
 					{
-						std::sort(
+						compact_sort(
 							est_cand_blks.begin(), est_cand_blks.end(),
 							[&](std::size_t a, std::size_t b) noexcept
 							{
@@ -693,19 +694,19 @@ namespace
 				}
 				if (!est_cand_blks.empty())
 				{
-					std::sort(est_cand_blks.begin(), est_cand_blks.end(),
-							  [&](std::size_t a, std::size_t b) noexcept
-							  {
-								  const int aa = blocker_trample_absorb(*ra, *blockers[a],
-																		est_rem_unstopped[k]);
-								  const int ab = blocker_trample_absorb(*ra, *blockers[b],
-																		est_rem_unstopped[k]);
-								  if (aa != ab)
-								  {
-									  return aa > ab;
-								  }
-								  return a < b;
-							  });
+					compact_sort(est_cand_blks.begin(), est_cand_blks.end(),
+								 [&](std::size_t a, std::size_t b) noexcept
+								 {
+									 const int aa = blocker_trample_absorb(*ra, *blockers[a],
+																		   est_rem_unstopped[k]);
+									 const int ab = blocker_trample_absorb(*ra, *blockers[b],
+																		   est_rem_unstopped[k]);
+									 if (aa != ab)
+									 {
+										 return aa > ab;
+									 }
+									 return a < b;
+								 });
 					for (const std::size_t bi : est_cand_blks)
 					{
 						if (est_rem_unstopped[k] <= 0)
@@ -953,7 +954,7 @@ namespace
 						{
 							indices.resize(max_gang_blockers);
 						}
-						std::sort(indices.begin(), indices.end());
+						compact_sort(indices.begin(), indices.end());
 						indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
 						if (indices.size() < 3)
 						{
@@ -1065,25 +1066,25 @@ namespace
 
 						// Strategy K2: highest power-to-value ratio first.
 						std::vector<std::size_t> eff_pool = unused_legal;
-						std::sort(eff_pool.begin(), eff_pool.end(),
-								  [&blockers](std::size_t a, std::size_t b) noexcept
-								  {
-									  const int pa = std::max(0, blockers[a]->power);
-									  const int pb = std::max(0, blockers[b]->power);
-									  const int va = std::max(1, creature_value(*blockers[a]));
-									  const int vb = std::max(1, creature_value(*blockers[b]));
-									  const int lhs = pa * vb;
-									  const int rhs = pb * va;
-									  if (lhs != rhs)
-									  {
-										  return lhs > rhs;
-									  }
-									  if (va != vb)
-									  {
-										  return va < vb;
-									  }
-									  return a < b;
-								  });
+						compact_sort(eff_pool.begin(), eff_pool.end(),
+									 [&blockers](std::size_t a, std::size_t b) noexcept
+									 {
+										 const int pa = std::max(0, blockers[a]->power);
+										 const int pb = std::max(0, blockers[b]->power);
+										 const int va = std::max(1, creature_value(*blockers[a]));
+										 const int vb = std::max(1, creature_value(*blockers[b]));
+										 const int lhs = pa * vb;
+										 const int rhs = pb * va;
+										 if (lhs != rhs)
+										 {
+											 return lhs > rhs;
+										 }
+										 if (va != vb)
+										 {
+											 return va < vb;
+										 }
+										 return a < b;
+									 });
 						build_kill_gang(eff_pool);
 					}
 
@@ -1133,19 +1134,19 @@ namespace
 
 						// Strategy T2: largest-absorb-first soak.
 						std::vector<std::size_t> absorb_pool = unused_legal;
-						std::sort(absorb_pool.begin(), absorb_pool.end(),
-								  [&](std::size_t a, std::size_t b) noexcept
-								  {
-									  const int aa =
-										  blocker_trample_absorb(*atk, *blockers[a], atk_total_dmg);
-									  const int ab =
-										  blocker_trample_absorb(*atk, *blockers[b], atk_total_dmg);
-									  if (aa != ab)
-									  {
-										  return aa > ab;
-									  }
-									  return a < b;
-								  });
+						compact_sort(absorb_pool.begin(), absorb_pool.end(),
+									 [&](std::size_t a, std::size_t b) noexcept
+									 {
+										 const int aa = blocker_trample_absorb(*atk, *blockers[a],
+																			   atk_total_dmg);
+										 const int ab = blocker_trample_absorb(*atk, *blockers[b],
+																			   atk_total_dmg);
+										 if (aa != ab)
+										 {
+											 return aa > ab;
+										 }
+										 return a < b;
+									 });
 						build_soak_gang(absorb_pool);
 					}
 
@@ -1170,13 +1171,14 @@ namespace
 						std::vector<std::size_t> order1 = gang;
 						if (!all_same_sig)
 						{
-							std::stable_sort(order1.begin(), order1.end(),
-											 [&](std::size_t a, std::size_t b) noexcept
-											 {
-												 return blocker_order_key_less(
-													 make_blocker_order_key(*blockers[a], atk_dt),
-													 make_blocker_order_key(*blockers[b], atk_dt));
-											 });
+							compact_stable_sort(
+								order1.begin(), order1.end(),
+								[&](std::size_t a, std::size_t b) noexcept
+								{
+									return blocker_order_key_less(
+										make_blocker_order_key(*blockers[a], atk_dt),
+										make_blocker_order_key(*blockers[b], atk_dt));
+								});
 						}
 						gang_blocks.clear();
 						gang_blocks.reserve(order1.size());
@@ -1217,19 +1219,19 @@ namespace
 				}
 			}
 
-			std::stable_sort(next_beam.begin(), next_beam.end(),
-							 [](const BeamState& a, const BeamState& b) noexcept
-							 {
-								 if (a.beam_def_score != b.beam_def_score)
-								 {
-									 return a.beam_def_score > b.beam_def_score;
-								 }
-								 if (a.blocks.size() != b.blocks.size())
-								 {
-									 return a.blocks.size() < b.blocks.size();
-								 }
-								 return blocks_lex_less(a.blocks, b.blocks);
-							 });
+			compact_stable_sort(next_beam.begin(), next_beam.end(),
+								[](const BeamState& a, const BeamState& b) noexcept
+								{
+									if (a.beam_def_score != b.beam_def_score)
+									{
+										return a.beam_def_score > b.beam_def_score;
+									}
+									if (a.blocks.size() != b.blocks.size())
+									{
+										return a.blocks.size() < b.blocks.size();
+									}
+									return blocks_lex_less(a.blocks, b.blocks);
+								});
 			if (next_beam.size() > max_blocker_beam_width)
 			{
 				// Reserve at least one slot for the best blocker-conserving continuation
@@ -1274,7 +1276,7 @@ namespace
 				};
 				ensure_kept(best_min_blocks_idx);
 				ensure_kept(best_no_block_idx);
-				std::sort(keep.begin(), keep.end());
+				compact_sort(keep.begin(), keep.end());
 
 				std::vector<BeamState> pruned;
 				pruned.reserve(max_blocker_beam_width);
@@ -1407,7 +1409,7 @@ namespace
 					if (slots.size() == 3)
 					{
 						std::vector<int> perm = best_order;
-						std::sort(perm.begin(), perm.end());
+						compact_sort(perm.begin(), perm.end());
 						do
 						{
 							apply_order(perm);
@@ -1422,19 +1424,19 @@ namespace
 					else
 					{
 						std::vector<int> heur_order = best_order;
-						std::stable_sort(heur_order.begin(), heur_order.end(),
-										 [&](int a, int b) noexcept
-										 {
-											 const SnapshotEntry* ea = snap.find(a);
-											 const SnapshotEntry* eb = snap.find(b);
-											 if (ea == nullptr || eb == nullptr)
-											 {
-												 return a < b;
-											 }
-											 return blocker_order_key_less(
-												 make_blocker_order_key(*ea, atk_dt),
-												 make_blocker_order_key(*eb, atk_dt));
-										 });
+						compact_stable_sort(heur_order.begin(), heur_order.end(),
+											[&](int a, int b) noexcept
+											{
+												const SnapshotEntry* ea = snap.find(a);
+												const SnapshotEntry* eb = snap.find(b);
+												if (ea == nullptr || eb == nullptr)
+												{
+													return a < b;
+												}
+												return blocker_order_key_less(
+													make_blocker_order_key(*ea, atk_dt),
+													make_blocker_order_key(*eb, atk_dt));
+											});
 						if (heur_order != best_order)
 						{
 							apply_order(heur_order);
@@ -1499,8 +1501,21 @@ namespace
 namespace internal
 {
 	std::vector<int> choose_attackers(const MatchState& state, const CardCatalog& catalog,
-									  int ai_player)
+									  int ai_player, const AiProfile* profile, AiTellKind* out_tell)
 	{
+		if (out_tell != nullptr)
+		{
+			*out_tell = AiTellKind::none;
+		}
+		AiProfile prof{};
+		if (profile != nullptr)
+		{
+			prof = *profile;
+			prof.clamp_to_valid_ranges();
+		}
+		const float risk_scale = std::clamp(2.0f - prof.risk_tolerance, 0.1f, 2.0f);
+		const float agg_scale = std::clamp(1.5f - prof.aggression * 0.5f, 0.5f, 1.5f);
+		const float crackback_scale = std::clamp(risk_scale * agg_scale, 0.0f, 2.0f);
 		const int opp = 1 - ai_player;
 		const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 		std::vector<const SnapshotEntry*> eligible;
@@ -1548,17 +1563,17 @@ namespace internal
 			return {};
 		}
 
-		std::sort(eligible.begin(), eligible.end(),
-				  [&catalog](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
-				  {
-					  const int ta = estimated_attacker_threat(*a, catalog);
-					  const int tb = estimated_attacker_threat(*b, catalog);
-					  if (ta != tb)
-					  {
-						  return ta > tb;
-					  }
-					  return a->perm->instance_id < b->perm->instance_id;
-				  });
+		compact_sort(eligible.begin(), eligible.end(),
+					 [&catalog](const SnapshotEntry* a, const SnapshotEntry* b) noexcept
+					 {
+						 const int ta = estimated_attacker_threat(*a, catalog);
+						 const int tb = estimated_attacker_threat(*b, catalog);
+						 if (ta != tb)
+						 {
+							 return ta > tb;
+						 }
+						 return a->perm->instance_id < b->perm->instance_id;
+					 });
 
 		auto is_dead_in_previews =
 			[](const std::vector<CombatOutcomePreview>& previews, int perm_id) noexcept
@@ -1656,7 +1671,7 @@ namespace internal
 				if (tapped_attackers > 0)
 				{
 					const int tap_cost = (summary.atk_life_after <= 8) ? 4 : 2;
-					score -= tapped_attackers * tap_cost;
+					score -= scale_ai_weight(tapped_attackers * tap_cost, crackback_scale);
 				}
 
 				// Penalize dropping below lethal crackback defense when we had blockers available.
@@ -1664,7 +1679,8 @@ namespace internal
 					remaining_defenders < surviving_opp_attackers &&
 					prior_defenders > remaining_defenders)
 				{
-					score -= 80 + (surviving_opp_power - summary.atk_life_after) * 12;
+					const int pen = 80 + (surviving_opp_power - summary.atk_life_after) * 12;
+					score -= scale_ai_weight(pen, crackback_scale);
 				}
 			}
 			else if (summary.def_loss_value >= summary.atk_loss_value && tapped_attackers == 0 &&
@@ -1829,12 +1845,22 @@ namespace internal
 				chosen.push_back(eligible[i]->perm->instance_id);
 			}
 		}
+		if (out_tell != nullptr && chosen.size() >= 2 && chosen.size() == eligible.size())
+		{
+			*out_tell = AiTellKind::all_in_attack;
+		}
 		return chosen;
 	}
 
 	std::vector<BlockAssignment> choose_blockers(const MatchState& state,
-												 const CardCatalog& catalog, int ai_player)
+												 const CardCatalog& catalog, int ai_player,
+												 const AiProfile* profile, AiTellKind* out_tell)
 	{
+		(void)profile;
+		if (out_tell != nullptr)
+		{
+			*out_tell = AiTellKind::none;
+		}
 		const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 		std::vector<const SnapshotEntry*> attackers;
 		for (const int id : state.combat.attackers)
@@ -1854,8 +1880,14 @@ namespace internal
 			}
 		}
 		CombatPreviewScratch combat_scratch;
-		return choose_blockers_with_snapshot(state, snap, catalog, ai_player, attackers,
-											 available_blockers, combat_scratch);
+		std::vector<BlockAssignment> blocks = choose_blockers_with_snapshot(
+			state, snap, catalog, ai_player, attackers, available_blockers, combat_scratch);
+		if (out_tell != nullptr && !blocks.empty() && ai_player >= 0 && ai_player <= 1 &&
+			state.players[static_cast<std::size_t>(ai_player)].life <= 6)
+		{
+			*out_tell = AiTellKind::low_life_defend;
+		}
+		return blocks;
 	}
 } // namespace internal
 } // namespace manaclub::rules

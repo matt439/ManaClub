@@ -1,4 +1,5 @@
 #include "rules/internal/match_internal.h"
+#include "rules/compact_sort.h"
 #include "rules/match.h"
 #include <algorithm>
 #include <array>
@@ -314,27 +315,27 @@ namespace internal
 													lands[i].colors.size(), lands[i].instance_id,
 													seen_mask});
 		}
-		std::sort(candidates.begin(), candidates.end(),
-				  [](const CandidateLandScore& a, const CandidateLandScore& b) noexcept
-				  {
-					  if (a.is_utility != b.is_utility)
-					  {
-						  return !a.is_utility;
-					  }
-					  if (a.scarce_conflict != b.scarce_conflict)
-					  {
-						  return a.scarce_conflict < b.scarce_conflict;
-					  }
-					  if (a.demand_conflict != b.demand_conflict)
-					  {
-						  return a.demand_conflict < b.demand_conflict;
-					  }
-					  if (a.color_count != b.color_count)
-					  {
-						  return a.color_count < b.color_count;
-					  }
-					  return a.instance_id < b.instance_id;
-				  });
+		compact_sort(candidates.begin(), candidates.end(),
+					 [](const CandidateLandScore& a, const CandidateLandScore& b) noexcept
+					 {
+						 if (a.is_utility != b.is_utility)
+						 {
+							 return !a.is_utility;
+						 }
+						 if (a.scarce_conflict != b.scarce_conflict)
+						 {
+							 return a.scarce_conflict < b.scarce_conflict;
+						 }
+						 if (a.demand_conflict != b.demand_conflict)
+						 {
+							 return a.demand_conflict < b.demand_conflict;
+						 }
+						 if (a.color_count != b.color_count)
+						 {
+							 return a.color_count < b.color_count;
+						 }
+						 return a.instance_id < b.instance_id;
+					 });
 
 		static_assert(mana_color_count <= 5, "tried_masks bitset assumes <= 5 mana colors");
 		std::uint32_t tried_masks = 0;
@@ -1695,15 +1696,15 @@ namespace
 					}
 				}
 			}
-			std::sort(cl_entries.begin(), cl_entries.end(),
-					  [](const ColorlessEntry& a, const ColorlessEntry& b) noexcept
-					  {
-						  if (a.colorless != b.colorless)
-						  {
-							  return a.colorless > b.colorless;
-						  }
-						  return a.ability_index < b.ability_index;
-					  });
+			compact_sort(cl_entries.begin(), cl_entries.end(),
+						 [](const ColorlessEntry& a, const ColorlessEntry& b) noexcept
+						 {
+							 if (a.colorless != b.colorless)
+							 {
+								 return a.colorless > b.colorless;
+							 }
+							 return a.ability_index < b.ability_index;
+						 });
 			int acts_left = total_acts;
 			for (const ColorlessEntry& entry : cl_entries)
 			{
@@ -1782,19 +1783,19 @@ namespace
 		// Bounded fallback for very large heterogeneous charge budgets.
 		std::vector<std::size_t> order(eligible.size());
 		std::iota(order.begin(), order.end(), std::size_t{0});
-		std::sort(order.begin(), order.end(),
-				  [&eligible](std::size_t a, std::size_t b) noexcept
-				  {
-					  const double ratio_a = static_cast<double>(eligible[a].amount) /
-											 static_cast<double>(eligible[a].charge_cost);
-					  const double ratio_b = static_cast<double>(eligible[b].amount) /
-											 static_cast<double>(eligible[b].charge_cost);
-					  if (ratio_a != ratio_b)
-					  {
-						  return ratio_a > ratio_b;
-					  }
-					  return eligible[a].ability_index < eligible[b].ability_index;
-				  });
+		compact_sort(order.begin(), order.end(),
+					 [&eligible](std::size_t a, std::size_t b) noexcept
+					 {
+						 const double ratio_a = static_cast<double>(eligible[a].amount) /
+												static_cast<double>(eligible[a].charge_cost);
+						 const double ratio_b = static_cast<double>(eligible[b].amount) /
+												static_cast<double>(eligible[b].charge_cost);
+						 if (ratio_a != ratio_b)
+						 {
+							 return ratio_a > ratio_b;
+						 }
+						 return eligible[a].ability_index < eligible[b].ability_index;
+					 });
 		int greedy_mana = 0;
 		int greedy_cl = 0;
 		int rem_budget = budget;

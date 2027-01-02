@@ -29,6 +29,31 @@
               "trigger": "after_loss",
               "line": "Back for a rematch? Watch out, my ember curve hits fast!"
             }
+          ],
+          "ai_profile": {
+            "base_difficulty": "rookie",
+            "aggression": 1.4,
+            "card_advantage": 0.85,
+            "tempo": 1.2,
+            "patience": 0.6,
+            "risk_tolerance": 1.35,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 1,
+            "use_lookahead": false,
+            "hold_creatures_main2": false,
+            "max_instant_lookahead_sims": 0
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Full speed! Try keeping up!"
+            },
+            {
+              "trigger": "mulligan_aggro",
+              "text": "Too slow! Let me draw faster heat."
+            }
           ]
         },
         {
@@ -53,6 +78,28 @@
             {
               "trigger": "after_loss",
               "line": "Still climbing? My Pyre Foundry won't yield twice!"
+            }
+          ],
+          "ai_profile": {
+            "base_difficulty": "veteran",
+            "aggression": 1.5,
+            "card_advantage": 1.0,
+            "tempo": 1.3,
+            "patience": 0.85,
+            "risk_tolerance": 1.35,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Sparks lit -- I am going all in!"
+            },
+            {
+              "trigger": "holding_mana",
+              "text": "Saved a spark for your next trick."
             }
           ]
         },
@@ -82,6 +129,28 @@
             {
               "trigger": "after_champion",
               "line": "Look at the Grand Champion stopping by my corner table! One more friendly spar?"
+            }
+          ],
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 1.45,
+            "card_advantage": 1.15,
+            "tempo": 1.35,
+            "patience": 1.05,
+            "risk_tolerance": 1.25,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "No holding back -- race to the finish!"
+            },
+            {
+              "trigger": "big_spell",
+              "text": "Time for my hottest closer yet!"
             }
           ]
         }

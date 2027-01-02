@@ -72,4 +72,12 @@ bool is_non_standalone_webkit() noexcept;
 // window.ManaClubBridge.announce(text, assertive) backed by visually hidden
 // aria-live polite/assertive regions. No-op on desktop builds.
 void announce_aria(std::string_view text, bool assertive = false) noexcept;
+
+// Triggers a short Web haptic pulse via window.ManaClubBridge.vibrate(duration_ms, intensity).
+// No-op on desktop builds or when unsupported.
+void trigger_web_haptic(int duration_ms, float intensity = 0.5f) noexcept;
+
+// Cancels any active Web vibration via window.ManaClubBridge.stopVibrate().
+// No-op on desktop builds.
+void stop_web_haptic() noexcept;
 } // namespace manaclub::game

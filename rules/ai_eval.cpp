@@ -3,6 +3,7 @@
 #include "rules/ai.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 
 namespace manaclub::rules
@@ -837,7 +838,8 @@ namespace internal
 	}
 
 	bool should_keep_mulligan_hand(const MatchState& state, const CardCatalog& catalog,
-								   int ai_player, AiDifficulty difficulty) noexcept
+								   int ai_player, AiDifficulty difficulty,
+								   const AiProfile* profile) noexcept
 	{
 		const PlayerState& current = state.players[static_cast<std::size_t>(ai_player)];
 		const std::size_t opening_size = effective_opening_hand_size(state, ai_player);
@@ -846,7 +848,14 @@ namespace internal
 		{
 			return true;
 		}
-		if (current.mulligans_taken >= 3)
+		AiProfile resolved{};
+		if (profile != nullptr)
+		{
+			resolved = *profile;
+			resolved.clamp_to_valid_ranges();
+		}
+		const int max_mulls = (profile != nullptr) ? resolved.max_mulligans : 3;
+		if (current.mulligans_taken >= max_mulls)
 		{
 			return true;
 		}
@@ -854,11 +863,16 @@ namespace internal
 		const int board_lands = count_lands_on_battlefield(state, catalog, ai_player);
 		const int total_lands = hand_lands + board_lands;
 		const int hand_size = static_cast<int>(std::min(opening_size, current.hand.size()));
-		const int base_min_lands = std::max(1, (hand_size * 2 + 4) / 7);
+		const int base_min_lands = (profile != nullptr)
+									   ? std::clamp(resolved.mulligan_min_lands, 0, hand_size)
+									   : std::max(1, (hand_size * 2 + 4) / 7);
 		const int base_max_lands =
-			std::max(base_min_lands, hand_size - std::max(1, (hand_size * 2 + 3) / 7));
+			(profile != nullptr)
+				? std::clamp(resolved.mulligan_max_lands, base_min_lands, hand_size)
+				: std::max(base_min_lands, hand_size - std::max(1, (hand_size * 2 + 3) / 7));
+		const int last_chance_at = (profile != nullptr) ? std::max(0, max_mulls - 1) : 2;
 		const bool last_chance =
-			current.mulligans_taken >= 2 ||
+			current.mulligans_taken >= last_chance_at ||
 			static_cast<std::size_t>(current.mulligans_taken + 1) >= opening_size;
 		if (last_chance)
 		{
@@ -881,6 +895,8 @@ namespace internal
 		int nonland_count = 0;
 		int color_castable = 0;
 		int early_castable = 0;
+		int curve_cap_hits = 0;
+		const int curve_cap = (profile != nullptr) ? resolved.mulligan_curve_cap : 0;
 		for (const std::string& cid : current.hand)
 		{
 			const CardDef* def = catalog.find(cid);
@@ -896,9 +912,17 @@ namespace internal
 				{
 					++early_castable;
 				}
+				if (curve_cap > 0 && def->cost.total() <= curve_cap)
+				{
+					++curve_cap_hits;
+				}
 			}
 		}
 		if (nonland_count > 0 && color_castable == 0)
+		{
+			return false;
+		}
+		if (curve_cap > 0 && nonland_count > 0 && curve_cap_hits == 0)
 		{
 			return false;
 		}
@@ -1320,7 +1344,17 @@ namespace
 		{AiDifficulty::veteran, "veteran"},
 		{AiDifficulty::master, "master"},
 	}};
-}
+
+	constexpr std::array<std::pair<AiTellKind, std::string_view>, 7> k_ai_tell_kinds = {{
+		{AiTellKind::none, "none"},
+		{AiTellKind::holding_mana, "holding_mana"},
+		{AiTellKind::all_in_attack, "all_in_attack"},
+		{AiTellKind::mulligan_aggro, "mulligan_aggro"},
+		{AiTellKind::mulligan_keep, "mulligan_keep"},
+		{AiTellKind::low_life_defend, "low_life_defend"},
+		{AiTellKind::big_spell, "big_spell"},
+	}};
+} // namespace
 
 std::string_view to_string(AiDifficulty difficulty) noexcept
 {
@@ -1332,7 +1366,47 @@ AiDifficulty parse_ai_difficulty(std::string_view text)
 	return internal::parse_enum(k_ai_difficulties, text, "AI difficulty");
 }
 
-int evaluate_board(const MatchState& state, const CardCatalog& catalog, int player) noexcept
+std::string_view to_string(AiTellKind kind) noexcept
+{
+	return internal::enum_to_string(k_ai_tell_kinds, kind, "none");
+}
+
+AiTellKind parse_ai_tell_kind(std::string_view text)
+{
+	return internal::parse_enum(k_ai_tell_kinds, text, "AI tell kind");
+}
+
+AiProfile AiProfile::from_difficulty(AiDifficulty tier) noexcept
+{
+	AiProfile p;
+	p.base_difficulty = tier;
+	if (tier == AiDifficulty::rookie)
+	{
+		p.use_lookahead = false;
+		p.hold_creatures_main2 = false;
+		p.max_instant_lookahead_sims = 0;
+	}
+	return p;
+}
+
+void AiProfile::clamp_to_valid_ranges() noexcept
+{
+	auto clamp_w = [](float v) noexcept -> float
+	{ return std::isfinite(v) ? std::clamp(v, 0.0f, 2.0f) : 1.0f; };
+	this->aggression = clamp_w(this->aggression);
+	this->card_advantage = clamp_w(this->card_advantage);
+	this->tempo = clamp_w(this->tempo);
+	this->patience = clamp_w(this->patience);
+	this->risk_tolerance = clamp_w(this->risk_tolerance);
+	this->mulligan_min_lands = std::clamp(this->mulligan_min_lands, 0, 7);
+	this->mulligan_max_lands = std::clamp(this->mulligan_max_lands, this->mulligan_min_lands, 7);
+	this->mulligan_curve_cap = std::clamp(this->mulligan_curve_cap, 0, 12);
+	this->max_mulligans = std::clamp(this->max_mulligans, 0, 4);
+	this->max_instant_lookahead_sims = std::clamp(this->max_instant_lookahead_sims, 0, 16);
+}
+
+int evaluate_board(const MatchState& state, const CardCatalog& catalog, int player,
+				   const AiProfile* profile) noexcept
 {
 	if (player < 0 || player > 1)
 	{
@@ -1347,14 +1421,21 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 	{
 		return 0;
 	}
+	AiProfile prof{};
+	if (profile != nullptr)
+	{
+		prof = *profile;
+		prof.clamp_to_valid_ranges();
+	}
 	const PlayerState& me = state.players[static_cast<std::size_t>(player)];
 	const PlayerState& op = state.players[static_cast<std::size_t>(opp)];
-	int score = (me.life - op.life) * 4;
+	int life_score = (me.life - op.life) * 4;
 	if (me.life <= 5)
-		score -= (6 - me.life) * 12;
+		life_score -= (6 - me.life) * 12;
 	if (op.life <= 5)
-		score += (6 - op.life) * 10;
-	score += static_cast<int>(me.hand.size() - op.hand.size()) * 7;
+		life_score += (6 - op.life) * 10;
+	int score = scale_ai_weight(life_score, prof.aggression);
+	int hand_score = static_cast<int>(me.hand.size() - op.hand.size()) * 7;
 	const std::size_t draws_per_turn = state.config.has_modifier(ModifierFlag::emblem_draw) ? 2 : 1;
 	const std::size_t low_lib = state.config.has_modifier(ModifierFlag::emblem_draw) ? 5 : 3;
 	auto library_danger = [draws_per_turn, low_lib](std::size_t lib_size) noexcept -> int
@@ -1372,12 +1453,13 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 	score -= library_danger(me.library.size());
 	score += (library_danger(op.library.size()) * 9) / 10;
 
+	int fb_score = 0;
 	for (const std::string& cid : me.graveyard)
 	{
 		if (const CardDef* gdef = catalog.find(cid);
 			gdef != nullptr && gdef->flashback_cost.has_value())
 		{
-			score += 4;
+			fb_score += 4;
 		}
 	}
 	for (const std::string& cid : op.graveyard)
@@ -1385,9 +1467,10 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 		if (const CardDef* gdef = catalog.find(cid);
 			gdef != nullptr && gdef->flashback_cost.has_value())
 		{
-			score -= 4;
+			fb_score -= 4;
 		}
 	}
+	score += scale_ai_weight(hand_score + fb_score, prof.card_advantage);
 
 	const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 	for (const SnapshotEntry& entry : snap.entries())
@@ -1397,7 +1480,7 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 		int val = 0;
 		if (entry.is_creature)
 		{
-			val = creature_value(entry);
+			val = scale_ai_weight(creature_value(entry), prof.tempo);
 		}
 		else if (entry.is_land)
 		{

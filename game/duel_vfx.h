@@ -20,6 +20,15 @@ struct PermLunge
 	float duration = 0.22f;
 };
 
+struct CardSlam
+{
+	int instance_id = 0;
+	float timer = 0.0f;
+	float duration = 0.20f;
+	float peak_scale = 1.25f;
+	bool heavy = false;
+};
+
 struct DuelProjectile
 {
 	labrador::Vector2F from{};
@@ -115,8 +124,14 @@ public:
 
 	void trigger_shake(float intensity, float duration = 0.18f,
 					   bool reduce_motion = false) noexcept;
+	void trigger_hitstop(float duration, bool reduce_motion = false) noexcept;
+	bool in_hitstop() const noexcept;
+	bool tick_hitstop(float dt) noexcept;
 	void trigger_lunge(int instance_id, const labrador::Vector2F& offset, float duration = 0.22f,
 					   bool reduce_motion = false);
+	void trigger_card_slam(int instance_id, const labrador::Vector2F& center, bool heavy = false,
+						   float duration = 0.20f, float peak_scale = 1.25f,
+						   bool reduce_motion = false);
 	void spawn_projectile(const labrador::Vector2F& from, const labrador::Vector2F& to,
 						  const labrador::Colour& colour, float duration = 0.26f, float size = 6.0f,
 						  bool reduce_motion = false);
@@ -159,6 +174,14 @@ public:
 
 	labrador::Vector2F shake_offset(bool reduce_motion) const noexcept;
 	labrador::Vector2F lunge_offset(int instance_id, bool reduce_motion) const noexcept;
+	bool card_slam_offset_and_scale(int instance_id, bool reduce_motion,
+									labrador::Vector2F& out_offset,
+									float& out_scale) const noexcept;
+
+	std::size_t active_card_slam_count() const noexcept
+	{
+		return this->card_slams_.size();
+	}
 
 	std::size_t active_projectile_count() const noexcept
 	{
@@ -207,6 +230,7 @@ public:
 
 private:
 	std::vector<PermLunge> lunges_;
+	std::vector<CardSlam> card_slams_;
 	std::vector<DuelProjectile> projectiles_;
 	std::vector<FloatingTextPop> floating_texts_;
 	std::vector<DuelParticle> particles_;
@@ -222,6 +246,7 @@ private:
 	float shake_timer_ = 0.0f;
 	float shake_duration_ = 0.18f;
 	float shake_intensity_ = 0.0f;
+	float hitstop_timer_ = 0.0f;
 	float elapsed_ = 0.0f;
 };
 } // namespace manaclub::game

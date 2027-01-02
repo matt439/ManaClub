@@ -39,6 +39,13 @@ namespace
 	static_assert(sfx_names.size() == static_cast<std::size_t>(SfxId::achievement_fanfare) + 1);
 
 	constexpr float half_pi = 1.57079632679489661923f;
+	constexpr std::array<int, 6> sfx_combo_semitones = {0, 2, 4, 7, 9, 12};
+
+	constexpr bool is_combo_sfx(SfxId id) noexcept
+	{
+		return id == SfxId::card_draw || id == SfxId::trigger_chime || id == SfxId::hit_damage ||
+			   id == SfxId::land_tap || id == SfxId::creature_die;
+	}
 
 	struct DuckSpec
 	{
@@ -99,16 +106,71 @@ namespace
 								  std::pow(2.0, (static_cast<double>(midi_note) - 69.0) / 12.0));
 	}
 
-	float square_wave(float phase, float duty = 0.5f) noexcept
+	float poly_blep(float t, float dt) noexcept
 	{
-		const float wrapped = phase - std::floor(phase);
-		return wrapped < duty ? 1.0f : -1.0f;
+		if (dt <= 0.0f || dt >= 0.5f)
+		{
+			return 0.0f;
+		}
+		if (t < dt)
+		{
+			t /= dt;
+			return t + t - t * t - 1.0f;
+		}
+		if (t > 1.0f - dt)
+		{
+			t = (t - 1.0f) / dt;
+			return t * t + t + t + 1.0f;
+		}
+		return 0.0f;
 	}
 
-	float triangle_wave(float phase) noexcept
+	float square_wave(float phase, float duty = 0.5f, float dt = 0.0f) noexcept
 	{
 		const float wrapped = phase - std::floor(phase);
-		return 4.0f * std::fabs(wrapped - 0.5f) - 1.0f;
+		float out = wrapped < duty ? 1.0f : -1.0f;
+		if (dt > 0.0f)
+		{
+			out += poly_blep(wrapped, dt);
+			float fell = wrapped - duty;
+			if (fell < 0.0f)
+			{
+				fell += 1.0f;
+			}
+			out -= poly_blep(fell, dt);
+		}
+		return out;
+	}
+
+	float triangle_wave(float phase, float dt = 0.0f) noexcept
+	{
+		const float wrapped = phase - std::floor(phase);
+		float out = 4.0f * std::fabs(wrapped - 0.5f) - 1.0f;
+		if (dt > 0.0f && dt < 0.25f)
+		{
+			// Quadratic corner fillet (PolyBLAMP) removing slope-jump aliasing without spikes.
+			const auto corner = [dt](float u) noexcept -> float
+			{
+				if (u < dt)
+				{
+					const float x = u / dt - 1.0f;
+					return x * x * dt;
+				}
+				if (u > 1.0f - dt)
+				{
+					const float x = (u - 1.0f) / dt + 1.0f;
+					return x * x * dt;
+				}
+				return 0.0f;
+			};
+			float half = wrapped + 0.5f;
+			if (half >= 1.0f)
+			{
+				half -= 1.0f;
+			}
+			out += 2.0f * (corner(half) - corner(wrapped));
+		}
+		return out;
 	}
 
 	class NoiseGen
@@ -129,8 +191,17 @@ namespace
 			return unit - 1.0f;
 		}
 
+		// 1-pole low-pass tilt filter softening Nyquist harshness on retro noise bursts.
+		float next_tilted(float coeff = 0.45f) noexcept
+		{
+			const float raw = this->next();
+			this->lp_ += coeff * (raw - this->lp_);
+			return this->lp_;
+		}
+
 	private:
 		std::uint32_t state_;
+		float lp_ = 0.0f;
 	};
 
 	int16_t to_pcm16(float sample) noexcept
@@ -199,16 +270,17 @@ namespace
 					continue;
 				}
 				const float freq = note_hz(note.midi);
-				phases[n] += freq * inv_sr;
+				const float dt = freq * inv_sr;
+				phases[n] += dt;
 				const float env = std::pow(envelope_ar(local_t, 0.006f, note.duration), 1.15f);
-				const float osc = note.use_triangle ? triangle_wave(phases[n])
-													: square_wave(phases[n], note.duty);
+				const float osc = note.use_triangle ? triangle_wave(phases[n], dt)
+													: square_wave(phases[n], note.duty, dt);
 				mix += osc * env * note.gain;
 			}
 			if (shimmer_gain > 0.0f)
 			{
 				const float s_env = envelope_ar(t, 0.02f, total_duration);
-				mix += noise.next() * shimmer_gain * s_env * s_env;
+				mix += noise.next_tilted(0.45f) * shimmer_gain * s_env * s_env;
 			}
 			pcm[i] = to_pcm16(mix * 0.85f);
 		}
@@ -227,10 +299,12 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 980.0f - 280.0f * progress;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float env = envelope_ar(t, 0.003f, duration);
-			const float sig = (0.7f * square_wave(phase, 0.25f) + 0.3f * triangle_wave(phase)) *
-							  env * env * 0.45f;
+			const float sig =
+				(0.7f * square_wave(phase, 0.25f, dt) + 0.3f * triangle_wave(phase, dt)) * env *
+				env * 0.45f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -248,10 +322,12 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 520.0f - 220.0f * progress;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float env = envelope_ar(t, 0.004f, duration);
 			const float sig =
-				(0.6f * square_wave(phase, 0.5f) + 0.4f * triangle_wave(phase)) * env * 0.42f;
+				(0.6f * square_wave(phase, 0.5f, dt) + 0.4f * triangle_wave(phase, dt)) * env *
+				0.42f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -264,22 +340,20 @@ namespace
 		std::vector<int16_t> pcm(frames);
 		const float inv_sr = 1.0f / static_cast<float>(sample_rate);
 		NoiseGen noise(0x2468ACE1u);
-		float prev = 0.0f;
 		float phase = 0.0f;
 		for (std::size_t i = 0; i < frames; ++i)
 		{
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			// Mild low-pass noise sweep + gentle flick tone.
-			const float raw = noise.next();
-			const float filtered = 0.55f * prev + 0.45f * raw;
-			prev = filtered;
+			const float filtered = noise.next_tilted(0.45f);
 			const float whoosh_env = std::sin(progress * 3.14159265f);
 			const float freq = 320.0f + 460.0f * progress;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float flick_env = envelope_ar(t, 0.005f, 0.045f);
 			const float sig =
-				filtered * whoosh_env * 0.42f + triangle_wave(phase) * flick_env * 0.22f;
+				filtered * whoosh_env * 0.42f + triangle_wave(phase, dt) * flick_env * 0.22f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -297,11 +371,12 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 260.0f - 110.0f * progress;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float env = std::pow(envelope_ar(t, 0.004f, duration), 1.4f);
-			const float sig =
-				(0.75f * triangle_wave(phase) + 0.25f * square_wave(phase * 2.0f, 0.25f)) * env *
-				0.55f;
+			const float sig = (0.75f * triangle_wave(phase, dt) +
+							   0.25f * square_wave(phase * 2.0f, 0.25f, dt * 2.0f)) *
+							  env * 0.55f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -322,11 +397,14 @@ namespace
 			const float progress = t / duration;
 			const float f1 = 290.0f * std::pow(3.2f, progress);
 			const float f2 = f1 * 1.498f; // fifth shimmer
-			phase1 += f1 * inv_sr;
-			phase2 += f2 * inv_sr;
+			const float dt1 = f1 * inv_sr;
+			const float dt2 = f2 * inv_sr;
+			phase1 += dt1;
+			phase2 += dt2;
 			const float env = envelope_ar(t, 0.015f, duration);
-			const float osc = 0.55f * square_wave(phase1, 0.25f) + 0.30f * triangle_wave(phase2) +
-							  0.15f * noise.next() * (1.0f - 0.5f * progress);
+			const float osc = 0.55f * square_wave(phase1, 0.25f, dt1) +
+							  0.30f * triangle_wave(phase2, dt2) +
+							  0.15f * noise.next_tilted(0.50f) * (1.0f - 0.5f * progress);
 			pcm[i] = to_pcm16(osc * env * 0.48f);
 		}
 		return pcm;
@@ -354,10 +432,12 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 185.0f * std::pow(0.32f, progress);
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float env = std::pow(envelope_ar(t, 0.002f, duration), 1.5f);
-			const float punch = square_wave(phase, 0.5f) * 0.55f;
-			const float crunch = noise.next() * std::max(0.0f, 1.0f - progress * 2.2f) * 0.65f;
+			const float punch = square_wave(phase, 0.5f, dt) * 0.55f;
+			const float crunch =
+				noise.next_tilted(0.50f) * std::max(0.0f, 1.0f - progress * 2.2f) * 0.65f;
 			pcm[i] = to_pcm16((punch + crunch) * env * 0.62f);
 		}
 		return pcm;
@@ -377,14 +457,16 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 340.0f * std::pow(0.22f, progress);
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			// Sample-and-hold stepped noise for retro crunch.
 			if ((i % 4u) == 0u)
 			{
-				held_noise = noise.next();
+				held_noise = noise.next_tilted(0.50f);
 			}
 			const float env = std::pow(envelope_ar(t, 0.004f, duration), 1.25f);
-			const float sig = (0.5f * square_wave(phase, 0.5f) + 0.5f * held_noise) * env * 0.52f;
+			const float sig =
+				(0.5f * square_wave(phase, 0.5f, dt) + 0.5f * held_noise) * env * 0.52f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -444,18 +526,19 @@ namespace
 											std::sin(two_pi * note.vibrato_hz * local_t);
 					freq *= std::pow(2.0f, semitones / 12.0f);
 				}
-				phases[n] += freq * inv_sr;
+				const float dt = freq * inv_sr;
+				phases[n] += dt;
 				const float env =
 					std::pow(envelope_ar(local_t, note.attack, note.duration), note.decay_power);
-				const float osc = note.use_triangle ? triangle_wave(phases[n])
-													: square_wave(phases[n], note.duty);
+				const float osc = note.use_triangle ? triangle_wave(phases[n], dt)
+													: square_wave(phases[n], note.duty, dt);
 				mix += osc * env * note.gain;
 			}
 			if (shimmer_gain > 0.0f && t >= shimmer_start)
 			{
 				const float shimmer_dur = std::max(0.01f, total_duration - shimmer_start);
 				const float s_env = envelope_ar(t - shimmer_start, 0.018f, shimmer_dur);
-				const float raw = noise.next();
+				const float raw = noise.next_tilted(0.60f);
 				const float hp = raw - 0.65f * prev_noise;
 				prev_noise = raw;
 				mix += hp * shimmer_gain * s_env * s_env;
@@ -527,7 +610,7 @@ namespace
 		{
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
-			const float raw = noise.next();
+			const float raw = noise.next_tilted(0.65f);
 			// High-pass rip texture with subtle periodic stutter.
 			const float hp = raw - 0.7f * prev;
 			prev = raw;
@@ -551,11 +634,12 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float progress = t / duration;
 			const float freq = 620.0f + 520.0f * progress;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float snap_env = envelope_ar(t, 0.002f, 0.032f);
 			const float tone_env = envelope_ar(t, 0.005f, duration);
-			const float sig =
-				noise.next() * snap_env * 0.45f + triangle_wave(phase) * tone_env * 0.30f;
+			const float sig = noise.next_tilted(0.50f) * snap_env * 0.45f +
+							  triangle_wave(phase, dt) * tone_env * 0.30f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -587,10 +671,11 @@ namespace
 			const float t = static_cast<float>(i) * inv_sr;
 			const float p = t / duration;
 			const float freq = f0 + (f1 - f0) * p;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float env = envelope_ar(t, 0.005f, duration);
-			const float tone =
-				square_wave(phase, duty) * (1.0f - noise_mix) + noise.next() * noise_mix;
+			const float tone = square_wave(phase, duty, dt) * (1.0f - noise_mix) +
+							   noise.next_tilted(0.45f) * noise_mix;
 			pcm[i] = to_pcm16(tone * env * gain);
 		}
 		return pcm;
@@ -691,14 +776,16 @@ namespace
 		{
 			const float t = static_cast<float>(i) * inv_sr;
 			const float p = t / duration;
-			const float raw = noise.next();
+			const float raw = noise.next_tilted(0.50f);
 			const float band = (0.45f * prev + 0.55f * raw) * (1.0f - 0.35f * p);
 			prev = raw;
 			const float swoosh_env = std::sin(p * 3.14159265f);
 			const float freq = 420.0f + 780.0f * p * p;
-			phase += freq * inv_sr;
+			const float dt = freq * inv_sr;
+			phase += dt;
 			const float flick_env = envelope_ar(t, 0.01f, duration);
-			const float sig = band * swoosh_env * 0.42f + triangle_wave(phase) * flick_env * 0.24f;
+			const float sig =
+				band * swoosh_env * 0.42f + triangle_wave(phase, dt) * flick_env * 0.24f;
 			pcm[i] = to_pcm16(sig);
 		}
 		return pcm;
@@ -935,6 +1022,7 @@ void AudioManager::init(labrador::AudioDevice* device, labrador::AudioResources*
 	this->active_gain_ = 0.0f;
 	this->fade_out_gain_ = 0.0f;
 	this->reset_duck_state();
+	this->reset_sfx_combo();
 
 	if (device == nullptr || resources == nullptr)
 	{
@@ -1178,11 +1266,23 @@ void AudioManager::play_sfx(SfxId id, float volume, float pitch)
 	}
 
 	const float safe_volume = sanitize_level(volume, 0.0f, 1.0f, 0.0f);
-	const float safe_pitch = sanitize_level(pitch, -1.0f, 1.0f, 0.0f);
 	if (safe_volume <= 0.0f || this->sfx_volume_ <= 0.0f)
 	{
 		return;
 	}
+
+	float combo_pitch = 0.0f;
+	if (is_combo_sfx(id))
+	{
+		const int step = (this->sfx_combo_timer_ > 0.0f) ? this->sfx_combo_step_ : 0;
+		const std::size_t idx =
+			std::min<std::size_t>(static_cast<std::size_t>(step), sfx_combo_semitones.size() - 1u);
+		combo_pitch = std::min(0.5f, static_cast<float>(sfx_combo_semitones[idx]) / 12.0f);
+		this->sfx_combo_step_ =
+			std::min(step + 1, static_cast<int>(sfx_combo_semitones.size()) - 1);
+		this->sfx_combo_timer_ = sfx_combo_decay_sec;
+	}
+	const float safe_pitch = sanitize_level(pitch + combo_pitch, -1.0f, 1.0f, 0.0f);
 
 	const labrador::SoundBank::WaveHandle wave = this->sfx_handles_[index];
 	if (!wave.valid())
@@ -1206,6 +1306,12 @@ void AudioManager::play_sfx(SfxId id, float volume, float pitch)
 	catch (const std::out_of_range&)
 	{
 	}
+}
+
+void AudioManager::reset_sfx_combo() noexcept
+{
+	this->sfx_combo_timer_ = 0.0f;
+	this->sfx_combo_step_ = 0;
 }
 
 void AudioManager::request_bgm(BgmTrack track)
@@ -1260,6 +1366,15 @@ void AudioManager::update(float dt)
 	if (!std::isfinite(dt) || dt <= 0.0f)
 	{
 		return;
+	}
+
+	if (this->sfx_combo_timer_ > 0.0f)
+	{
+		this->sfx_combo_timer_ = std::max(0.0f, this->sfx_combo_timer_ - dt);
+		if (this->sfx_combo_timer_ <= 0.0f)
+		{
+			this->sfx_combo_step_ = 0;
+		}
 	}
 
 	const float prev_duck = this->duck_gain_;

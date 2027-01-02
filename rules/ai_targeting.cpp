@@ -891,7 +891,8 @@ namespace internal
 							   Target& out_secondary_target, int& out_score,
 							   const CardDef* source_card, AiDifficulty difficulty,
 							   const ActivatedAbilityDef* source_ability, int source_permanent_id,
-							   std::optional<std::size_t> excluded_graveyard_index)
+							   std::optional<std::size_t> excluded_graveyard_index,
+							   const AiProfile* profile)
 	{
 		const int opp = 1 - ai_player;
 		const int opp_life = state.players[static_cast<std::size_t>(opp)].life;
@@ -1665,6 +1666,17 @@ namespace internal
 					}
 				}
 			}
+			const bool aggro_face = (profile != nullptr && profile->aggression > 1.2f);
+			const int face_life_cap = aggro_face ? 14 : 8;
+			const bool can_burn_face = is_valid_effect_target(state, catalog, ai_player,
+															  primary_eff, opp_face, source_card);
+			if (aggro_face && can_burn_face && opp_life <= 10 && best_val < 110)
+			{
+				out_target = opp_face;
+				primary_score = 45 + (10 - opp_life) * 4;
+				primary_ok = true;
+				break;
+			}
 			if (best_id >= 0)
 			{
 				out_target = Target{TargetKind::permanent, best_id};
@@ -1673,12 +1685,11 @@ namespace internal
 				break;
 			}
 			if ((is_opp_end || (state.active_player == ai_player && state.phase == Phase::main_2 &&
-								opp_life <= 8)) &&
-				is_valid_effect_target(state, catalog, ai_player, primary_eff, opp_face,
-									   source_card))
+								opp_life <= face_life_cap)) &&
+				can_burn_face)
 			{
 				out_target = opp_face;
-				primary_score = 22;
+				primary_score = aggro_face ? 30 : 22;
 				primary_ok = true;
 			}
 			break;

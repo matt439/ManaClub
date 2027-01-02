@@ -81,6 +81,7 @@ public:
 	void notify_user_gesture();
 	bool unlocked() const noexcept;
 	void play_sfx(SfxId id, float volume = 1.0f, float pitch = 0.0f);
+	void reset_sfx_combo() noexcept;
 	void request_bgm(BgmTrack track);
 	BgmTrack desired_track() const noexcept
 	{
@@ -117,6 +118,7 @@ private:
 	static constexpr std::size_t sfx_count = 30;
 	static_assert(static_cast<std::size_t>(SfxId::achievement_fanfare) + 1 == sfx_count);
 	static constexpr float crossfade_duration_sec = 0.35f;
+	static constexpr float sfx_combo_decay_sec = 1.2f;
 
 	labrador::AudioResources::SoundGroupHandle ensure_group(const char* name);
 	labrador::AudioResources::MusicHandle
@@ -157,6 +159,8 @@ private:
 	float duck_timer_ = 0.0f;
 	float duck_hold_ = 0.0f;
 	float duck_release_ = 0.0f;
+	float sfx_combo_timer_ = 0.0f;
+	int sfx_combo_step_ = 0;
 
 	TrackSelection desired_;
 	std::string desired_override_stem_;

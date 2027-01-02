@@ -57,6 +57,12 @@ struct DialogueVariant
 	std::string line;
 };
 
+struct AiTellLine
+{
+	rules::AiTellKind trigger = rules::AiTellKind::none;
+	std::string text;
+};
+
 struct DialogueContext
 {
 	bool defeated_once = false;
@@ -209,6 +215,9 @@ struct NpcDef
 	std::optional<RoomNpcSlotDef> secret_slot;
 	std::string master_deck_id;
 	std::optional<rules::AiDifficulty> master_ai_tier;
+	std::optional<rules::AiProfile> ai_profile;
+	std::optional<rules::AiProfile> master_ai_profile;
+	std::vector<AiTellLine> ai_tells;
 };
 
 struct RivalStageDef
@@ -227,6 +236,8 @@ struct RivalStageDef
 	std::string defeat_line;
 	std::vector<DialogueVariant> dialogue_variants;
 	std::string duel_bgm;
+	std::optional<rules::AiProfile> ai_profile;
+	std::vector<AiTellLine> ai_tells;
 };
 
 struct RivalArcDef
@@ -251,6 +262,10 @@ rules::AiDifficulty effective_npc_ai_tier(std::size_t club_index, const NpcDef& 
 rules::AiDifficulty effective_npc_ai_tier(std::size_t club_index, const NpcDef& npc,
 										  bool rematch_mode, bool casual_assist,
 										  int master_league_tier) noexcept;
+
+rules::AiProfile effective_npc_ai_profile(std::size_t club_index, const NpcDef& npc,
+										  bool rematch_mode = false, bool casual_assist = false,
+										  bool master_league = false) noexcept;
 
 std::string_view effective_npc_deck_id(const NpcDef& npc, bool rematch_mode,
 									   int master_league_tier) noexcept;

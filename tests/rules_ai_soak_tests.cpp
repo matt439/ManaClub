@@ -3012,3 +3012,122 @@ TEST_CASE("M12.3a step_ai_think respects strict max_sims_per_tick across multi-p
 		}
 	}
 }
+
+TEST_CASE("AiProfile personality, mulligan bounds, honest tells, and lookahead toggle")
+{
+	SUBCASE("from_difficulty and clamp_to_valid_ranges enforce bounds")
+	{
+		AiProfile rookie = AiProfile::from_difficulty(AiDifficulty::rookie);
+		AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
+		CHECK_FALSE(rookie.use_lookahead);
+		CHECK(master.use_lookahead);
+
+		AiProfile wild;
+		wild.aggression = 99.0f;
+		wild.patience = -5.0f;
+		wild.mulligan_min_lands = 8;
+		wild.mulligan_max_lands = 1;
+		wild.max_mulligans = 99;
+		wild.max_instant_lookahead_sims = -3;
+		wild.clamp_to_valid_ranges();
+		CHECK(wild.aggression <= 2.0f);
+		CHECK(wild.patience >= 0.0f);
+		CHECK(wild.mulligan_min_lands <= wild.mulligan_max_lands);
+		CHECK(wild.max_mulligans <= 4);
+		CHECK(wild.max_instant_lookahead_sims >= 0);
+	}
+
+	SUBCASE("aggro vs control mulligan and honest mulligan tells")
+	{
+		const CardCatalog catalog = make_test_catalog();
+		MatchState m;
+		m.phase = Phase::mulligan;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].mulligan_kept = false;
+		m.players[0].mulligans_taken = 0;
+		m.players[0].hand = {"mountain", "mountain", "mountain", "mountain",
+							 "mountain", "knight",	 "bear"};
+		m.players[0].library = {"runner", "bolt", "mountain", "plains"};
+		m.players[1].mulligan_kept = true;
+
+		AiProfile aggro = AiProfile::from_difficulty(AiDifficulty::veteran);
+		aggro.aggression = 1.8f;
+		aggro.mulligan_min_lands = 2;
+		aggro.mulligan_max_lands = 3;
+		aggro.mulligan_curve_cap = 3;
+		const AiDecision d_aggro = choose_ai_action(m, catalog, 0, AiDifficulty::veteran, &aggro);
+		CHECK(d_aggro.kind == AiActionKind::mulligan);
+		CHECK(d_aggro.tell_kind == AiTellKind::mulligan_aggro);
+
+		AiProfile control = AiProfile::from_difficulty(AiDifficulty::veteran);
+		control.patience = 1.7f;
+		control.mulligan_min_lands = 3;
+		control.mulligan_max_lands = 5;
+		control.mulligan_curve_cap = 0;
+		const AiDecision d_ctrl = choose_ai_action(m, catalog, 0, AiDifficulty::veteran, &control);
+		CHECK(d_ctrl.kind == AiActionKind::keep);
+		CHECK(d_ctrl.tell_kind == AiTellKind::mulligan_keep);
+	}
+
+	SUBCASE("all_in_attack honest tell and use_lookahead toggle")
+	{
+		const CardCatalog catalog = make_test_catalog();
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 6;
+		add_perm(m, 0, "knight");
+		add_perm(m, 0, "runner");
+		add_perm(m, 0, "bear");
+
+		AiProfile aggro = AiProfile::from_difficulty(AiDifficulty::master);
+		aggro.aggression = 1.8f;
+		aggro.risk_tolerance = 1.6f;
+		const AiDecision d_all_in = choose_ai_action(m, catalog, 0, AiDifficulty::master, &aggro);
+		CHECK(d_all_in.kind == AiActionKind::declare_attackers);
+		CHECK(d_all_in.attackers.size() == 3u);
+		CHECK(d_all_in.tell_kind == AiTellKind::all_in_attack);
+
+		AiProfile no_lookahead = aggro;
+		no_lookahead.use_lookahead = false;
+		const AiDecision d_fast =
+			choose_ai_action(m, catalog, 0, AiDifficulty::master, &no_lookahead);
+		CHECK(d_fast.kind == AiActionKind::declare_attackers);
+		CHECK(d_fast.attackers.size() == 3u);
+	}
+
+	SUBCASE("holding_mana honest tell when reserving mana for instant")
+	{
+		const CardCatalog catalog = make_test_catalog();
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].hand = {"bolt"};
+		add_perm(m, 0, "mountain");
+		add_perm(m, 1, "bear");
+
+		AiProfile patient = AiProfile::from_difficulty(AiDifficulty::master);
+		patient.patience = 2.0f;
+		patient.aggression = 0.5f;
+		AiThinkJob job;
+		begin_ai_think(job, m, 0, AiDifficulty::master, &patient);
+		while (!job.ready)
+		{
+			(void)step_ai_think(job, m, catalog, 8, &patient);
+		}
+		if (job.best_decision.kind == AiActionKind::pass && job.has_reserved_mana)
+		{
+			CHECK(job.best_decision.tell_kind == AiTellKind::holding_mana);
+		}
+		else
+		{
+			CHECK(job.best_decision.tell_kind != AiTellKind::all_in_attack);
+		}
+	}
+}

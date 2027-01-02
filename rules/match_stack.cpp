@@ -1,4 +1,5 @@
 #include "rules/internal/match_internal.h"
+#include "rules/compact_sort.h"
 #include "rules/match.h"
 #include <algorithm>
 #include <array>
@@ -522,19 +523,19 @@ namespace internal
 			if (entering_is_saga && state.pending_triggers.size() > pending_before)
 			{
 				const int active = state.active_player;
-				std::stable_sort(state.pending_triggers.begin() +
-									 static_cast<std::ptrdiff_t>(pending_before),
-								 state.pending_triggers.end(),
-								 [active](const PendingTrigger& a, const PendingTrigger& b) noexcept
-								 {
-									 const int group_a = (a.controller == active) ? 0 : 1;
-									 const int group_b = (b.controller == active) ? 0 : 1;
-									 if (group_a != group_b)
-									 {
-										 return group_a < group_b;
-									 }
-									 return a.source_permanent_id < b.source_permanent_id;
-								 });
+				compact_stable_sort(
+					state.pending_triggers.begin() + static_cast<std::ptrdiff_t>(pending_before),
+					state.pending_triggers.end(),
+					[active](const PendingTrigger& a, const PendingTrigger& b) noexcept
+					{
+						const int group_a = (a.controller == active) ? 0 : 1;
+						const int group_b = (b.controller == active) ? 0 : 1;
+						if (group_a != group_b)
+						{
+							return group_a < group_b;
+						}
+						return a.source_permanent_id < b.source_permanent_id;
+					});
 			}
 			flush_pending_triggers(state, catalog);
 			if (!match_over(state) && !has_mid_resolution_choice(state))
@@ -670,9 +671,9 @@ namespace internal
 		{
 			return;
 		}
-		std::stable_sort(saga_triggers.begin(), saga_triggers.end(),
-						 [](const PendingTrigger& a, const PendingTrigger& b) noexcept
-						 { return a.source_permanent_id < b.source_permanent_id; });
+		compact_stable_sort(saga_triggers.begin(), saga_triggers.end(),
+							[](const PendingTrigger& a, const PendingTrigger& b) noexcept
+							{ return a.source_permanent_id < b.source_permanent_id; });
 		for (PendingTrigger& pending : saga_triggers)
 		{
 			++state.triggers_queued_this_turn;
@@ -1492,7 +1493,7 @@ namespace
 			{
 				to_erase.push_back(zone_index);
 			}
-			std::sort(to_erase.begin(), to_erase.end(), std::greater<std::size_t>());
+			compact_sort(to_erase.begin(), to_erase.end(), std::greater<std::size_t>());
 			for (const std::size_t idx : to_erase)
 			{
 				const bool is_discard = std::find(discard_indices.begin(), discard_indices.end(),

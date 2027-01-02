@@ -86,6 +86,8 @@ public:
 	void set_seat_is_ai(int seat, bool is_ai) noexcept;
 	bool seat_is_ai(int seat) const noexcept;
 	void set_seat_ai_tier(int seat, rules::AiDifficulty tier) noexcept;
+	void set_seat_ai_profile(int seat, const rules::AiProfile& profile,
+							 const std::vector<world::AiTellLine>& tells = {});
 	void set_spectator_mode(bool enabled) noexcept;
 	bool is_spectator_mode() const noexcept
 	{
@@ -547,6 +549,14 @@ private:
 	std::array<bool, 2> pre_spectator_seat_is_ai_{false, true};
 	std::array<rules::AiDifficulty, 2> seat_ai_tiers_{rules::AiDifficulty::veteran,
 													  rules::AiDifficulty::veteran};
+	std::array<rules::AiProfile, 2> seat_ai_profiles_{
+		rules::AiProfile::from_difficulty(rules::AiDifficulty::veteran),
+		rules::AiProfile::from_difficulty(rules::AiDifficulty::veteran)};
+	std::array<std::vector<world::AiTellLine>, 2> seat_ai_tells_{};
+	std::string active_tell_text_;
+	float active_tell_timer_ = 0.0f;
+	float tell_cooldown_timer_ = 0.0f;
+	std::optional<labrador::RectangleF> last_played_hand_anchor_;
 	bool spectator_paused_ = false;
 	bool spectator_step_requested_ = false;
 	int spectator_speed_ = 1;

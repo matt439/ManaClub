@@ -1,5 +1,6 @@
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "world/pack.h"
 
@@ -8,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -24,6 +27,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -534,9 +539,21 @@ struct CliOptions
 {
 	std::string pack_dir;
 	std::string all_in_dir;
+	std::string init_dir;
+	std::string init_id;
+	std::string init_name;
 	bool strict = false;
 	bool json_output = false;
+	bool watch = false;
+	int interval_ms = 500;
 };
+
+volatile std::sig_atomic_t g_stop_watch = 0;
+
+void handle_watch_signal(int) noexcept
+{
+	g_stop_watch = 1;
+}
 
 struct PackValidationResult
 {
@@ -559,7 +576,41 @@ struct LodePngBufferDeleter
 
 void print_usage(const char* argv0)
 {
-	std::cerr << "Usage: " << argv0 << " (--pack <dir> | --all-in <dir>) [--strict] [--json]\n";
+	std::cerr << "Usage:\n"
+			  << "  " << argv0
+			  << " (--pack <dir> | --all-in <dir>) [--strict] [--json] [--watch [--interval-ms "
+				 "<N>]]\n"
+			  << "  " << argv0 << " --init <dir> [--id <slug>] [--name <display_name>] [--json]\n";
+}
+
+int parse_strict_int(std::string_view text, const char* flag, int min_val, int max_val)
+{
+	if (text.empty())
+	{
+		throw std::runtime_error(std::string("Empty integer argument for ") + flag);
+	}
+	std::int64_t val = 0;
+	for (const char ch : text)
+	{
+		if (ch < '0' || ch > '9')
+		{
+			throw std::runtime_error(std::string("Invalid integer argument for ") + flag + ": '" +
+									 std::string(text) + "'");
+		}
+		val = val * 10 + (ch - '0');
+		if (val > static_cast<std::int64_t>(max_val))
+		{
+			throw std::runtime_error(std::string("Argument for ") + flag + " must be in [" +
+									 std::to_string(min_val) + ", " + std::to_string(max_val) +
+									 "].");
+		}
+	}
+	if (val < static_cast<std::int64_t>(min_val))
+	{
+		throw std::runtime_error(std::string("Argument for ") + flag + " must be in [" +
+								 std::to_string(min_val) + ", " + std::to_string(max_val) + "].");
+	}
+	return static_cast<int>(val);
 }
 
 CliOptions parse_args(int argc, char** argv)
@@ -585,6 +636,18 @@ CliOptions parse_args(int argc, char** argv)
 		{
 			opts.all_in_dir = std::string(require_next("--all-in"));
 		}
+		else if (arg == "--init")
+		{
+			opts.init_dir = std::string(require_next("--init"));
+		}
+		else if (arg == "--id")
+		{
+			opts.init_id = std::string(require_next("--id"));
+		}
+		else if (arg == "--name")
+		{
+			opts.init_name = std::string(require_next("--name"));
+		}
 		else if (arg == "--strict")
 		{
 			opts.strict = true;
@@ -592,6 +655,15 @@ CliOptions parse_args(int argc, char** argv)
 		else if (arg == "--json")
 		{
 			opts.json_output = true;
+		}
+		else if (arg == "--watch")
+		{
+			opts.watch = true;
+		}
+		else if (arg == "--interval-ms")
+		{
+			opts.interval_ms =
+				parse_strict_int(require_next("--interval-ms"), "--interval-ms", 50, 60000);
 		}
 		else if (arg == "--help" || arg == "-h")
 		{
@@ -604,10 +676,23 @@ CliOptions parse_args(int argc, char** argv)
 		}
 	}
 
+	if (!opts.init_dir.empty())
+	{
+		if (!opts.pack_dir.empty() || !opts.all_in_dir.empty() || opts.watch)
+		{
+			throw std::runtime_error(
+				"--init cannot be combined with --pack, --all-in, or --watch.");
+		}
+		return opts;
+	}
+	if (!opts.init_id.empty() || !opts.init_name.empty())
+	{
+		throw std::runtime_error("--id and --name can only be used with --init.");
+	}
 	if (opts.pack_dir.empty() && opts.all_in_dir.empty())
 	{
 		throw std::runtime_error(
-			"Required option --pack <dir> or --all-in <dir> was not provided.");
+			"Required option --pack <dir>, --all-in <dir>, or --init <dir> was not provided.");
 	}
 	return opts;
 }
@@ -633,6 +718,7 @@ void add_diag(std::vector<manaclub::world::PackDiagnostic>& out,
 		std::move(entity_id),
 		std::move(field),
 		std::move(message),
+		{},
 	});
 }
 
@@ -805,7 +891,7 @@ std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json
 		"sprite_frames",
 		"animation_strips",
 	};
-	root.reject_unknown_keys(root_allowed);
+	manaclub::game::codec::reject_unknown_keys_suggest(root, root_allowed);
 
 	constexpr std::array<std::string_view, 5> frame_allowed = {"name", "position", "size", "origin",
 															   "rotated"};
@@ -842,7 +928,7 @@ std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json
 	for (std::size_t i = 0; i < frames_arr.size(); ++i)
 	{
 		const labrador::JsonValue frame = frames_arr.at(i);
-		frame.reject_unknown_keys(frame_allowed);
+		manaclub::game::codec::reject_unknown_keys_suggest(frame, frame_allowed);
 		const std::string name = frame.identifier("name");
 		if (name.empty())
 		{
@@ -858,13 +944,13 @@ std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json
 					 "Duplicate sprite frame '" + name + "' in '" + rel_file + "'.");
 		}
 		const labrador::JsonValue pos = frame.object("position");
-		pos.reject_unknown_keys(xy_allowed);
+		manaclub::game::codec::reject_unknown_keys_suggest(pos, xy_allowed);
 		const labrador::JsonValue sz = frame.object("size");
-		sz.reject_unknown_keys(wh_allowed);
+		manaclub::game::codec::reject_unknown_keys_suggest(sz, wh_allowed);
 		if (frame.has("origin"))
 		{
 			const labrador::JsonValue orig = frame.object("origin");
-			orig.reject_unknown_keys(xy_allowed);
+			manaclub::game::codec::reject_unknown_keys_suggest(orig, xy_allowed);
 			(void)orig.number("x");
 			(void)orig.number("y");
 		}
@@ -883,7 +969,7 @@ std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json
 	for (std::size_t i = 0; i < strips_arr.size(); ++i)
 	{
 		const labrador::JsonValue strip = strips_arr.at(i);
-		strip.reject_unknown_keys(strip_allowed);
+		manaclub::game::codec::reject_unknown_keys_suggest(strip, strip_allowed);
 		const std::string name = strip.identifier("name");
 		if (name.empty())
 		{
@@ -899,7 +985,7 @@ std::set<std::string> read_sprite_sheet_frames(const std::filesystem::path& json
 					 "Duplicate animation strip '" + name + "' in '" + rel_file + "'.");
 		}
 		const labrador::JsonValue first = strip.object("first_frame");
-		first.reject_unknown_keys(rect_allowed);
+		manaclub::game::codec::reject_unknown_keys_suggest(first, rect_allowed);
 		const std::int64_t x = first.integer("x");
 		const std::int64_t y = first.integer("y");
 		const std::int64_t w = first.integer("w");
@@ -1401,9 +1487,9 @@ std::vector<std::filesystem::path> collect_target_dirs(const CliOptions& opts)
 }
 
 void write_json_report(const std::vector<PackValidationResult>& results, bool strict,
-					   int total_errors, int total_warnings, bool ok)
+					   int total_errors, int total_warnings, bool ok, bool pretty = true)
 {
-	labrador::JsonWriter w(true);
+	labrador::JsonWriter w(pretty);
 	w.begin_object();
 	w.key("strict");
 	w.boolean(strict);
@@ -1437,6 +1523,11 @@ void write_json_report(const std::vector<PackValidationResult>& results, bool st
 			w.string(d.field);
 			w.key("message");
 			w.string(d.message);
+			if (!d.suggestion.empty())
+			{
+				w.key("suggestion");
+				w.string(d.suggestion);
+			}
 			w.end_object();
 		}
 		w.end_array();
@@ -1450,7 +1541,7 @@ void write_json_report(const std::vector<PackValidationResult>& results, bool st
 	w.key("ok");
 	w.boolean(ok);
 	w.end_object();
-	std::cout << w.finish() << '\n';
+	std::cout << w.finish() << '\n' << std::flush;
 }
 
 void write_text_report(const std::vector<PackValidationResult>& results, bool strict,
@@ -1471,12 +1562,969 @@ void write_text_report(const std::vector<PackValidationResult>& results, bool st
 			{
 				std::cout << "." << d.field;
 			}
-			std::cout << "]: " << d.message << "\n";
+			std::cout << "]: " << d.message;
+			if (!d.suggestion.empty())
+			{
+				std::cout << " (did you mean '" << d.suggestion << "'?)";
+			}
+			std::cout << "\n";
 		}
 	}
 	std::cout << "Summary: " << results.size() << " pack(s), " << total_errors << " error(s), "
 			  << total_warnings << " warning(s)" << (strict ? " [strict]" : "") << " -> "
-			  << (ok ? "OK" : "FAILED") << "\n";
+			  << (ok ? "OK" : "FAILED") << "\n"
+			  << std::flush;
+}
+
+// -------------------------------------------------------------------------
+// --init starter pack scaffolding
+// -------------------------------------------------------------------------
+
+std::string title_case_slug(std::string_view slug)
+{
+	std::string out;
+	out.reserve(slug.size());
+	bool cap_next = true;
+	for (const char ch : slug)
+	{
+		if (ch == '_' || ch == '-')
+		{
+			if (!out.empty() && out.back() != ' ')
+			{
+				out.push_back(' ');
+			}
+			cap_next = true;
+			continue;
+		}
+		if (cap_next)
+		{
+			out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+			cap_next = false;
+		}
+		else
+		{
+			out.push_back(ch);
+		}
+	}
+	while (!out.empty() && out.back() == ' ')
+	{
+		out.pop_back();
+	}
+	return out.empty() ? std::string("Starter Pack") : out;
+}
+
+void write_binary_file(const std::filesystem::path& path, const void* data, std::size_t size)
+{
+	const EntryStatus existing = inspect_entry_nofollow(path);
+	if (existing.kind == EntryKind::link_or_reparse)
+	{
+		throw std::runtime_error("Refusing to write through symlink '" +
+								 labrador::path_to_utf8(path) + "'.");
+	}
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if (!out)
+	{
+		throw std::runtime_error("Failed to create file '" + labrador::path_to_utf8(path) + "'.");
+	}
+	if (size > 0u)
+	{
+		out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+	}
+	out.flush();
+	if (!out)
+	{
+		throw std::runtime_error("Failed to write file '" + labrador::path_to_utf8(path) + "'.");
+	}
+}
+
+void write_text_file(const std::filesystem::path& path, std::string_view text)
+{
+	write_binary_file(path, text.data(), text.size());
+}
+
+void write_paletted_png(const std::filesystem::path& path, unsigned width, unsigned height,
+						const std::vector<std::array<unsigned char, 4>>& palette,
+						const std::vector<unsigned char>& indices)
+{
+	if (palette.empty() || palette.size() > 256u)
+	{
+		throw std::runtime_error("Starter PNG palette must contain 1..256 colors.");
+	}
+	if (indices.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
+	{
+		throw std::runtime_error("Starter PNG pixel buffer size mismatch.");
+	}
+	lodepng::State state;
+	state.info_raw.colortype = LCT_PALETTE;
+	state.info_raw.bitdepth = 8;
+	state.info_png.color.colortype = LCT_PALETTE;
+	state.info_png.color.bitdepth = 8;
+	for (const auto& color : palette)
+	{
+		const unsigned err1 =
+			lodepng_palette_add(&state.info_raw, color[0], color[1], color[2], color[3]);
+		const unsigned err2 =
+			lodepng_palette_add(&state.info_png.color, color[0], color[1], color[2], color[3]);
+		if (err1 != 0u || err2 != 0u)
+		{
+			throw std::runtime_error("Failed to populate starter PNG palette.");
+		}
+	}
+	state.encoder.auto_convert = 0;
+
+	std::vector<unsigned char> png_bytes;
+	const unsigned err = lodepng::encode(png_bytes, indices, width, height, state);
+	if (err != 0u)
+	{
+		throw std::runtime_error("Failed to encode starter PNG '" + labrador::path_to_utf8(path) +
+								 "': " + std::string(lodepng_error_text(err)));
+	}
+	write_binary_file(path, png_bytes.data(), png_bytes.size());
+}
+
+void fill_atlas_tile(std::vector<unsigned char>& atlas, unsigned atlas_w, unsigned tile_x,
+					 unsigned tile_y, unsigned tile_w, unsigned tile_h, unsigned char bg_idx,
+					 unsigned char border_idx, unsigned char accent_idx)
+{
+	for (unsigned py = 0u; py < tile_h; ++py)
+	{
+		for (unsigned px = 0u; px < tile_w; ++px)
+		{
+			const bool is_border = (px == 0u || py == 0u || px + 1u == tile_w || py + 1u == tile_h);
+			const unsigned cx = tile_w / 2u;
+			const unsigned cy = tile_h / 2u;
+			const unsigned dx = (px > cx) ? (px - cx) : (cx - px);
+			const unsigned dy = (py > cy) ? (py - cy) : (cy - py);
+			const bool is_accent = (dx + dy <= std::min(tile_w, tile_h) / 4u);
+			const unsigned char idx = is_border ? border_idx : (is_accent ? accent_idx : bg_idx);
+			atlas[(static_cast<std::size_t>(tile_y + py) * atlas_w) + (tile_x + px)] = idx;
+		}
+	}
+}
+
+void write_sprite_sheet_json(
+	const std::filesystem::path& path,
+	const std::vector<std::tuple<std::string_view, int, int, int, int>>& frames)
+{
+	labrador::JsonWriter w(true);
+	w.begin_object();
+	w.key("sprite_frames");
+	w.begin_array();
+	for (const auto& [name, x, y, fw, fh] : frames)
+	{
+		w.begin_object();
+		w.key("name");
+		w.string(name);
+		w.key("position");
+		w.begin_object();
+		w.key("x");
+		w.integer(x);
+		w.key("y");
+		w.integer(y);
+		w.end_object();
+		w.key("size");
+		w.begin_object();
+		w.key("w");
+		w.integer(fw);
+		w.key("h");
+		w.integer(fh);
+		w.end_object();
+		w.end_object();
+	}
+	w.end_array();
+	w.key("animation_strips");
+	w.begin_array();
+	w.end_array();
+	w.end_object();
+	write_text_file(path, w.finish() + "\n");
+}
+
+int init_starter_pack(const CliOptions& opts)
+{
+	const std::filesystem::path out_dir =
+		normalize_for_symlink_check(labrador::path_from_utf8(opts.init_dir));
+	if (out_dir.empty())
+	{
+		throw std::runtime_error("--init target directory must not be empty.");
+	}
+
+	const std::string folder_name = labrador::path_to_utf8(out_dir.filename());
+	if (folder_name.empty())
+	{
+		throw std::runtime_error("--init target path must end with a pack directory name.");
+	}
+	if (is_windows_reserved_name(folder_name))
+	{
+		throw std::runtime_error("Target directory name '" + folder_name +
+								 "' is a Windows reserved device name.");
+	}
+
+	const std::string pack_id = opts.init_id.empty() ? folder_name : opts.init_id;
+	if (!manaclub::world::is_valid_slug(pack_id))
+	{
+		throw std::runtime_error("Pack id '" + pack_id +
+								 "' must be a valid lowercase ASCII slug ([a-z0-9_-]+, 1..64 "
+								 "chars).");
+	}
+	if (is_windows_reserved_name(pack_id))
+	{
+		throw std::runtime_error("Pack id '" + pack_id + "' is a Windows reserved device name.");
+	}
+	if (pack_id != folder_name)
+	{
+		throw std::runtime_error("Pack id '" + pack_id + "' must match target directory name '" +
+								 folder_name + "'.");
+	}
+
+	const EntryStatus status = inspect_entry_nofollow(out_dir);
+	if (status.kind == EntryKind::link_or_reparse)
+	{
+		throw std::runtime_error("Refusing to initialize symlinked directory '" + opts.init_dir +
+								 "'.");
+	}
+	if (status.kind == EntryKind::error)
+	{
+		throw std::runtime_error("Unable to inspect target directory '" + opts.init_dir +
+								 "': " + status.error_message);
+	}
+	if (status.kind == EntryKind::regular || status.kind == EntryKind::other)
+	{
+		throw std::runtime_error("Target path '" + opts.init_dir +
+								 "' already exists and is not a directory.");
+	}
+	if (status.kind == EntryKind::directory)
+	{
+		const EntryStatus manifest_status = inspect_entry_nofollow(out_dir / "pack.json");
+		if (manifest_status.kind != EntryKind::not_found)
+		{
+			throw std::runtime_error("Refusing to overwrite existing pack.json in '" +
+									 opts.init_dir + "'.");
+		}
+		std::error_code dir_ec;
+		const std::filesystem::directory_iterator it(out_dir, dir_ec);
+		if (dir_ec)
+		{
+			throw std::runtime_error("Failed to read target directory '" + opts.init_dir +
+									 "': " + dir_ec.message());
+		}
+		if (it != std::filesystem::directory_iterator{})
+		{
+			throw std::runtime_error("Refusing to initialize non-empty directory '" +
+									 opts.init_dir + "'.");
+		}
+	}
+	else
+	{
+		std::error_code mkdir_ec;
+		std::filesystem::create_directories(out_dir, mkdir_ec);
+		if (mkdir_ec)
+		{
+			throw std::runtime_error("Failed to create target directory '" + opts.init_dir +
+									 "': " + mkdir_ec.message());
+		}
+	}
+
+	const std::filesystem::path art_dir = out_dir / "art";
+	std::error_code art_ec;
+	std::filesystem::create_directories(art_dir, art_ec);
+	if (art_ec)
+	{
+		throw std::runtime_error("Failed to create art directory: " + art_ec.message());
+	}
+
+	const std::string display_name =
+		opts.init_name.empty() ? title_case_slug(pack_id) : opts.init_name;
+
+	// 1. pack.json
+	{
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("schema_version");
+		w.integer(1);
+		w.key("id");
+		w.string(pack_id);
+		w.key("display_name");
+		w.string(display_name);
+		w.key("author");
+		w.string("Pack Author");
+		w.key("version");
+		w.string("0.1.0");
+		w.key("description");
+		w.string("Original minimal starter pack generated by ManaClubPackValidator --init.");
+		w.key("icon");
+		w.string("badge_hearth");
+		w.key("currency_name");
+		w.string("Coins");
+		w.key("min_deck_size");
+		w.integer(40);
+		w.key("max_copies_per_card");
+		w.integer(4);
+		w.key("max_creature_slots");
+		w.integer(4);
+		w.key("max_support_slots");
+		w.integer(4);
+		w.key("starter_decks");
+		w.begin_array();
+		w.string("starter_deck");
+		w.end_array();
+		w.key("art_sheets");
+		w.begin_object();
+		w.key("card_art");
+		w.string("card_art");
+		w.key("portraits");
+		w.string("portraits");
+		w.key("badges");
+		w.string("badges");
+		w.key("overworld");
+		w.string("overworld");
+		w.end_object();
+		w.end_object();
+		write_text_file(out_dir / "pack.json", w.finish() + "\n");
+	}
+
+	// 2. palette.json
+	{
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("name");
+		w.string("Starter Dusk 256");
+		w.key("max_colors");
+		w.integer(256);
+		w.key("bg_hex");
+		w.string("141824");
+		w.key("panel_hex");
+		w.string("22293b");
+		w.key("border_hex");
+		w.string("687a9c");
+		w.key("accent_hex");
+		w.string("f2c14e");
+		w.key("text_hex");
+		w.string("f4f1ea");
+		w.end_object();
+		write_text_file(out_dir / "palette.json", w.finish() + "\n");
+	}
+
+	// 3. cards.json (2 basic lands + 6 vanilla creatures)
+	struct StarterCard
+	{
+		const char* id;
+		const char* name;
+		const char* cost;
+		const char* type;
+		const char* rarity;
+		std::array<const char*, 2> subtypes;
+		const char* produces;
+		int power;
+		int toughness;
+		const char* rules_text;
+		const char* flavor_text;
+		unsigned char color_idx;
+	};
+	constexpr StarterCard k_cards[] = {
+		{"starter_plains",
+		 "Sunfield",
+		 "",
+		 "land",
+		 "common",
+		 {"Basic", "Plains"},
+		 "W",
+		 0,
+		 0,
+		 "Tap: Add W.",
+		 "Quiet golden grass beneath a bright sky.",
+		 2},
+		{"starter_mountain",
+		 "Cinderpeak",
+		 "",
+		 "land",
+		 "common",
+		 {"Basic", "Mountain"},
+		 "R",
+		 0,
+		 0,
+		 "Tap: Add R.",
+		 "Warm embers curl above the red ridge.",
+		 3},
+		{"starter_lantern_scout",
+		 "Lantern Scout",
+		 "1W",
+		 "creature",
+		 "common",
+		 {"Soldier", nullptr},
+		 "",
+		 2,
+		 1,
+		 "",
+		 "First at the doorway when dusk settles.",
+		 2},
+		{"starter_hearth_guard",
+		 "Hearth Guard",
+		 "1W",
+		 "creature",
+		 "common",
+		 {"Guard", nullptr},
+		 "",
+		 1,
+		 3,
+		 "",
+		 "Steady shield beside the club table.",
+		 2},
+		{"starter_cinder_runner",
+		 "Cinder Runner",
+		 "R",
+		 "creature",
+		 "common",
+		 {"Scout", nullptr},
+		 "",
+		 1,
+		 1,
+		 "",
+		 "Quick footsteps across warm stone.",
+		 3},
+		{"starter_banner_bearer",
+		 "Banner Bearer",
+		 "2W",
+		 "creature",
+		 "uncommon",
+		 {"Knight", nullptr},
+		 "",
+		 2,
+		 3,
+		 "",
+		 "Raises the crest before the first draw.",
+		 4},
+		{"starter_forge_adept",
+		 "Forge Adept",
+		 "1R",
+		 "creature",
+		 "uncommon",
+		 {"Smith", nullptr},
+		 "",
+		 2,
+		 2,
+		 "",
+		 "Tempers simple steel into lasting craft.",
+		 3},
+		{"starter_dawn_captain",
+		 "Dawn Captain",
+		 "2WR",
+		 "creature",
+		 "rare",
+		 {"Captain", nullptr},
+		 "",
+		 4,
+		 4,
+		 "",
+		 "Leads every table match with calm resolve.",
+		 5},
+	};
+	{
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("cards");
+		w.begin_array();
+		for (const StarterCard& c : k_cards)
+		{
+			w.begin_object();
+			w.key("id");
+			w.string(c.id);
+			w.key("name");
+			w.string(c.name);
+			w.key("cost");
+			w.string(c.cost);
+			w.key("type");
+			w.string(c.type);
+			w.key("rarity");
+			w.string(c.rarity);
+			w.key("subtypes");
+			w.begin_array();
+			for (const char* st : c.subtypes)
+			{
+				if (st != nullptr)
+				{
+					w.string(st);
+				}
+			}
+			w.end_array();
+			if (c.produces[0] != '\0')
+			{
+				w.key("produces");
+				w.string(c.produces);
+			}
+			else
+			{
+				w.key("power");
+				w.integer(c.power);
+				w.key("toughness");
+				w.integer(c.toughness);
+			}
+			if (c.rules_text[0] != '\0')
+			{
+				w.key("rules_text");
+				w.string(c.rules_text);
+			}
+			w.key("flavor_text");
+			w.string(c.flavor_text);
+			w.key("art");
+			w.string(c.id);
+			w.end_object();
+		}
+		w.end_array();
+		w.end_object();
+		write_text_file(out_dir / "cards.json", w.finish() + "\n");
+	}
+
+	// 4. decks.json (40-card starter deck)
+	{
+		constexpr std::pair<const char*, int> k_deck_entries[] = {
+			{"starter_plains", 8},		 {"starter_mountain", 8},	   {"starter_lantern_scout", 4},
+			{"starter_hearth_guard", 4}, {"starter_cinder_runner", 4}, {"starter_banner_bearer", 4},
+			{"starter_forge_adept", 4},	 {"starter_dawn_captain", 4},
+		};
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("decks");
+		w.begin_array();
+		w.begin_object();
+		w.key("id");
+		w.string("starter_deck");
+		w.key("name");
+		w.string("Starter Vanguard");
+		w.key("archetype_tag");
+		w.string("WR Starter");
+		w.key("difficulty_tag");
+		w.string("Beginner");
+		w.key("summary");
+		w.string("Balanced starter deck of steady defenders and brisk attackers.");
+		w.key("cards");
+		w.begin_array();
+		for (const auto& [cid, count] : k_deck_entries)
+		{
+			w.begin_object();
+			w.key("card_id");
+			w.string(cid);
+			w.key("count");
+			w.integer(count);
+			w.end_object();
+		}
+		w.end_array();
+		w.end_object();
+		w.end_array();
+		w.end_object();
+		write_text_file(out_dir / "decks.json", w.finish() + "\n");
+	}
+
+	// 5. boosters.json
+	{
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("boosters");
+		w.begin_array();
+		w.begin_object();
+		w.key("id");
+		w.string("core_booster");
+		w.key("name");
+		w.string("Core Starter Pack");
+		w.key("price");
+		w.integer(100);
+		w.key("required_badges");
+		w.integer(0);
+		w.key("slots");
+		w.begin_array();
+		const std::pair<const char*, int> k_slots[] = {{"common", 3}, {"uncommon", 1}, {"rare", 1}};
+		for (const auto& [rarity, count] : k_slots)
+		{
+			w.begin_object();
+			w.key("rarity");
+			w.string(rarity);
+			w.key("count");
+			w.integer(count);
+			w.key("colors");
+			w.begin_array();
+			w.string("W");
+			w.string("R");
+			w.end_array();
+			w.key("allow_colorless");
+			w.boolean(false);
+			w.key("allow_dual_lands");
+			w.boolean(false);
+			w.end_object();
+		}
+		w.end_array();
+		w.end_object();
+		w.end_array();
+		w.end_object();
+		write_text_file(out_dir / "boosters.json", w.finish() + "\n");
+	}
+
+	// 6. clubs.json
+	{
+		labrador::JsonWriter w(true);
+		w.begin_object();
+		w.key("clubs");
+		w.begin_array();
+		w.begin_object();
+		w.key("id");
+		w.string("hearth_hall");
+		w.key("name");
+		w.string("Hearth Hall");
+		w.key("badge_name");
+		w.string("Hearth Crest");
+		w.key("required_badges");
+		w.integer(0);
+		w.key("is_champion");
+		w.boolean(false);
+		w.key("badge_art");
+		w.string("badge_hearth");
+		w.key("npcs");
+		w.begin_array();
+		w.begin_object();
+		w.key("id");
+		w.string("host_arin");
+		w.key("name");
+		w.string("Arin");
+		w.key("title");
+		w.string("Hall Lead");
+		w.key("role");
+		w.string("leader");
+		w.key("ai_tier");
+		w.string("rookie");
+		w.key("portrait");
+		w.string("npc_arin");
+		w.key("deck_id");
+		w.string("starter_deck");
+		w.key("greeting");
+		w.string("Welcome! Take a seat for a friendly opening duel.");
+		w.key("victory_line");
+		w.string("Well played! Take the Hearth Crest.");
+		w.key("defeat_line");
+		w.string("Good match. Come back anytime for another round.");
+		w.key("reward_currency");
+		w.integer(50);
+		w.key("reward_booster_id");
+		w.string("core_booster");
+		w.end_object();
+		w.end_array();
+		w.end_object();
+		w.end_array();
+		w.end_object();
+		write_text_file(out_dir / "clubs.json", w.finish() + "\n");
+	}
+
+	// 7. Paletted PNG atlases & matching art/*.json sprite sheets (<= 8 colors each)
+	const std::vector<std::array<unsigned char, 4>> palette = {
+		{0u, 0u, 0u, 0u},		  // 0: transparent
+		{20u, 24u, 36u, 255u},	  // 1: dark border/bg
+		{186u, 154u, 96u, 255u},  // 2: warm sandstone
+		{178u, 72u, 52u, 255u},	  // 3: ember terracotta
+		{58u, 114u, 168u, 255u},  // 4: slate cerulean
+		{242u, 193u, 78u, 255u},  // 5: brass accent
+		{72u, 128u, 82u, 255u},	  // 6: moss green
+		{244u, 241u, 234u, 255u}, // 7: cream highlight
+	};
+
+	// card_art (4x2 grid of 48x32 tiles)
+	{
+		constexpr unsigned tw = 48u;
+		constexpr unsigned th = 32u;
+		constexpr unsigned cols = 4u;
+		constexpr unsigned rows = 2u;
+		constexpr unsigned aw = tw * cols;
+		constexpr unsigned ah = th * rows;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(aw) * ah, 1u);
+		std::vector<std::tuple<std::string_view, int, int, int, int>> frames;
+		for (std::size_t i = 0; i < 8u; ++i)
+		{
+			const unsigned tx = static_cast<unsigned>(i % cols) * tw;
+			const unsigned ty = static_cast<unsigned>(i / cols) * th;
+			fill_atlas_tile(pixels, aw, tx, ty, tw, th, k_cards[i].color_idx, 1u, 5u);
+			frames.emplace_back(k_cards[i].id, static_cast<int>(tx), static_cast<int>(ty),
+								static_cast<int>(tw), static_cast<int>(th));
+		}
+		write_paletted_png(art_dir / "card_art.png", aw, ah, palette, pixels);
+		write_sprite_sheet_json(art_dir / "card_art.json", frames);
+	}
+
+	// portraits (1 tile of 32x32)
+	{
+		constexpr unsigned w = 32u;
+		constexpr unsigned h = 32u;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(w) * h, 1u);
+		fill_atlas_tile(pixels, w, 0u, 0u, w, h, 4u, 1u, 7u);
+		write_paletted_png(art_dir / "portraits.png", w, h, palette, pixels);
+		write_sprite_sheet_json(art_dir / "portraits.json", {{"npc_arin", 0, 0, 32, 32}});
+	}
+
+	// badges (1 tile of 24x24)
+	{
+		constexpr unsigned w = 24u;
+		constexpr unsigned h = 24u;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(w) * h, 0u);
+		fill_atlas_tile(pixels, w, 0u, 0u, w, h, 5u, 1u, 7u);
+		write_paletted_png(art_dir / "badges.png", w, h, palette, pixels);
+		write_sprite_sheet_json(art_dir / "badges.json", {{"badge_hearth", 0, 0, 24, 24}});
+	}
+
+	// overworld (8x6 grid of 16x16 tiles covering all 41 required frames)
+	{
+		constexpr unsigned tw = 16u;
+		constexpr unsigned th = 16u;
+		constexpr unsigned cols = 8u;
+		constexpr unsigned rows = 6u;
+		constexpr unsigned aw = tw * cols;
+		constexpr unsigned ah = th * rows;
+		std::vector<unsigned char> pixels(static_cast<std::size_t>(aw) * ah, 0u);
+		std::vector<std::string> frame_names;
+		frame_names.reserve(41u);
+		constexpr const char* archetypes[] = {"player", "npc_member", "npc_leader", "npc_champion"};
+		constexpr const char* dirs[] = {"down", "up", "left", "right"};
+		for (const char* arch : archetypes)
+		{
+			for (const char* dir : dirs)
+			{
+				for (int step = 0; step < 2; ++step)
+				{
+					frame_names.push_back(std::string(arch) + "_" + dir + "_" +
+										  std::to_string(step));
+				}
+			}
+		}
+		constexpr const char* stations[] = {
+			"station_shop",	   "station_deck",		"station_tournament",
+			"station_trophy",  "station_directory", "station_limited",
+			"station_puzzles", "station_bounties",	"station_skirmish"};
+		for (const char* st : stations)
+		{
+			frame_names.emplace_back(st);
+		}
+		std::vector<std::tuple<std::string_view, int, int, int, int>> frames;
+		frames.reserve(frame_names.size());
+		for (std::size_t i = 0; i < frame_names.size(); ++i)
+		{
+			const unsigned tx = static_cast<unsigned>(i % cols) * tw;
+			const unsigned ty = static_cast<unsigned>(i / cols) * th;
+			const unsigned char bg = static_cast<unsigned char>(2u + (i % 5u));
+			fill_atlas_tile(pixels, aw, tx, ty, tw, th, bg, 1u, 7u);
+			frames.emplace_back(frame_names[i], static_cast<int>(tx), static_cast<int>(ty),
+								static_cast<int>(tw), static_cast<int>(th));
+		}
+		write_paletted_png(art_dir / "overworld.png", aw, ah, palette, pixels);
+		write_sprite_sheet_json(art_dir / "overworld.json", frames);
+	}
+
+	// Self-verify generated starter pack strictly (must pass with 0 errors and 0 warnings).
+	PackValidationResult check = validate_single_pack(out_dir, /*strict=*/true);
+	const bool ok = (check.error_count == 0) && (check.warning_count == 0);
+	std::vector<PackValidationResult> results;
+	results.push_back(std::move(check));
+	const int errs = results[0].error_count;
+	const int warns = results[0].warning_count;
+	if (opts.json_output)
+	{
+		write_json_report(results, /*strict=*/true, errs, warns, ok, /*pretty=*/true);
+	}
+	else
+	{
+		write_text_report(results, /*strict=*/true, errs, warns, ok);
+	}
+	return ok ? 0 : 1;
+}
+
+// -------------------------------------------------------------------------
+// --watch deterministic nofollow fingerprint scanner
+// -------------------------------------------------------------------------
+
+struct WatchFileStamp
+{
+	std::string rel_path;
+	std::uintmax_t size = 0;
+	std::int64_t mtime_ticks = 0;
+
+	bool operator==(const WatchFileStamp& other) const noexcept = default;
+};
+
+void append_watch_stamp(std::vector<WatchFileStamp>& stamps, const std::filesystem::path& path,
+						const std::string& rel_path)
+{
+	std::error_code ec;
+	const std::uintmax_t sz = std::filesystem::file_size(path, ec);
+	const std::uintmax_t size = ec ? 0u : sz;
+	ec.clear();
+	const auto mtime = std::filesystem::last_write_time(path, ec);
+	const std::int64_t ticks = ec ? 0 : static_cast<std::int64_t>(mtime.time_since_epoch().count());
+	stamps.push_back(WatchFileStamp{rel_path, size, ticks});
+}
+
+std::vector<WatchFileStamp>
+compute_watch_fingerprint(const std::vector<std::filesystem::path>& dirs)
+{
+	std::vector<WatchFileStamp> stamps;
+	for (const std::filesystem::path& raw_dir : dirs)
+	{
+		const std::filesystem::path pack_dir = normalize_for_symlink_check(raw_dir);
+		const std::string prefix = labrador::path_to_utf8(pack_dir) + "/";
+		const EntryStatus dir_status = inspect_entry_nofollow(pack_dir);
+		if (dir_status.kind != EntryKind::directory)
+		{
+			stamps.push_back(WatchFileStamp{prefix + "<dir-missing>", 0u,
+											static_cast<std::int64_t>(dir_status.kind)});
+			continue;
+		}
+
+		// Top-level *.json
+		std::error_code ec;
+		std::filesystem::directory_iterator it(pack_dir, ec);
+		const std::filesystem::directory_iterator end;
+		for (; !ec && it != end; it.increment(ec))
+		{
+			const std::filesystem::path p = normalize_for_symlink_check(it->path());
+			const std::string ext_lower = to_lower_ascii(labrador::path_to_utf8(p.extension()));
+			if (ext_lower != ".json")
+			{
+				continue;
+			}
+			const EntryStatus st = inspect_entry_nofollow(p);
+			if (st.kind == EntryKind::regular)
+			{
+				append_watch_stamp(stamps, p, prefix + labrador::path_to_utf8(p.filename()));
+			}
+		}
+
+		// art/* and audio/*
+		for (const char* sub_name : {"art", "audio"})
+		{
+			const std::filesystem::path sub_dir = pack_dir / sub_name;
+			const EntryStatus sub_status = inspect_entry_nofollow(sub_dir);
+			if (sub_status.kind != EntryKind::directory)
+			{
+				continue;
+			}
+			std::error_code sub_ec;
+			std::filesystem::directory_iterator sub_it(sub_dir, sub_ec);
+			for (; !sub_ec && sub_it != end; sub_it.increment(sub_ec))
+			{
+				const std::filesystem::path p = normalize_for_symlink_check(sub_it->path());
+				const EntryStatus st = inspect_entry_nofollow(p);
+				if (st.kind == EntryKind::regular)
+				{
+					append_watch_stamp(
+						stamps, p, prefix + sub_name + "/" + labrador::path_to_utf8(p.filename()));
+				}
+			}
+		}
+	}
+	std::sort(stamps.begin(), stamps.end(), [](const WatchFileStamp& a, const WatchFileStamp& b)
+			  { return a.rel_path < b.rel_path; });
+	return stamps;
+}
+
+bool run_validation_pass(const std::vector<std::filesystem::path>& dirs, const CliOptions& opts,
+						 bool json_pretty)
+{
+	std::vector<PackValidationResult> results;
+	results.reserve(dirs.size());
+	std::map<std::string, std::string> seen_pack_ids;
+	int total_errors = 0;
+	int total_warnings = 0;
+	for (const std::filesystem::path& dir : dirs)
+	{
+		PackValidationResult r = validate_single_pack(dir, opts.strict);
+		if (r.has_parsed_id && !r.id.empty())
+		{
+			const auto [seen_it, inserted] = seen_pack_ids.emplace(r.id, r.dir);
+			if (!inserted)
+			{
+				add_diag(r.diagnostics, manaclub::world::PackDiagnosticSeverity::error, "pack.json",
+						 r.id, "id",
+						 "Duplicate pack id '" + r.id + "' (already seen at '" + seen_it->second +
+							 "').");
+				++r.error_count;
+				r.valid = false;
+			}
+		}
+		total_errors += r.error_count;
+		total_warnings += r.warning_count;
+		results.push_back(std::move(r));
+	}
+
+	const bool ok = (total_errors == 0) && (!opts.strict || total_warnings == 0);
+	if (opts.json_output)
+	{
+		write_json_report(results, opts.strict, total_errors, total_warnings, ok, json_pretty);
+	}
+	else
+	{
+		write_text_report(results, opts.strict, total_errors, total_warnings, ok);
+	}
+	return ok;
+}
+
+void sleep_interruptible_ms(int interval_ms)
+{
+	int remaining = interval_ms;
+	while (remaining > 0 && g_stop_watch == 0)
+	{
+		const int step = std::min(remaining, 50);
+		std::this_thread::sleep_for(std::chrono::milliseconds(step));
+		remaining -= step;
+	}
+}
+
+int run_watch_mode(const CliOptions& opts, const std::vector<std::filesystem::path>& dirs)
+{
+	g_stop_watch = 0;
+	std::signal(SIGINT, handle_watch_signal);
+	std::signal(SIGTERM, handle_watch_signal);
+
+	std::size_t iteration = 1u;
+	if (!opts.json_output)
+	{
+		std::cout << "--- [watch #" << iteration << "] initial validation (interval "
+				  << opts.interval_ms << "ms) ---\n"
+				  << std::flush;
+	}
+	std::vector<WatchFileStamp> last_fp = compute_watch_fingerprint(dirs);
+	(void)run_validation_pass(dirs, opts, /*json_pretty=*/false);
+
+	bool has_pending = false;
+	std::vector<WatchFileStamp> pending_fp;
+	while (g_stop_watch == 0)
+	{
+		sleep_interruptible_ms(opts.interval_ms);
+		if (g_stop_watch != 0)
+		{
+			break;
+		}
+		std::vector<WatchFileStamp> current_fp = compute_watch_fingerprint(dirs);
+		if (current_fp == last_fp)
+		{
+			has_pending = false;
+			pending_fp.clear();
+			continue;
+		}
+		if (!has_pending || current_fp != pending_fp)
+		{
+			has_pending = true;
+			pending_fp = std::move(current_fp);
+			continue;
+		}
+		// Debounced for 1 tick: changes have settled.
+		last_fp = std::move(current_fp);
+		has_pending = false;
+		pending_fp.clear();
+		++iteration;
+		if (!opts.json_output)
+		{
+			std::cout << "\n--- [watch #" << iteration << "] change detected ---\n" << std::flush;
+		}
+		(void)run_validation_pass(dirs, opts, /*json_pretty=*/false);
+	}
+
+	if (!opts.json_output)
+	{
+		std::cout << "--- [watch] stopped ---\n" << std::flush;
+	}
+	return 0;
 }
 } // namespace
 
@@ -1485,43 +2533,16 @@ int main(int argc, char** argv)
 	try
 	{
 		const CliOptions opts = parse_args(argc, argv);
+		if (!opts.init_dir.empty())
+		{
+			return init_starter_pack(opts);
+		}
 		const std::vector<std::filesystem::path> dirs = collect_target_dirs(opts);
-
-		std::vector<PackValidationResult> results;
-		results.reserve(dirs.size());
-		std::map<std::string, std::string> seen_pack_ids;
-		int total_errors = 0;
-		int total_warnings = 0;
-		for (const std::filesystem::path& dir : dirs)
+		if (opts.watch)
 		{
-			PackValidationResult r = validate_single_pack(dir, opts.strict);
-			if (r.has_parsed_id && !r.id.empty())
-			{
-				const auto [seen_it, inserted] = seen_pack_ids.emplace(r.id, r.dir);
-				if (!inserted)
-				{
-					add_diag(r.diagnostics, manaclub::world::PackDiagnosticSeverity::error,
-							 "pack.json", r.id, "id",
-							 "Duplicate pack id '" + r.id + "' (already seen at '" +
-								 seen_it->second + "').");
-					++r.error_count;
-					r.valid = false;
-				}
-			}
-			total_errors += r.error_count;
-			total_warnings += r.warning_count;
-			results.push_back(std::move(r));
+			return run_watch_mode(opts, dirs);
 		}
-
-		const bool ok = (total_errors == 0) && (!opts.strict || total_warnings == 0);
-		if (opts.json_output)
-		{
-			write_json_report(results, opts.strict, total_errors, total_warnings, ok);
-		}
-		else
-		{
-			write_text_report(results, opts.strict, total_errors, total_warnings, ok);
-		}
+		const bool ok = run_validation_pass(dirs, opts, /*json_pretty=*/true);
 		return ok ? 0 : 1;
 	}
 	catch (const std::exception& err)

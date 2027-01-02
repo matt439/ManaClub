@@ -339,6 +339,60 @@ namespace
 		read_fields<NpcDefSchema>(obj, out, version);
 	}
 
+	struct AiProfileSchema
+	{
+		static constexpr auto fields = std::make_tuple(
+			Field<rules::AiProfile, &rules::AiProfile::base_difficulty, 4>{
+				"base_difficulty", FieldPresence::optional, write_ai_tier, read_ai_tier},
+			Field<rules::AiProfile, &rules::AiProfile::aggression, 4>{"aggression",
+																	  FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::card_advantage, 4>{"card_advantage",
+																		  FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::tempo, 4>{"tempo", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::patience, 4>{"patience",
+																	FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::risk_tolerance, 4>{"risk_tolerance",
+																		  FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::mulligan_min_lands, 4>{
+				"mulligan_min_lands", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::mulligan_max_lands, 4>{
+				"mulligan_max_lands", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::mulligan_curve_cap, 4>{
+				"mulligan_curve_cap", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::max_mulligans, 4>{"max_mulligans",
+																		 FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::use_lookahead, 4>{"use_lookahead",
+																		 FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::hold_creatures_main2, 4>{
+				"hold_creatures_main2", FieldPresence::optional},
+			Field<rules::AiProfile, &rules::AiProfile::max_instant_lookahead_sims, 4>{
+				"max_instant_lookahead_sims", FieldPresence::optional});
+	};
+
+	void write_opt_ai_profile(labrador::JsonWriter& w, std::string_view k,
+							  const std::optional<rules::AiProfile>& prof)
+	{
+		if (!prof.has_value())
+		{
+			return;
+		}
+		w.key(k);
+		w.begin_object();
+		write_fields<AiProfileSchema>(w, *prof, current_resume_schema_version);
+		w.end_object();
+	}
+	void read_opt_ai_profile(const labrador::JsonValue& n, const char* k,
+							 std::optional<rules::AiProfile>& out, int version)
+	{
+		const labrador::JsonValue obj = n.object(k);
+		reject_unknown_keys_for_version<4, current_resume_schema_version, AiProfileSchema>(obj,
+																						   version);
+		rules::AiProfile prof;
+		read_fields<AiProfileSchema>(obj, prof, version);
+		prof.clamp_to_valid_ranges();
+		out = prof;
+	}
+
 	struct DuelResumeContextSchema
 	{
 		static constexpr auto fields = std::make_tuple(
@@ -357,7 +411,10 @@ namespace
 			Field<DuelResumeContext, &DuelResumeContext::player_deck_cards, 2>{"player_deck_cards"},
 			Field<DuelResumeContext, &DuelResumeContext::opp_deck_cards, 2>{"opp_deck_cards"},
 			Field<DuelResumeContext, &DuelResumeContext::is_title_defense, 4>{
-				"is_title_defense", FieldPresence::optional_omit_default});
+				"is_title_defense", FieldPresence::optional_omit_default},
+			Field<DuelResumeContext, &DuelResumeContext::ai_profile, 4>{
+				"ai_profile", FieldPresence::optional_omit_default, write_opt_ai_profile,
+				read_opt_ai_profile});
 	};
 
 	struct LimitedMatchupSchema
@@ -687,6 +744,11 @@ void validate_duel_context(const DuelResumeContext& ctx, const world::PackData& 
 	{
 		throw std::runtime_error(
 			"Resume snapshot field 'duel_context.npc.master_ai_tier' has invalid value.");
+	}
+	if (ctx.ai_profile.has_value() && !is_valid_ai_difficulty(ctx.ai_profile->base_difficulty))
+	{
+		throw std::runtime_error(
+			"Resume snapshot field 'duel_context.ai_profile.base_difficulty' has invalid value.");
 	}
 	validate_rule_overrides(ctx.npc.rule_overrides, pack, "duel_context.npc.rule_overrides");
 	if (!ctx.club_id.empty())

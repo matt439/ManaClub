@@ -1,4 +1,5 @@
 #include "rules/internal/ai_internal.h"
+#include "rules/compact_sort.h"
 #include "rules/ai.h"
 #include "rules/view.h"
 #include <algorithm>
@@ -204,12 +205,21 @@ namespace
 		return h;
 	}
 
-	bool is_ai_think_job_stale(const AiThinkJob& job, const MatchState& state, int ai_player,
-							   AiDifficulty difficulty) noexcept
+	AiProfile resolve_ai_profile(AiDifficulty difficulty, const AiProfile* profile) noexcept
 	{
+		AiProfile out = (profile != nullptr) ? *profile : AiProfile::from_difficulty(difficulty);
+		out.clamp_to_valid_ranges();
+		return out;
+	}
+
+	bool is_ai_think_job_stale(const AiThinkJob& job, const MatchState& state, int ai_player,
+							   AiDifficulty difficulty, const AiProfile* profile = nullptr) noexcept
+	{
+		const AiProfile expected =
+			(profile != nullptr) ? resolve_ai_profile(difficulty, profile) : job.profile;
 		return !job.active || job.ai_player != ai_player || job.difficulty != difficulty ||
-			   job.turn_number != state.turn_number || job.phase != state.phase ||
-			   job.active_player != state.active_player ||
+			   job.profile != expected || job.turn_number != state.turn_number ||
+			   job.phase != state.phase || job.active_player != state.active_player ||
 			   job.priority_player != state.priority_player ||
 			   job.command_seq != state.next_command_seq || job.stack_size != state.stack.size() ||
 			   job.state_fingerprint != compute_ai_state_fingerprint(state, ai_player);
@@ -532,12 +542,13 @@ namespace
 
 	bool should_hold_creature_for_main_2(const MatchState& state, const CardCatalog& catalog,
 										 int ai_player, const CardDef& def,
-										 const BoardPosture& posture,
-										 AiDifficulty difficulty) noexcept
+										 const BoardPosture& posture, AiDifficulty difficulty,
+										 const AiProfile* profile = nullptr) noexcept
 	{
-		if (difficulty == AiDifficulty::rookie || state.active_player != ai_player ||
-			state.phase != Phase::main_1 || def.type != CardType::creature ||
-			!posture.combat_non_trivial)
+		const bool allow_hold = (profile != nullptr) ? profile->hold_creatures_main2
+													 : (difficulty != AiDifficulty::rookie);
+		if (!allow_hold || state.active_player != ai_player || state.phase != Phase::main_1 ||
+			def.type != CardType::creature || !posture.combat_non_trivial)
 		{
 			return false;
 		}
@@ -628,7 +639,6 @@ namespace
 		return effect_priority(def.effects);
 	}
 
-	constexpr int max_instant_lookahead_sims = 6;
 	constexpr int sorcery_lookahead_steps = 16;
 	constexpr int instant_lookahead_steps = 8;
 
@@ -762,10 +772,12 @@ namespace
 
 	ReservedManaPlan compute_reserved_mana_plan(const MatchState& state, const CardCatalog& catalog,
 												int ai_player, AiDifficulty difficulty,
-												const BoardPosture& posture)
+												const BoardPosture& posture,
+												const AiProfile* profile = nullptr)
 	{
 		ReservedManaPlan plan;
-		if (difficulty == AiDifficulty::rookie || state.active_player != ai_player ||
+		if (difficulty == AiDifficulty::rookie ||
+			(profile != nullptr && profile->patience <= 0.1f) || state.active_player != ai_player ||
 			!state.stack.empty() || (state.phase != Phase::main_1 && state.phase != Phase::main_2))
 		{
 			return plan;
@@ -906,12 +918,14 @@ namespace
 									bool is_flashback, const ManaCost& eval_cost,
 									std::span<const SpellEffect> eval_effs, AiDifficulty difficulty,
 									MatchState& sim_scratch, Target& out_t, Target& out_t2,
-									int& out_s, int* out_extra_sims = nullptr)
+									int& out_s, int* out_extra_sims = nullptr,
+									const AiProfile* profile = nullptr)
 	{
 		const std::optional<std::size_t> excluded_gy =
 			is_flashback ? std::optional<std::size_t>{zone_index} : std::nullopt;
 		if (!evaluate_spell_target(state, catalog, ai_player, def.type, eval_cost, eval_effs, out_t,
-								   out_t2, out_s, &def, difficulty, nullptr, 0, excluded_gy))
+								   out_t2, out_s, &def, difficulty, nullptr, 0, excluded_gy,
+								   profile))
 		{
 			return false;
 		}
@@ -934,7 +948,7 @@ namespace
 			out_s = -1;
 			if (!evaluate_spell_target(sim_scratch, catalog, ai_player, def.type, eval_cost,
 									   eval_effs, out_t, out_t2, out_s, &def, difficulty, nullptr,
-									   0, excluded_gy))
+									   0, excluded_gy, profile))
 			{
 				return false;
 			}
@@ -953,7 +967,8 @@ namespace
 							AiDifficulty difficulty, int base_board_score,
 							const BoardPosture& posture, const ManaCost& reserved_cost,
 							bool allow_instant_sim, MatchState& sim_scratch, int& out_sims_used,
-							bool& out_is_instant_sim, CastOptions& out_opts, int& out_score)
+							bool& out_is_instant_sim, CastOptions& out_opts, int& out_score,
+							const AiProfile* profile = nullptr)
 	{
 		out_sims_used = 0;
 		out_is_instant_sim = false;
@@ -1139,9 +1154,10 @@ namespace
 						}
 						eval_effs = x_eff_storage;
 					}
-					return eval_spell_target_for_cast(
-						state, catalog, ai_player, def, zone_index, is_flashback, eval_cost,
-						eval_effs, difficulty, sim_scratch, out_t, out_t2, out_s, &out_sims_used);
+					return eval_spell_target_for_cast(state, catalog, ai_player, def, zone_index,
+													  is_flashback, eval_cost, eval_effs,
+													  difficulty, sim_scratch, out_t, out_t2, out_s,
+													  &out_sims_used, profile);
 				};
 
 				if (needs_tgt)
@@ -1209,8 +1225,8 @@ namespace
 						record_x(chosen_x);
 					}
 
-					std::sort(candidate_xs.begin(), candidate_xs.end(),
-							  [](int a, int b) noexcept { return a > b; });
+					compact_sort(candidate_xs.begin(), candidate_xs.end(),
+								 [](int a, int b) noexcept { return a > b; });
 					for (const int cand_x : candidate_xs)
 					{
 						ManaCost cost_with_x = base_cost;
@@ -1312,7 +1328,7 @@ namespace
 							}
 						}
 						// Sort ascending so strict '>' breaks ties toward smaller X.
-						std::sort(candidate_xs.begin(), candidate_xs.end());
+						compact_sort(candidate_xs.begin(), candidate_xs.end());
 						for (const int cand_x : candidate_xs)
 						{
 							ManaCost cost_with_x = base_cost;
@@ -1361,7 +1377,8 @@ namespace
 			int s = -1;
 			if (!eval_spell_target_for_cast(state, catalog, ai_player, def, zone_index,
 											is_flashback, base_cost, raw_eff_list, difficulty,
-											sim_scratch, cand_t, cand_t2, s, &out_sims_used))
+											sim_scratch, cand_t, cand_t2, s, &out_sims_used,
+											profile))
 			{
 				return false;
 			}
@@ -1403,12 +1420,19 @@ namespace
 												   !has_when_dies && def.static_buffs.empty();
 				if (posture.sweeper_risk && posture.my_clock <= 3 && vulnerable_to_sweeper)
 				{
-					if (difficulty == AiDifficulty::master && posture.my_creatures >= 4 &&
-						posture.my_clock <= 2 && posture.opp_untapped_lands >= 4)
+					const float sweeper_caution =
+						(profile != nullptr)
+							? std::clamp(profile->patience * (2.0f - profile->risk_tolerance), 0.0f,
+										 2.0f)
+							: 1.0f;
+					if (difficulty == AiDifficulty::master && sweeper_caution >= 0.75f &&
+						posture.my_creatures >= 4 && posture.my_clock <= 2 &&
+						posture.opp_untapped_lands >= 4)
 					{
 						return false;
 					}
-					out_score -= (difficulty == AiDifficulty::master) ? 35 : 20;
+					const int base_pen = (difficulty == AiDifficulty::master) ? 35 : 20;
+					out_score -= scale_ai_weight(base_pen, sweeper_caution);
 				}
 				if (posture.behind && !def.keywords.has(Keyword::cant_block))
 				{
@@ -1464,11 +1488,12 @@ namespace
 				if (!can_afford_with_reservation(state, catalog, ai_player, eff_cost,
 												 reserved_cost))
 				{
-					if (difficulty == AiDifficulty::master)
+					const float pat = (profile != nullptr) ? profile->patience : 1.0f;
+					if (difficulty == AiDifficulty::master && pat >= 0.5f)
 					{
 						return false;
 					}
-					out_score -= 45;
+					out_score -= scale_ai_weight(45, pat);
 				}
 			}
 		}
@@ -1486,8 +1511,9 @@ namespace
 			return false;
 		}
 
-		const bool run_lookahead =
-			difficulty != AiDifficulty::rookie && (is_sorcery_speed || allow_instant_sim);
+		const bool use_lookahead =
+			(profile != nullptr) ? profile->use_lookahead : (difficulty != AiDifficulty::rookie);
+		const bool run_lookahead = use_lookahead && (is_sorcery_speed || allow_instant_sim);
 		if (run_lookahead)
 		{
 			redact_match_for_player(state, ai_player, sim_scratch,
@@ -1505,7 +1531,8 @@ namespace
 											? sorcery_lookahead_steps
 											: instant_lookahead_steps;
 			advance_sim_after_action(sim_scratch, catalog, ai_player, lookahead_steps);
-			const int delta = evaluate_board(sim_scratch, catalog, ai_player) - base_board_score;
+			const int delta =
+				evaluate_board(sim_scratch, catalog, ai_player, profile) - base_board_score;
 			const bool skip_master_veto =
 				(def.type == CardType::instant || def.type == CardType::sorcery) &&
 				has_effect_outside_board_eval(raw_eff_list);
@@ -2082,12 +2109,15 @@ namespace
 		return best_plan;
 	}
 
-	bool unlocked_hand_spell_passes_gates(
-		const MatchState& post_ab_state, const CardCatalog& catalog, int ai_player,
-		std::size_t hand_index, const CardDef& hdef, AiDifficulty difficulty,
-		const BoardPosture& post_posture, int post_base_score, const ManaCost& reserved_cost,
-		bool allow_instant_sim, MatchState& scratch, int& out_sims_used, int remaining_budget,
-		std::size_t start_mode, std::size_t& out_next_mode, bool& out_budget_hit)
+	bool unlocked_hand_spell_passes_gates(const MatchState& post_ab_state,
+										  const CardCatalog& catalog, int ai_player,
+										  std::size_t hand_index, const CardDef& hdef,
+										  AiDifficulty difficulty, const BoardPosture& post_posture,
+										  int post_base_score, const ManaCost& reserved_cost,
+										  bool allow_instant_sim, MatchState& scratch,
+										  int& out_sims_used, int remaining_budget,
+										  std::size_t start_mode, std::size_t& out_next_mode,
+										  bool& out_budget_hit, const AiProfile* profile = nullptr)
 	{
 		out_sims_used = 0;
 		out_next_mode = 0;
@@ -2095,7 +2125,7 @@ namespace
 		const int opp = 1 - ai_player;
 		const int opp_life = post_ab_state.players[static_cast<std::size_t>(opp)].life;
 		if (should_hold_creature_for_main_2(post_ab_state, catalog, ai_player, hdef, post_posture,
-											difficulty))
+											difficulty, profile))
 		{
 			return false;
 		}
@@ -2114,7 +2144,7 @@ namespace
 			const bool ok = evaluate_card_mode(
 				post_ab_state, catalog, ai_player, hdef, hand_index, false, mode_idx, eff_list,
 				difficulty, post_base_score, post_posture, reserved_cost, allow_instant_sim,
-				scratch, mode_sims, mode_is_instant, opts, score);
+				scratch, mode_sims, mode_is_instant, opts, score, profile);
 			out_sims_used += mode_sims;
 			return ok;
 		};
@@ -2225,27 +2255,27 @@ namespace
 			{
 				best_order.push_back(result[slot].blocker_id);
 			}
-			std::stable_sort(best_order.begin(), best_order.end(),
-							 [&](int a, int b)
-							 {
-								 const auto ka = order_key(a, atk_deathtouch);
-								 const auto kb = order_key(b, atk_deathtouch);
-								 if (ka.indestructible != kb.indestructible)
-									 return ka.indestructible < kb.indestructible;
-								 if (ka.remaining_toughness != kb.remaining_toughness)
-									 return ka.remaining_toughness < kb.remaining_toughness;
-								 if (ka.neg_threat != kb.neg_threat)
-									 return ka.neg_threat < kb.neg_threat;
-								 if (ka.neg_power != kb.neg_power)
-									 return ka.neg_power < kb.neg_power;
-								 return ka.instance_id < kb.instance_id;
-							 });
+			compact_stable_sort(best_order.begin(), best_order.end(),
+								[&](int a, int b)
+								{
+									const auto ka = order_key(a, atk_deathtouch);
+									const auto kb = order_key(b, atk_deathtouch);
+									if (ka.indestructible != kb.indestructible)
+										return ka.indestructible < kb.indestructible;
+									if (ka.remaining_toughness != kb.remaining_toughness)
+										return ka.remaining_toughness < kb.remaining_toughness;
+									if (ka.neg_threat != kb.neg_threat)
+										return ka.neg_threat < kb.neg_threat;
+									if (ka.neg_power != kb.neg_power)
+										return ka.neg_power < kb.neg_power;
+									return ka.instance_id < kb.instance_id;
+								});
 
 			int best_score = eval_order(atk_id, atk, best_order);
 			if (slots.size() <= 3)
 			{
 				std::vector<int> perm = best_order;
-				std::sort(perm.begin(), perm.end());
+				compact_sort(perm.begin(), perm.end());
 				do
 				{
 					const int s = eval_order(atk_id, atk, perm);
@@ -2512,12 +2542,13 @@ namespace internal
 } // namespace internal
 
 void begin_ai_think(AiThinkJob& job, const MatchState& state, int ai_player,
-					AiDifficulty difficulty) noexcept
+					AiDifficulty difficulty, const AiProfile* profile) noexcept
 {
 	job.reset();
 	job.active = true;
 	job.ai_player = ai_player;
 	job.difficulty = difficulty;
+	job.profile = resolve_ai_profile(difficulty, profile);
 	job.stage = AiThinkStage::init;
 	job.turn_number = state.turn_number;
 	job.phase = state.phase;
@@ -2529,11 +2560,11 @@ void begin_ai_think(AiThinkJob& job, const MatchState& state, int ai_player,
 }
 
 bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& catalog,
-				   int max_sims_per_tick)
+				   int max_sims_per_tick, const AiProfile* profile)
 {
-	if (is_ai_think_job_stale(job, state, job.ai_player, job.difficulty))
+	if (is_ai_think_job_stale(job, state, job.ai_player, job.difficulty, profile))
 	{
-		begin_ai_think(job, state, job.ai_player, job.difficulty);
+		begin_ai_think(job, state, job.ai_player, job.difficulty, profile);
 	}
 	if (job.ready)
 	{
@@ -2543,6 +2574,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 	int sims_this_tick = 0;
 	const int ai_player = job.ai_player;
 	const AiDifficulty difficulty = job.difficulty;
+	const AiProfile& active_profile = job.profile;
+	const int instant_sim_cap = active_profile.max_instant_lookahead_sims;
 
 	auto finish_with = [&](AiDecision d) noexcept
 	{
@@ -2694,8 +2727,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 			if (!current.mulligan_kept)
 			{
 				const bool keep = !can_mulligan(state, ai_player) ||
-								  should_keep_mulligan_hand(state, catalog, ai_player, difficulty);
+								  should_keep_mulligan_hand(state, catalog, ai_player, difficulty,
+															&active_profile);
 				d.kind = keep ? AiActionKind::keep : AiActionKind::mulligan;
+				d.tell_kind = keep ? AiTellKind::mulligan_keep : AiTellKind::mulligan_aggro;
 				d.summary = keep ? "AI keeps hand" : "AI mulligans";
 				return finish_with(std::move(d));
 			}
@@ -2817,7 +2852,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 		{
 			AiDecision d;
 			d.kind = AiActionKind::declare_attackers;
-			d.attackers = choose_attackers(state, catalog, ai_player);
+			d.attackers =
+				choose_attackers(state, catalog, ai_player, &active_profile, &d.tell_kind);
 			d.summary = d.attackers.empty()
 							? "AI declares no attackers"
 							: "AI attacks with " + std::to_string(d.attackers.size());
@@ -2828,7 +2864,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 		{
 			AiDecision d;
 			d.kind = AiActionKind::declare_blockers;
-			d.blocks = choose_blockers(state, catalog, ai_player);
+			d.blocks = choose_blockers(state, catalog, ai_player, &active_profile, &d.tell_kind);
 			d.summary = d.blocks.empty()
 							? "AI declares no blockers"
 							: "AI assigns " + std::to_string(d.blocks.size()) + " block(s)";
@@ -2886,8 +2922,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 		job.posture_sweeper_risk = posture.sweeper_risk;
 		job.combat_non_trivial = posture.combat_non_trivial;
 
-		const ReservedManaPlan res =
-			compute_reserved_mana_plan(state, catalog, ai_player, difficulty, posture);
+		const ReservedManaPlan res = compute_reserved_mana_plan(
+			state, catalog, ai_player, difficulty, posture, &active_profile);
 		job.has_reserved_mana = res.has_primary;
 		if (res.has_primary)
 		{
@@ -2905,7 +2941,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 		job.sim_scratch.record_log = false;
 		job.sim_scratch.record_commands = false;
 		job.sim_scratch.record_events = false;
-		if (difficulty == AiDifficulty::rookie)
+		if (!active_profile.use_lookahead)
 		{
 			job.base_board_score = 0;
 		}
@@ -2914,13 +2950,14 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 			redact_match_for_player(state, ai_player, job.sim_scratch,
 									ai_redaction_seed(state, ai_player), &catalog);
 			advance_sim_after_action(job.sim_scratch, catalog, ai_player, sorcery_lookahead_steps);
-			job.base_board_score = evaluate_board(job.sim_scratch, catalog, ai_player);
+			job.base_board_score =
+				evaluate_board(job.sim_scratch, catalog, ai_player, &active_profile);
 			++sims_this_tick;
 			++job.sims_executed;
 		}
 		else
 		{
-			job.base_board_score = evaluate_board(state, catalog, ai_player);
+			job.base_board_score = evaluate_board(state, catalog, ai_player, &active_profile);
 		}
 		job.stage = AiThinkStage::hand_spells;
 		job.cursor = 0;
@@ -2964,7 +3001,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				continue;
 			}
 			if (should_hold_creature_for_main_2(state, catalog, ai_player, *def, posture,
-												difficulty))
+												difficulty, &active_profile))
 			{
 				++job.cursor;
 				job.sub_cursor = 0;
@@ -2995,8 +3032,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					if (evaluate_card_mode(
 							state, catalog, ai_player, *def, hi, false, static_cast<int>(m),
 							eff_list, difficulty, job.base_board_score, posture, reserved,
-							job.instant_sims_executed < max_instant_lookahead_sims, job.sim_scratch,
-							sims_used, is_instant_sim, m_opts, m_score) &&
+							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
+							is_instant_sim, m_opts, m_score, &active_profile) &&
 						m_score > job.best_score)
 					{
 						job.best_score = m_score;
@@ -3011,6 +3048,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						job.best_decision.additional_cost_perm_id = m_opts.additional_cost_perm_id;
 						job.best_decision.additional_cost_hand_index =
 							m_opts.additional_cost_hand_index;
+						job.best_decision.tell_kind = (def->cost.total() + m_opts.chosen_x >= 5)
+														  ? AiTellKind::big_spell
+														  : AiTellKind::none;
 						job.best_decision.summary = "AI casts " + def->name;
 					}
 					if (sims_used > 0)
@@ -3045,9 +3085,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				++job.candidate_count;
 				if (evaluate_card_mode(state, catalog, ai_player, *def, hi, false, -1, eff_list,
 									   difficulty, job.base_board_score, posture, reserved,
-									   job.instant_sims_executed < max_instant_lookahead_sims,
-									   job.sim_scratch, sims_used, is_instant_sim, c_opts,
-									   c_score) &&
+									   job.instant_sims_executed < instant_sim_cap, job.sim_scratch,
+									   sims_used, is_instant_sim, c_opts, c_score,
+									   &active_profile) &&
 					c_score > job.best_score)
 				{
 					job.best_score = c_score;
@@ -3062,6 +3102,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					job.best_decision.additional_cost_perm_id = c_opts.additional_cost_perm_id;
 					job.best_decision.additional_cost_hand_index =
 						c_opts.additional_cost_hand_index;
+					job.best_decision.tell_kind = (def->cost.total() + c_opts.chosen_x >= 5)
+													  ? AiTellKind::big_spell
+													  : AiTellKind::none;
 					job.best_decision.summary = "AI casts " + def->name;
 				}
 				++job.cursor;
@@ -3128,8 +3171,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					if (evaluate_card_mode(
 							state, catalog, ai_player, *def, gi, true, static_cast<int>(m),
 							eff_list, difficulty, job.base_board_score, posture, reserved,
-							job.instant_sims_executed < max_instant_lookahead_sims, job.sim_scratch,
-							sims_used, is_instant_sim, m_opts, m_score) &&
+							job.instant_sims_executed < instant_sim_cap, job.sim_scratch, sims_used,
+							is_instant_sim, m_opts, m_score, &active_profile) &&
 						m_score > job.best_score)
 					{
 						job.best_score = m_score;
@@ -3144,6 +3187,11 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						job.best_decision.additional_cost_perm_id = m_opts.additional_cost_perm_id;
 						job.best_decision.additional_cost_hand_index =
 							m_opts.additional_cost_hand_index;
+						const int mv = (def->flashback_cost ? def->flashback_cost->total()
+															: def->cost.total()) +
+									   m_opts.chosen_x;
+						job.best_decision.tell_kind =
+							(mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
 						job.best_decision.summary = "AI flashbacks " + def->name;
 					}
 					if (sims_used > 0)
@@ -3178,9 +3226,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				++job.candidate_count;
 				if (evaluate_card_mode(state, catalog, ai_player, *def, gi, true, -1, eff_list,
 									   difficulty, job.base_board_score, posture, reserved,
-									   job.instant_sims_executed < max_instant_lookahead_sims,
-									   job.sim_scratch, sims_used, is_instant_sim, c_opts,
-									   c_score) &&
+									   job.instant_sims_executed < instant_sim_cap, job.sim_scratch,
+									   sims_used, is_instant_sim, c_opts, c_score,
+									   &active_profile) &&
 					c_score > job.best_score)
 				{
 					job.best_score = c_score;
@@ -3195,6 +3243,11 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					job.best_decision.additional_cost_perm_id = c_opts.additional_cost_perm_id;
 					job.best_decision.additional_cost_hand_index =
 						c_opts.additional_cost_hand_index;
+					const int mv =
+						(def->flashback_cost ? def->flashback_cost->total() : def->cost.total()) +
+						c_opts.chosen_x;
+					job.best_decision.tell_kind =
+						(mv >= 5) ? AiTellKind::big_spell : AiTellKind::none;
 					job.best_decision.summary = "AI flashbacks " + def->name;
 				}
 				++job.cursor;
@@ -3321,7 +3374,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					ab.sorcery_speed ? CardType::sorcery : CardType::instant;
 				if (!evaluate_spell_target(state, catalog, ai_player, timing_type, ab.mana_cost,
 										   eff_list, cand_target, cand_secondary_target, cand_score,
-										   def, difficulty, &ab, perm.instance_id))
+										   def, difficulty, &ab, perm.instance_id, std::nullopt,
+										   &active_profile))
 				{
 					continue;
 				}
@@ -3342,7 +3396,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 				int final_score = cand_score;
 				bool did_sim = false;
 				bool sim_rejected = false;
-				if (difficulty != AiDifficulty::rookie)
+				if (active_profile.use_lookahead)
 				{
 					redact_match_for_player(state, ai_player, job.sim_scratch,
 											ai_redaction_seed(state, ai_player), &catalog);
@@ -3355,8 +3409,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					else
 					{
 						advance_sim_after_action(job.sim_scratch, catalog, ai_player, 16);
-						const int delta = evaluate_board(job.sim_scratch, catalog, ai_player) -
-										  job.base_board_score;
+						const int delta =
+							evaluate_board(job.sim_scratch, catalog, ai_player, &active_profile) -
+							job.base_board_score;
 						if (delta <= -3 && cand_score < 200)
 						{
 							sim_rejected = true;
@@ -3545,7 +3600,8 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 							if (hdef == nullptr)
 								continue;
 							if (should_hold_creature_for_main_2(state, catalog, ai_player, *hdef,
-																posture, difficulty))
+																posture, difficulty,
+																&active_profile))
 							{
 								continue;
 							}
@@ -3591,9 +3647,10 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 							const BoardPosture post_posture =
 								compute_board_posture(post_ab_state, catalog, ai_player);
 							const int post_base_score =
-								evaluate_board(post_ab_state, catalog, ai_player);
+								evaluate_board(post_ab_state, catalog, ai_player, &active_profile);
 							const ReservedManaPlan post_res = compute_reserved_mana_plan(
-								post_ab_state, catalog, ai_player, difficulty, post_posture);
+								post_ab_state, catalog, ai_player, difficulty, post_posture,
+								&active_profile);
 							for (std::size_t hi = job.aux_cursor; hi < post_me.hand.size(); ++hi)
 							{
 								if (!can_cast_card(post_ab_state, catalog, ai_player, hi))
@@ -3625,7 +3682,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 									post_ab_state, catalog, ai_player, hi, *hdef, difficulty,
 									post_posture, post_base_score, reserved, true, job.sim_scratch,
 									inner_sims, std::max(1, budget - sims_this_tick), start_mode,
-									next_mode, budget_hit);
+									next_mode, budget_hit, &active_profile);
 								total_inner_sims += inner_sims;
 								sims_this_tick += inner_sims;
 								job.sims_executed += inner_sims;
@@ -3782,15 +3839,15 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 			{
 				collect_base_lands(state, catalog, ai_player, base_lands);
 				// MRV ordering: assign single-color producers before flexible multi-color rocks.
-				std::sort(producer_slots.begin(), producer_slots.end(),
-						  [](const ManaProducerSlot& a, const ManaProducerSlot& b) noexcept
-						  {
-							  if (a.choices.size() != b.choices.size())
-							  {
-								  return a.choices.size() < b.choices.size();
-							  }
-							  return a.perm_id < b.perm_id;
-						  });
+				compact_sort(producer_slots.begin(), producer_slots.end(),
+							 [](const ManaProducerSlot& a, const ManaProducerSlot& b) noexcept
+							 {
+								 if (a.choices.size() != b.choices.size())
+								 {
+									 return a.choices.size() < b.choices.size();
+								 }
+								 return a.perm_id < b.perm_id;
+							 });
 				while (job.cursor < current.hand.size())
 				{
 					const std::size_t hi = job.cursor;
@@ -3802,7 +3859,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						continue;
 					}
 					if (should_hold_creature_for_main_2(state, catalog, ai_player, *hdef, posture,
-														difficulty))
+														difficulty, &active_profile))
 					{
 						++job.cursor;
 						job.mode_cursor = 0;
@@ -3860,9 +3917,11 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 					}
 					const BoardPosture combo_posture =
 						compute_board_posture(combo_state, catalog, ai_player);
-					const int combo_base_score = evaluate_board(combo_state, catalog, ai_player);
-					const ReservedManaPlan combo_res = compute_reserved_mana_plan(
-						combo_state, catalog, ai_player, difficulty, combo_posture);
+					const int combo_base_score =
+						evaluate_board(combo_state, catalog, ai_player, &active_profile);
+					const ReservedManaPlan combo_res =
+						compute_reserved_mana_plan(combo_state, catalog, ai_player, difficulty,
+												   combo_posture, &active_profile);
 					const ManaCost combo_reserved = reserved_for_plan(combo_res, hi);
 					int combo_sims = 0;
 					std::size_t next_mode = 0;
@@ -3871,7 +3930,7 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 						combo_state, catalog, ai_player, hi, *hdef, difficulty, combo_posture,
 						combo_base_score, combo_reserved, true, job.sim_scratch, combo_sims,
 						std::max(1, budget - sims_this_tick), job.mode_cursor, next_mode,
-						budget_hit);
+						budget_hit, &active_profile);
 					if (combo_sims == 0)
 					{
 						combo_sims = 1;
@@ -3915,6 +3974,9 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 	{
 		job.best_decision = {};
 		job.best_decision.kind = AiActionKind::pass;
+		job.best_decision.tell_kind = (job.has_reserved_mana && state.stack.empty())
+										  ? AiTellKind::holding_mana
+										  : AiTellKind::none;
 		job.best_decision.summary = state.stack.empty() ? "AI passes" : "AI lets stack resolve";
 		job.has_best_decision = true;
 	}
@@ -3923,11 +3985,11 @@ bool step_ai_think(AiThinkJob& job, const MatchState& state, const CardCatalog& 
 }
 
 AiDecision choose_ai_action(const MatchState& state, const CardCatalog& catalog, int ai_player,
-							AiDifficulty difficulty)
+							AiDifficulty difficulty, const AiProfile* profile)
 {
 	AiThinkJob job;
-	begin_ai_think(job, state, ai_player, difficulty);
-	step_ai_think(job, state, catalog, std::numeric_limits<int>::max());
+	begin_ai_think(job, state, ai_player, difficulty, profile);
+	step_ai_think(job, state, catalog, std::numeric_limits<int>::max(), profile);
 	return std::move(job.best_decision);
 }
 
@@ -4011,9 +4073,9 @@ bool apply_ai_decision(MatchState& state, const CardCatalog& catalog, int ai_pla
 }
 
 bool step_ai(MatchState& state, const CardCatalog& catalog, int ai_player, std::string* out_summary,
-			 AiDifficulty difficulty)
+			 AiDifficulty difficulty, const AiProfile* profile)
 {
-	const AiDecision decision = choose_ai_action(state, catalog, ai_player, difficulty);
+	const AiDecision decision = choose_ai_action(state, catalog, ai_player, difficulty, profile);
 	if (out_summary != nullptr)
 	{
 		*out_summary = decision.summary;
@@ -4023,17 +4085,17 @@ bool step_ai(MatchState& state, const CardCatalog& catalog, int ai_player, std::
 
 bool step_ai_budgeted(MatchState& state, const CardCatalog& catalog, int ai_player, AiThinkJob& job,
 					  int max_sims_per_tick, std::string* out_summary, AiDifficulty difficulty,
-					  bool* out_complete)
+					  bool* out_complete, const AiProfile* profile)
 {
 	if (out_complete != nullptr)
 	{
 		*out_complete = false;
 	}
-	if (is_ai_think_job_stale(job, state, ai_player, difficulty))
+	if (is_ai_think_job_stale(job, state, ai_player, difficulty, profile))
 	{
-		begin_ai_think(job, state, ai_player, difficulty);
+		begin_ai_think(job, state, ai_player, difficulty, profile);
 	}
-	if (!step_ai_think(job, state, catalog, max_sims_per_tick))
+	if (!step_ai_think(job, state, catalog, max_sims_per_tick, profile))
 	{
 		return false;
 	}

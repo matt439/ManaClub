@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -111,6 +112,7 @@ struct PackDiagnostic
 	std::string entity_id;
 	std::string field;
 	std::string message;
+	std::string suggestion{};
 };
 
 struct PackPngInfo
@@ -295,6 +297,12 @@ std::int64_t booster_max_shard_coin_ev(const PackData& pack, const BoosterDef& b
 
 // Returns booster_max_duplicate_refund + booster_max_shard_coin_ev (saturating).
 std::int64_t booster_max_total_coin_ev(const PackData& pack, const BoosterDef& booster) noexcept;
+
+// Case-insensitive Damerau-Levenshtein (optimal string alignment) closest match.
+// Max allowed edit distance is clamp(input.size() / 3 + 1, 1, 3).
+// Returns an empty view when no candidate matches or on Emscripten builds.
+std::string_view closest_match(std::string_view input,
+							   std::span<const std::string_view> candidates) noexcept;
 
 // Creates a safe "core_booster" from non-land cards when pack.boosters is
 // empty and at least one non-land card exists.

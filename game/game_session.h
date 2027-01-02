@@ -191,5 +191,8 @@ private:
 	std::uint64_t reload_generation_ = 0;
 	AriaChannelState aria_polite_;
 	AriaChannelState aria_assertive_;
+	std::chrono::steady_clock::time_point last_rumble_at_{};
+	float last_rumble_intensity_ = 0.0f;
+	bool has_rumbled_ = false;
 };
 } // namespace manaclub::game

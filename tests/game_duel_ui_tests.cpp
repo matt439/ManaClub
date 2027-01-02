@@ -1,5 +1,7 @@
 #include "tests/game_test_helpers.h"
 
+#include "game/duel_feedback_observer.h"
+
 using namespace manaclub;
 using namespace manaclub::game_test;
 
@@ -2720,4 +2722,60 @@ TEST_CASE("MulliganOverlayLayout::card_rect adapts cleanly for 9..20 cards witho
 			}
 		}
 	}
+}
+
+TEST_CASE("DuelVfxState hitstop and CardSlam respect bounds and reduce_motion")
+{
+	game::DuelVfxState vfx;
+	vfx.trigger_hitstop(0.050f, true);
+	CHECK_FALSE(vfx.in_hitstop());
+
+	// Hitstop clamps to 0.065s max and decays via tick_hitstop().
+	vfx.trigger_hitstop(0.50f, false);
+	CHECK(vfx.in_hitstop());
+	CHECK(vfx.tick_hitstop(0.030f));
+	CHECK(vfx.in_hitstop());
+	CHECK_FALSE(vfx.tick_hitstop(0.040f));
+	CHECK_FALSE(vfx.in_hitstop());
+
+	// CardSlam spawns cleanly; heavy slam also emits dust burst + clash ring.
+	labrador::Vector2F off{};
+	float scale = 1.0f;
+	vfx.trigger_card_slam(11, labrador::Vector2F(80.0f, 180.0f), false, 0.20f, 1.20f, true);
+	CHECK(vfx.active_card_slam_count() == 0u);
+	CHECK_FALSE(vfx.card_slam_offset_and_scale(11, false, off, scale));
+
+	vfx.trigger_card_slam(12, labrador::Vector2F(120.0f, 180.0f), true, 0.24f, 1.32f, false);
+	CHECK(vfx.active_card_slam_count() == 1u);
+	CHECK(vfx.active_particle_count() > 0u);
+	CHECK(vfx.active_clash_count() == 1u);
+	CHECK(vfx.card_slam_offset_and_scale(12, false, off, scale));
+	CHECK(scale > 1.0f);
+	CHECK_FALSE(vfx.card_slam_offset_and_scale(12, true, off, scale));
+
+	// reduce_motion clears hitstop and slams immediately on update().
+	vfx.trigger_hitstop(0.05f, false);
+	vfx.update(0.016f, true);
+	CHECK_FALSE(vfx.in_hitstop());
+	CHECK(vfx.active_card_slam_count() == 0u);
+}
+
+TEST_CASE("DuelFeedbackObserver emits counter SFX, hitstop, and haptics on typed events")
+{
+	game::DuelFeedbackObserver obs;
+	rules::MatchState m;
+	obs.reset(m);
+
+	rules::MatchEvent counter_ev;
+	counter_ev.seq = m.next_event_seq++;
+	counter_ev.kind = rules::MatchEventKind::stack_resolved;
+	counter_ev.countered_by_stack_id = 42;
+	m.events.push_back(counter_ev);
+
+	const game::DuelFeedbackSignals sig = obs.consume(m);
+	CHECK(sig.has_counter_spell);
+	CHECK(sig.trigger_counter_sfx);
+	CHECK(sig.recommended_hitstop_s == doctest::Approx(0.050f));
+	CHECK(sig.haptic_duration_ms >= 50);
+	CHECK(sig.haptic_intensity >= 0.7f);
 }

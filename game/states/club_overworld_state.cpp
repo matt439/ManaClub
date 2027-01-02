@@ -3156,17 +3156,30 @@ void ClubOverworldState::launch_title_defense_duel()
 	npc.role = world::NpcRole::champion;
 	npc.ai_tier = challenger.ai_tier;
 	npc.greeting = "Ready to defend your crown in the Master League?";
-	if (const world::ClubDef* club = world::find_club(this->session_->pack, challenger.club_id))
+	std::size_t td_club_idx = this->club_index_;
+	for (std::size_t ci = 0; ci < this->session_->pack.clubs.size(); ++ci)
 	{
-		for (const world::NpcDef& club_npc : club->npcs)
+		const world::ClubDef& club = this->session_->pack.clubs[ci];
+		if (club.id != challenger.club_id)
+		{
+			continue;
+		}
+		td_club_idx = ci;
+		for (const world::NpcDef& club_npc : club.npcs)
 		{
 			if (club_npc.id == challenger.npc_id)
 			{
 				npc.rule_overrides = club_npc.rule_overrides;
+				npc.ai_profile = club_npc.ai_profile;
+				npc.master_ai_profile = club_npc.master_ai_profile;
+				npc.ai_tells = club_npc.ai_tells;
 				break;
 			}
 		}
+		break;
 	}
+	const rules::AiProfile td_profile = world::effective_npc_ai_profile(
+		td_club_idx, npc, true, this->session_->save.casual_assist, true);
 
 	const std::string club_id = challenger.club_id;
 	const std::uint64_t seed = this->session_->next_rng_seed();
@@ -3179,6 +3192,7 @@ void ClubOverworldState::launch_title_defense_duel()
 	auto duel = std::make_unique<DuelState>(this->session_, club_id, npc, seed,
 											DuelState::MatchCompleteCallback{}, false,
 											challenger.ai_tier, true, true);
+	duel->set_seat_ai_profile(1, td_profile, npc.ai_tells);
 	duel->set_match_complete_with_telemetry_callback(
 		[this, club_id,
 		 npc_id = npc.id](int outcome, const world::DuelTelemetry& tel) -> world::DuelRewardSummary
@@ -3305,10 +3319,28 @@ void ClubOverworldState::launch_selected_duel()
 		npc.defeat_line = actor.defeat_line;
 		npc.ai_tier = actor.ai_tier;
 		npc.duel_bgm = actor.duel_bgm;
+		if (is_rival)
+		{
+			if (const world::RivalArcDef* arc =
+					world::find_rival_arc(this->session_->pack, actor.id))
+			{
+				for (const world::RivalStageDef& st : arc->stages)
+				{
+					if (st.stage_index == actor.rival_stage_index)
+					{
+						npc.ai_profile = st.ai_profile;
+						npc.ai_tells = st.ai_tells;
+						break;
+					}
+				}
+			}
+		}
 	}
 
 	const rules::AiDifficulty ai_tier = world::effective_npc_ai_tier(
 		this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier);
+	const rules::AiProfile ai_profile = world::effective_npc_ai_profile(
+		this->club_index_, npc, rematch_mode, this->session_->save.casual_assist, master_tier > 0);
 	const bool boss_bgm =
 		rematch_mode || npc.role == world::NpcRole::champion || is_rival || is_secret;
 	const std::string club_id = club.id;
@@ -3324,6 +3356,7 @@ void ClubOverworldState::launch_selected_duel()
 	auto duel = std::make_unique<DuelState>(this->session_, club_id, npc, seed,
 											DuelState::MatchCompleteCallback{}, false, ai_tier,
 											boss_bgm, rematch_mode);
+	duel->set_seat_ai_profile(1, ai_profile, npc.ai_tells);
 	duel->set_match_complete_with_telemetry_callback(
 		[this, club_id, opp_id, is_rival, is_secret,
 		 rematch_mode](int outcome, const world::DuelTelemetry& tel) -> world::DuelRewardSummary

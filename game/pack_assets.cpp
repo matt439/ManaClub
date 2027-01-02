@@ -739,13 +739,38 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 			has_override && this->inflight_lazy_stems_.contains(override_str);
 		const bool override_loaded =
 			has_override && this->music_by_stem_.find(override_str).valid();
+		auto queue_adaptive_for = [&](const std::string& base_stem) -> std::string_view
+		{
+			const auto it = this->adaptive_layers_.find(base_stem);
+			if (it == this->adaptive_layers_.end())
+			{
+				return {};
+			}
+			if (can_fetch_stem(it->second.tension_stem))
+			{
+				return it->second.tension_stem;
+			}
+			if (can_fetch_stem(it->second.low_life_stem))
+			{
+				return it->second.low_life_stem;
+			}
+			return {};
+		};
 		if (can_fetch_stem(override_str))
 		{
 			wanted = override_str;
 		}
-		else if (!override_inflight && !override_loaded && desired_track != BgmTrack::none)
+		else if (has_override && override_loaded)
+		{
+			wanted = queue_adaptive_for(override_str);
+		}
+		else if (!override_inflight && desired_track != BgmTrack::none)
 		{
 			const std::string& primary = stem_for_track(desired_track);
+			const bool primary_loaded =
+				!primary.empty() && this->music_by_stem_.find(primary).valid();
+			const bool primary_inflight =
+				!primary.empty() && this->inflight_lazy_stems_.contains(primary);
 			const bool is_duel_fallback_track = desired_track == BgmTrack::boss ||
 												desired_track == BgmTrack::cup ||
 												desired_track == BgmTrack::puzzle ||
@@ -754,43 +779,18 @@ bool PackAssets::poll_lazy_audio(labrador::Application& app, BgmTrack desired_tr
 			{
 				wanted = primary;
 			}
-			else if (is_duel_fallback_track && !this->inflight_lazy_stems_.contains(primary) &&
-					 !this->music_by_stem_.find(primary).valid() &&
-					 can_fetch_stem(this->duel_bgm_stem_))
+			else if (primary_loaded)
 			{
-				wanted = this->duel_bgm_stem_;
+				wanted = queue_adaptive_for(primary);
 			}
-			else
+			else if (!primary_inflight && is_duel_fallback_track)
 			{
-				auto queue_adaptive_for = [&](const std::string& base_stem) -> std::string_view
+				if (can_fetch_stem(this->duel_bgm_stem_))
 				{
-					const auto it = this->adaptive_layers_.find(base_stem);
-					if (it == this->adaptive_layers_.end())
-					{
-						return {};
-					}
-					if (can_fetch_stem(it->second.tension_stem))
-					{
-						return it->second.tension_stem;
-					}
-					if (can_fetch_stem(it->second.low_life_stem))
-					{
-						return it->second.low_life_stem;
-					}
-					return {};
-				};
-				if (has_override && override_loaded)
-				{
-					wanted = queue_adaptive_for(override_str);
+					wanted = this->duel_bgm_stem_;
 				}
-				if (wanted.empty() && !primary.empty() &&
-					this->music_by_stem_.find(primary).valid())
-				{
-					wanted = queue_adaptive_for(primary);
-				}
-				if (wanted.empty() && is_duel_fallback_track &&
-					!this->duel_bgm_stem_.empty() &&
-					this->music_by_stem_.find(this->duel_bgm_stem_).valid())
+				else if (!this->duel_bgm_stem_.empty() &&
+						 this->music_by_stem_.find(this->duel_bgm_stem_).valid())
 				{
 					wanted = queue_adaptive_for(this->duel_bgm_stem_);
 				}
@@ -1192,6 +1192,10 @@ void PackAssets::load(labrador::Application& app, const std::string& pack_dir,
 			{
 				const std::string& key = !card.art.empty() ? card.art : card.id;
 				try_resolve_frame(pack.art_sheets.card_art, key, next_card_art);
+				if (card.back_face.has_value() && !card.back_face->art.empty())
+				{
+					try_resolve_frame(pack.art_sheets.card_art, card.back_face->art, next_card_art);
+				}
 			}
 			next_card_art.finalize();
 		}

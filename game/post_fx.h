@@ -79,9 +79,9 @@ public:
 	}
 
 	// Returns true when post-FX has not synced yet or when a retryable
-	// mismatch exists between requested and active_filter_ (e.g., after
+	// mismatch exists between requested filter/mood and active state (e.g., after
 	// transient WebGL2 context or GPU device loss).
-	bool needs_retry(world::DisplayFilter requested) const noexcept;
+	bool needs_retry(world::DisplayFilter requested, bool mood_requested = false) const noexcept;
 
 private:
 	bool ensure_lcd_material(labrador::Renderer& renderer);

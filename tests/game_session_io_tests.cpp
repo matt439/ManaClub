@@ -2796,3 +2796,26 @@ TEST_CASE("PackAssets exposes spire_bgm and adaptive_layers accessors and clears
 	CHECK_FALSE(assets.spire_bgm().valid());
 	CHECK(assets.spire_bgm_stem().empty());
 }
+
+TEST_CASE("SessionModel UserPrefs preserves M13 locale, mood, and adaptive BGM across reset")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	game::SessionModel model;
+	model.enable_saves = false;
+	model.pack = pack;
+	model.active_pack_id = pack.id;
+	model.save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+	model.save.active_locale = "es";
+	model.save.active_mood_id = "pocket_green";
+	model.save.adaptive_bgm_enabled = false;
+
+	model.start_new_game_with_starter(pack.starter_deck_ids.front());
+	CHECK(model.save.active_locale == "es");
+	CHECK(model.save.active_mood_id == "pocket_green");
+	CHECK_FALSE(model.save.adaptive_bgm_enabled);
+
+	model.reset_save();
+	CHECK(model.save.active_locale == "es");
+	CHECK(model.save.active_mood_id == "pocket_green");
+	CHECK_FALSE(model.save.adaptive_bgm_enabled);
+}

@@ -72,9 +72,13 @@ float4 material(MaterialInput input)
 			const float accent_val = material_value(7).x;
 			const float accent_preserve = (accent_val > 0.0) ? saturate(accent_val) : 0.0;
 
-			float3 graded = saturate((col - 0.5) * safe_contrast + 0.5);
-			const float pre_luma = dot(graded, float3(0.299, 0.587, 0.114));
-			graded = saturate(lerp(float3(pre_luma, pre_luma, pre_luma), graded, safe_saturation));
+			const float3 contrast_col = saturate((col - 0.5) * safe_contrast + 0.5);
+			const float max_c = max(contrast_col.r, max(contrast_col.g, contrast_col.b));
+			const float min_c = min(contrast_col.r, min(contrast_col.g, contrast_col.b));
+			const float pre_chroma = max_c - min_c;
+			const float pre_luma = dot(contrast_col, float3(0.299, 0.587, 0.114));
+			float3 graded =
+				saturate(lerp(float3(pre_luma, pre_luma, pre_luma), contrast_col, safe_saturation));
 			float luma = dot(graded, float3(0.299, 0.587, 0.114));
 
 			// Branchless 4x4 Bayer ordered dither + optional palette quantization.
@@ -100,12 +104,10 @@ float4 material(MaterialInput input)
 			lut_col = lerp(lut_col, lut_mid_light, saturate(t3 - 1.0));
 			lut_col = lerp(lut_col, lut_highlight, saturate(t3 - 2.0));
 
-			// Preserve vivid accent chroma so mana pips remain legible.
-			const float max_c = max(graded.r, max(graded.g, graded.b));
-			const float min_c = min(graded.r, min(graded.g, graded.b));
-			const float chroma = max_c - min_c;
-			const float preserve = saturate(accent_preserve * smoothstep(0.18, 0.55, chroma));
-			const float3 mood_col = lerp(lut_col, graded, preserve);
+			// Preserve vivid pre-desaturation accent chroma so mana pips remain legible
+			// even on low-saturation/monochrome moods (e.g., pocket_green, midnight_noir).
+			const float preserve = saturate(accent_preserve * smoothstep(0.18, 0.55, pre_chroma));
+			const float3 mood_col = lerp(lut_col, contrast_col, preserve);
 			col = lerp(col, mood_col, mood_strength);
 			result = float4(saturate(col), base.a);
 		}

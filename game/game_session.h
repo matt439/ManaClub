@@ -206,6 +206,8 @@ private:
 	};
 
 	void bind_pack_audio();
+	void clear_active_locale_refs() noexcept;
+	void resolve_active_locale_table() noexcept;
 	void sync_locale_and_glyphs(bool rebake_now);
 	void sync_theme_context() noexcept;
 	void rebake_glyphs_if_dirty();
@@ -219,6 +221,7 @@ private:
 	UiThemeContext theme_ctx_;
 	const world::LocaleTable* active_locale_table_ = nullptr;
 	std::string loaded_fallback_font_path_;
+	std::string last_locale_font_error_;
 	std::string mood_override_id_;
 	std::uint64_t last_failed_bake_glyphs_ = 0;
 	bool glyph_bake_failed_ = false;

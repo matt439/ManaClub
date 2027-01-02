@@ -1,4 +1,5 @@
 #include "tests/game_test_helpers.h"
+#include "game/fixed_text.h"
 #include "game/glyph_atlas.h"
 
 using namespace manaclub;
@@ -1954,4 +1955,103 @@ TEST_CASE("UiThemeContext and ScopedUiThemeContext isolate state, restore cleanl
 	game::set_high_contrast_mode(true);
 	CHECK(game::get_ui_theme_context().high_contrast);
 	game::set_high_contrast_mode(false);
+}
+
+TEST_CASE("FixedText formats strings and integers without heap allocation and truncates safely")
+{
+	game::FixedText<16> ft;
+	CHECK(ft.empty());
+	CHECK(ft.size() == 0u);
+	CHECK(ft.capacity() == 15u);
+	CHECK(std::string_view(ft.c_str()).empty());
+
+	CHECK(ft.append("HP:"));
+	CHECK(ft.append_int(-42));
+	CHECK(ft.append('/'));
+	CHECK(ft.append_uint(123u));
+	CHECK(ft.view() == "HP:-42/123");
+	CHECK(std::string_view(ft.c_str()) == "HP:-42/123");
+
+	// Truncation leaves buffer safely NUL-terminated.
+	CHECK_FALSE(ft.append("0123456789"));
+	CHECK(ft.size() == 15u);
+	CHECK(ft.c_str()[15] == '\0');
+	CHECK(ft.view() == "HP:-42/12301234");
+
+	// Failed integer append leaves existing content intact.
+	CHECK_FALSE(ft.append_uint(999u));
+	CHECK(ft.view() == "HP:-42/12301234");
+
+	ft.clear();
+	CHECK(ft.empty());
+	CHECK(game::FixedText<64>::from_int(-7).view() == "-7");
+	CHECK(game::FixedText<64>::from_uint(987654u).view() == "987654");
+}
+
+TEST_CASE("DynamicGlyphAtlas scans M13 fields and replaces codepoints without monotonic growth")
+{
+	game::DynamicGlyphAtlas atlas;
+	world::PackData pack_a;
+	pack_a.display_name = "Pack A";
+
+	rules::CardDef card;
+	card.id = "dfc_test";
+	card.name = "Front";
+	rules::CardFaceDef back;
+	back.name = "\xCE\xB1" "Back";
+	back.rules_text = "\xCE\xB2" "Rules";
+	back.flavor_text = "\xCE\xB3" "Flavor";
+	back.subtypes.push_back("\xCE\xB4" "Type");
+	rules::ActivatedAbilityDef ab;
+	ab.label = "\xCE\xB5" "Ability";
+	back.activated_abilities.push_back(ab);
+	card.back_face = back;
+	pack_a.cards.push_back(card);
+
+	world::QuestDef quest;
+	world::QuestChoiceDef qc;
+	qc.label = "\xCE\xB6" "Choice";
+	qc.summary = "\xCE\xB7" "Summary";
+	quest.choices.push_back(qc);
+	pack_a.quests.push_back(quest);
+
+	world::SpireRelicDef relic;
+	relic.name = "\xCE\xB8" "Relic";
+	relic.description = "\xCE\xB9" "Desc";
+	pack_a.spire_relics.push_back(relic);
+
+	world::SpireEncounterDef enc;
+	enc.name = "\xCE\xBA" "Enc";
+	enc.title = "\xCE\xBB" "Title";
+	pack_a.spire_encounters.push_back(enc);
+
+	world::BeatSheetDef sheet;
+	world::BeatStepDef step;
+	step.speaker_name = "\xCE\xBC" "Speaker";
+	step.line = "\xCE\xBD" "Line";
+	world::BeatChoiceDef bc;
+	bc.label = "\xCE\xBE" "Label";
+	bc.response_line = "\xCE\xBF" "Reply";
+	step.choices.push_back(bc);
+	sheet.steps.push_back(step);
+	pack_a.beat_sheets.push_back(sheet);
+
+	world::LocaleManifestEntry loc_entry;
+	loc_entry.code = "el";
+	loc_entry.display_name = "\xCF\x80" "Locale";
+	pack_a.locale_entries.push_back(loc_entry);
+
+	atlas.replace_pack_codepoints(pack_a);
+	for (char32_t cp = 0x03B1u; cp <= 0x03C0u; ++cp)
+	{
+		CHECK(atlas.contains_requested(cp));
+	}
+
+	// Switching to a pack without Greek codepoints must prune stale glyphs.
+	world::PackData pack_b;
+	pack_b.display_name = "Pack B";
+	atlas.replace_pack_codepoints(pack_b);
+	CHECK_FALSE(atlas.contains_requested(static_cast<char32_t>(0x03B1u)));
+	CHECK_FALSE(atlas.contains_requested(static_cast<char32_t>(0x03C0u)));
+	CHECK(atlas.glyph_count() == game::DynamicGlyphAtlas::baseline_codepoints().size());
 }

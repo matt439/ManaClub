@@ -126,6 +126,10 @@ void draw_foil_shimmer(labrador::DrawList& list, const labrador::RectangleF& rec
 					   bool reduce_motion,
 					   const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
+void draw_ui_text(labrador::DrawList& list, const labrador::RenderResources& resources,
+				  labrador::FontHandle font, std::string_view text,
+				  const labrador::Vector2F& position, const labrador::Colour& colour);
+
 void draw_ui_text(labrador::DrawList& list, labrador::FontHandle font, std::string_view text,
 				  const labrador::Vector2F& position, const labrador::Colour& colour);
 

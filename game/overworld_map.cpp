@@ -119,12 +119,12 @@ namespace
 	}};
 
 	constexpr std::array<GridPos, 6> hub_scout_slots = {{
-		{3, 3},
-		{3, 6},
-		{3, 2},
-		{2, 3},
 		{3, 5},
+		{2, 3},
+		{3, 2},
 		{2, 2},
+		{3, 6},
+		{3, 3},
 	}};
 
 	constexpr std::array<GridPos, 6> hub_trader_slots = {{
@@ -1738,7 +1738,7 @@ ClubRoom build_hub_room(const world::PackData& pack, const world::CampaignSave& 
 	add_station(RoomStationKind::club_directory, GridPos{6, 5}, "CLUB MAP", "Browse All Clubs");
 	add_station(RoomStationKind::bounties, GridPos{1, 6}, "BOUNTIES", "Club Bounties");
 	add_station(RoomStationKind::skirmish, GridPos{7, 6}, "SKIRMISH", "Custom Playtest");
-	add_station(RoomStationKind::spire, GridPos{3, 6}, "SPIRE", "9-Floor Gauntlet");
+	add_station(RoomStationKind::spire, GridPos{3, 3}, "SPIRE", "9-Floor Gauntlet");
 
 	// Wall-recessed decorative props keep all 9 hub stations and BFS lanes clear.
 	add_wall_banner_props(room, "Club Hub", "Central lounge for duelists.");

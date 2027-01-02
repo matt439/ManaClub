@@ -708,7 +708,8 @@ void flush_deferred_ui_text(labrador::DrawList& list, const labrador::RenderReso
 			}
 			else
 			{
-				draw_ui_text(list, batch_font, items[j].text, items[j].pos, items[j].colour);
+				draw_ui_text(list, resources, batch_font, items[j].text, items[j].pos,
+							 items[j].colour);
 			}
 		}
 	}
@@ -912,6 +913,20 @@ labrador::Vector2F measure_ui_text(const labrador::RenderResources& resources,
 	std::string norm_scratch;
 	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch, font_ptr);
 	return measure_with_choice(resources, choice, norm_text);
+}
+
+void draw_ui_text(labrador::DrawList& list, const labrador::RenderResources& resources,
+				  labrador::FontHandle font, std::string_view text,
+				  const labrador::Vector2F& position, const labrador::Colour& colour)
+{
+	const float cam_scale = list.camera().scale;
+	const ScaledFontChoice choice = select_scaled_font(font, cam_scale);
+	const labrador::Font* font_ptr = resources.font(choice.font);
+	std::string norm_scratch;
+	const std::string_view norm_text = normalize_ui_punctuation(text, norm_scratch, font_ptr);
+	const labrador::Vector2F snapped(snap_to_device_pixel(position.x, cam_scale),
+									 snap_to_device_pixel(position.y, cam_scale));
+	list.draw_text(choice.font, norm_text, snapped, colour, choice.draw_scale);
 }
 
 void draw_ui_text(labrador::DrawList& list, labrador::FontHandle font, std::string_view text,

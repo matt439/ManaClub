@@ -621,34 +621,85 @@ namespace
 	}
 
 	std::string resolve_locale_fallback_font_path(const std::string& pack_dir,
-												  std::string_view font_file) noexcept
+												  std::string_view font_file,
+												  std::string* out_error = nullptr) noexcept
 	{
+		if (out_error != nullptr)
+		{
+			out_error->clear();
+		}
 		if (pack_dir.empty() || font_file.empty())
 		{
 			return {};
 		}
+		auto fail = [&](std::string msg) -> std::string
+		{
+			if (out_error != nullptr)
+			{
+				*out_error = std::move(msg);
+			}
+			return {};
+		};
 		try
 		{
-			const std::filesystem::path root =
-				codec::normalize_path_for_symlink_check(labrador::path_from_utf8(pack_dir));
-			const std::filesystem::path candidate =
-				codec::normalize_path_for_symlink_check(root / labrador::path_from_utf8(font_file));
-			if (!codec::is_real_directory_nofollow(root) || codec::is_symlink_entry(candidate) ||
-				!fs_hardening::is_path_contained(root, candidate))
+			const std::filesystem::path raw_root = labrador::path_from_utf8(pack_dir);
+			const std::filesystem::path root = codec::normalize_path_for_symlink_check(raw_root);
+			const std::filesystem::path rel = labrador::path_from_utf8(font_file);
+			if (rel.is_absolute())
 			{
-				return {};
+				return fail("Locale fallback font path must be relative: " +
+							std::string(font_file));
+			}
+			const std::filesystem::path candidate =
+				codec::normalize_path_for_symlink_check(root / rel);
+			if (!codec::is_real_directory_nofollow(root))
+			{
+				return fail("Pack directory is not a real non-symlink directory: " + pack_dir);
+			}
+			if (codec::is_symlink_entry(candidate))
+			{
+				return fail("Locale fallback font must not be a symlink: " +
+							std::string(font_file));
+			}
+			if (!fs_hardening::is_path_contained(root, candidate))
+			{
+				return fail("Locale fallback font escapes pack directory: " +
+							std::string(font_file));
 			}
 			std::error_code ec;
 			const std::filesystem::file_status st = std::filesystem::symlink_status(candidate, ec);
 			if (ec || st.type() != std::filesystem::file_type::regular)
 			{
-				return {};
+				return fail("Locale fallback font is not a regular file: " +
+							std::string(font_file));
 			}
-			return labrador::path_to_utf8(candidate);
+			const std::filesystem::path canon_root = std::filesystem::canonical(root, ec);
+			if (ec)
+			{
+				return fail("Failed to canonicalize pack directory: " + pack_dir);
+			}
+			const std::filesystem::path canon_candidate = std::filesystem::canonical(candidate, ec);
+			if (ec)
+			{
+				return fail("Failed to canonicalize locale fallback font: " +
+							std::string(font_file));
+			}
+			if (!fs_hardening::is_path_contained(canon_root, canon_candidate))
+			{
+				return fail("Canonical locale fallback font escapes pack directory: " +
+							std::string(font_file));
+			}
+			return labrador::path_to_utf8(canon_candidate);
+		}
+		catch (const std::exception& err)
+		{
+			return fail("Failed to resolve locale fallback font '" + std::string(font_file) +
+						"': " + err.what());
 		}
 		catch (...)
 		{
-			return {};
+			return fail("Failed to resolve locale fallback font '" + std::string(font_file) +
+						"': unknown error");
 		}
 	}
 
@@ -806,6 +857,7 @@ const std::string& startup_extra_packs_dir() noexcept
 GameSession::~GameSession()
 {
 	erase_save_sync_entry(this);
+	this->clear_active_locale_refs();
 	if (this->desktop_prefs_dirty_ && this->enable_saves)
 	{
 		this->flush_desktop_prefs();
@@ -1086,6 +1138,10 @@ void GameSession::switch_pack(const std::string& pack_id)
 	const bool prev_pointer_mode =
 		this->model.last_ui_input().visual_mode == InputVisualMode::pointer;
 
+	// Clear locale table references before model.switch_pack() can reallocate
+	// or destroy the active pack's locales map.
+	this->clear_active_locale_refs();
+
 	// Defer active_pack.json persistence until GPU/audio assets succeed.
 	this->model.persist_active_pack = false;
 	try
@@ -1095,6 +1151,8 @@ void GameSession::switch_pack(const std::string& pack_id)
 	catch (...)
 	{
 		this->model.persist_active_pack = prev_persist_active;
+		this->resolve_active_locale_table();
+		this->sync_theme_context();
 		throw;
 	}
 
@@ -1106,6 +1164,7 @@ void GameSession::switch_pack(const std::string& pack_id)
 
 	auto rollback_failed_pack = [&](const std::string& msg)
 	{
+		this->clear_active_locale_refs();
 		this->model.persist_active_pack = prev_persist_active;
 		this->model.active_pack_id = prev_pack_id;
 		this->model.pack_dir = prev_pack_dir;
@@ -1119,6 +1178,8 @@ void GameSession::switch_pack(const std::string& pack_id)
 		set_colorblind_mode(prev_colorblind);
 		set_high_contrast_mode(prev_high_contrast);
 		set_large_text_mode(prev_large_text);
+		this->resolve_active_locale_table();
+		this->sync_theme_context();
 		sync_clear_colour(*this->app, this->palette);
 		// PackAssets::load() stages into the inactive ping-pong slot and commits
 		// atomically, so outgoing assets and active BGM remain intact on failure.
@@ -1204,8 +1265,12 @@ bool GameSession::reload_active_pack()
 		prev_bgm_override_stem = std::string(this->audio.desired_override_stem());
 	}
 
+	// Clear locale table references before model.reload_active_pack() replaces model.pack.
+	this->clear_active_locale_refs();
 	if (!this->model.reload_active_pack())
 	{
+		this->resolve_active_locale_table();
+		this->sync_theme_context();
 		const std::string msg = this->model.last_warning().empty() ? std::string("Reload failed.")
 																   : this->model.last_warning();
 		this->show_status_banner(msg, 4.5f, true);
@@ -1214,13 +1279,9 @@ bool GameSession::reload_active_pack()
 	}
 
 	std::string rescan_warning = this->model.last_warning();
-	try
+	auto rollback_reload = [&](const std::string& msg)
 	{
-		this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
-	}
-	catch (const std::exception& err)
-	{
-		const std::string msg = "Reload assets failed: " + std::string(err.what());
+		this->clear_active_locale_refs();
 		this->model.active_pack_id = prev_pack_id;
 		this->model.pack = prev_pack;
 		this->model.save = prev_save;
@@ -1231,14 +1292,31 @@ bool GameSession::reload_active_pack()
 		set_colorblind_mode(prev_colorblind);
 		set_high_contrast_mode(prev_high_contrast);
 		set_large_text_mode(prev_large_text);
+		this->resolve_active_locale_table();
+		this->sync_theme_context();
 		sync_clear_colour(*this->app, this->palette);
 		// PackAssets::load() stages into the inactive ping-pong slot and commits
 		// atomically, so live assets and active BGM (including custom overrides)
 		// remain intact on failure without retrying disk loads.
+		record_diagnostics_line(msg);
 		this->model.set_warning(msg);
 		this->show_status_banner(msg, 4.5f, true);
 		this->audio.play_sfx(SfxId::ui_back);
 		this->app->reset_elapsed_time();
+	};
+
+	try
+	{
+		this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+	}
+	catch (const std::exception& err)
+	{
+		rollback_reload("Reload assets failed: " + std::string(err.what()));
+		return false;
+	}
+	catch (...)
+	{
+		rollback_reload("Reload assets failed: unknown error");
 		return false;
 	}
 
@@ -1351,6 +1429,7 @@ void GameSession::apply_audio_settings()
 	const bool eff_music_muted = legacy_all_muted ? true : this->model.save.music_muted;
 	this->audio.apply_settings(this->model.save.sfx_volume, this->model.save.music_volume,
 							   eff_sfx_muted, eff_music_muted);
+	this->audio.set_adaptive_enabled(this->model.save.adaptive_bgm_enabled);
 }
 
 void GameSession::set_focus_muted(bool muted) noexcept
@@ -1776,7 +1855,9 @@ void GameSession::poll_audio(float dt)
 #endif
 	this->audio.update(dt);
 	this->rebake_glyphs_if_dirty();
-	if (this->post_fx.needs_retry(this->model.save.display_filter))
+	const MoodParams retry_mood = resolve_mood_params(&this->model.pack, this->effective_mood_id(),
+													  this->model.save.high_contrast);
+	if (this->post_fx.needs_retry(this->model.save.display_filter, retry_mood.active()))
 	{
 		this->sync_post_fx();
 	}
@@ -1920,6 +2001,29 @@ void GameSession::bind_pack_audio()
 	this->audio.set_adaptive_enabled(this->model.save.adaptive_bgm_enabled);
 }
 
+void GameSession::clear_active_locale_refs() noexcept
+{
+	if (this->active_locale_table_ != nullptr &&
+		current_ui_theme_context().locale == this->active_locale_table_)
+	{
+		current_ui_theme_context().locale = nullptr;
+	}
+	this->active_locale_table_ = nullptr;
+	this->theme_ctx_.locale = nullptr;
+}
+
+void GameSession::resolve_active_locale_table() noexcept
+{
+	const std::string& code = this->model.save.active_locale;
+	if (code.empty())
+	{
+		this->active_locale_table_ = nullptr;
+		return;
+	}
+	const auto it = this->model.pack.locales.find(code);
+	this->active_locale_table_ = (it != this->model.pack.locales.end()) ? &it->second : nullptr;
+}
+
 void GameSession::sync_theme_context() noexcept
 {
 	this->theme_ctx_.palette = this->effective_palette();
@@ -1948,36 +2052,61 @@ void GameSession::sync_locale_and_glyphs(bool rebake_now)
 		const std::string ttf_path = resolve_ui_mono_ttf_path(this->model.pack_dir);
 		if (!ttf_path.empty())
 		{
-			(void)this->glyph_atlas_.load_primary_font(ttf_path);
+			if (!this->glyph_atlas_.load_primary_font(ttf_path))
+			{
+				const std::string msg =
+					"Failed to load primary UI font: " + this->glyph_atlas_.last_error();
+				record_diagnostics_line(msg);
+				this->model.append_warning(msg);
+			}
 		}
 	}
 
 	const std::string& code = this->model.save.active_locale;
 	const world::LocaleTable* table = nullptr;
 	std::string fallback_path;
+	std::string fallback_err;
 	if (!code.empty())
 	{
 		const auto it = this->model.pack.locales.find(code);
 		if (it != this->model.pack.locales.end())
 		{
 			table = &it->second;
+			std::string_view declared_font_file;
 			for (const world::LocaleManifestEntry& entry : this->model.pack.locale_entries)
 			{
 				if (entry.code == code && !entry.font_file.empty())
 				{
-					fallback_path =
-						resolve_locale_fallback_font_path(this->model.pack_dir, entry.font_file);
+					declared_font_file = entry.font_file;
 					break;
 				}
 			}
-			if (fallback_path.empty() && !table->font_file.empty())
+			if (declared_font_file.empty() && !table->font_file.empty())
 			{
-				fallback_path =
-					resolve_locale_fallback_font_path(this->model.pack_dir, table->font_file);
+				declared_font_file = table->font_file;
+			}
+			if (!declared_font_file.empty())
+			{
+				fallback_path = resolve_locale_fallback_font_path(
+					this->model.pack_dir, declared_font_file, &fallback_err);
 			}
 		}
 	}
 	this->active_locale_table_ = table;
+
+	if (!fallback_err.empty())
+	{
+		if (fallback_err != this->last_locale_font_error_)
+		{
+			this->last_locale_font_error_ = fallback_err;
+			record_diagnostics_line(fallback_err);
+			this->model.append_warning(fallback_err);
+		}
+	}
+	else
+	{
+		this->last_locale_font_error_.clear();
+	}
 
 	if (fallback_path != this->loaded_fallback_font_path_)
 	{
@@ -1992,22 +2121,22 @@ void GameSession::sync_locale_and_glyphs(bool rebake_now)
 		}
 		else
 		{
+			const std::string msg =
+				"Failed to load locale fallback font: " + this->glyph_atlas_.last_error();
+			record_diagnostics_line(msg);
+			this->model.append_warning(msg);
 			this->glyph_atlas_.clear_fallback_font();
 			this->loaded_fallback_font_path_.clear();
 		}
 		this->glyph_bake_failed_ = false;
 	}
 
-	this->glyph_atlas_.collect_pack_codepoints(this->model.pack);
+	std::vector<std::string_view> locale_strings;
 	if (this->active_locale_table_ != nullptr)
 	{
-		std::vector<std::string_view> locale_strings;
 		world::collect_locale_strings(*this->active_locale_table_, locale_strings);
-		for (const std::string_view s : locale_strings)
-		{
-			this->glyph_atlas_.record_codepoints(s);
-		}
 	}
+	this->glyph_atlas_.replace_pack_codepoints(this->model.pack, locale_strings);
 
 	this->sync_theme_context();
 	this->glyph_bake_failed_ = false;
@@ -2042,10 +2171,19 @@ void GameSession::rebake_glyphs_if_dirty()
 	{
 		this->glyph_bake_failed_ = true;
 		this->last_failed_bake_glyphs_ = count;
+		if (!this->glyph_atlas_.last_error().empty())
+		{
+			record_diagnostics_line("Glyph atlas bake failed: " + this->glyph_atlas_.last_error());
+		}
 	}
 	else
 	{
 		this->glyph_bake_failed_ = false;
+		if (this->glyph_atlas_.downgraded_slot_count() > 0u ||
+			!this->glyph_atlas_.last_error().empty())
+		{
+			record_diagnostics_line("Glyph atlas notice: " + this->glyph_atlas_.last_error());
+		}
 	}
 }
 

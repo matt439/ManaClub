@@ -38,21 +38,25 @@ namespace
 		bool casual_assist = false;
 		bool auto_resume_on_launch = false;
 		bool rumble_enabled = true;
+		std::string active_locale;
+		std::string active_mood_id;
+		bool adaptive_bgm_enabled = true;
 	};
 
-	UserPrefs capture_user_prefs(const world::CampaignSave& save) noexcept
+	UserPrefs capture_user_prefs(const world::CampaignSave& save)
 	{
 		return UserPrefs{
-			save.sfx_volume,	  save.music_volume,  save.muted,
-			save.sfx_muted,		  save.music_muted,	  save.display_filter,
-			save.ai_speed,		  save.reduce_motion, save.colorblind_mode,
-			save.high_contrast,	  save.large_text,	  save.tap_only_mode,
-			save.left_handed_hud, save.casual_assist, save.auto_resume_on_launch,
-			save.rumble_enabled,
+			save.sfx_volume,		   save.music_volume,	save.muted,
+			save.sfx_muted,			   save.music_muted,	save.display_filter,
+			save.ai_speed,			   save.reduce_motion,	save.colorblind_mode,
+			save.high_contrast,		   save.large_text,		save.tap_only_mode,
+			save.left_handed_hud,	   save.casual_assist,	save.auto_resume_on_launch,
+			save.rumble_enabled,	   save.active_locale,	save.active_mood_id,
+			save.adaptive_bgm_enabled,
 		};
 	}
 
-	void restore_user_prefs(world::CampaignSave& save, const UserPrefs& prefs) noexcept
+	void restore_user_prefs(world::CampaignSave& save, const UserPrefs& prefs)
 	{
 		save.sfx_volume = prefs.sfx_volume;
 		save.music_volume = prefs.music_volume;
@@ -70,6 +74,9 @@ namespace
 		save.casual_assist = prefs.casual_assist;
 		save.auto_resume_on_launch = prefs.auto_resume_on_launch;
 		save.rumble_enabled = prefs.rumble_enabled;
+		save.active_locale = prefs.active_locale;
+		save.active_mood_id = prefs.active_mood_id;
+		save.adaptive_bgm_enabled = prefs.adaptive_bgm_enabled;
 	}
 
 	std::string trim_trailing_period(std::string text)

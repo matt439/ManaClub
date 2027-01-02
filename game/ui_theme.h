@@ -23,6 +23,11 @@
 #include <string_view>
 #include <vector>
 
+namespace manaclub::world
+{
+struct LocaleTable;
+} // namespace manaclub::world
+
 namespace manaclub::game
 {
 class PackAssets;
@@ -106,6 +111,9 @@ void flush_deferred_ui_text(labrador::DrawList& list, const labrador::RenderReso
 using PointerUnwarpFn = labrador::Vector2F (*)(const labrador::Vector2F&, const void*);
 void set_pointer_unwarp(PointerUnwarpFn fn, const void* ctx) noexcept;
 
+using UiStringLookupFn = std::string_view (*)(const world::LocaleTable*, std::string_view key,
+												std::string_view fallback);
+
 labrador::Vector2F screen_to_world(const labrador::Vector2F& raw_screen,
 								   const labrador::Camera& camera,
 								   const labrador::Viewport& viewport) noexcept;
@@ -146,6 +154,54 @@ labrador::Colour colour_from_hex_or(std::string_view hex, const labrador::Colour
 
 PaletteColours build_palette(const world::PaletteInfo& info);
 PaletteColours apply_high_contrast(const PaletteColours& base) noexcept;
+
+struct UiThemeContext
+{
+	PaletteColours palette{};
+	UiFontScaleMap font_scale_map{};
+	const world::LocaleTable* locale = nullptr;
+	UiStringLookupFn string_lookup = nullptr;
+	bool colorblind = false;
+	bool high_contrast = false;
+	bool large_text = false;
+	bool reduce_motion = false;
+	std::string active_mood_id{};
+	PointerUnwarpFn pointer_unwarp = nullptr;
+	const void* pointer_unwarp_ctx = nullptr;
+
+	std::string_view tr(std::string_view key, std::string_view fallback) const
+	{
+		if (this->string_lookup != nullptr)
+		{
+			return this->string_lookup(this->locale, key, fallback);
+		}
+		return fallback;
+	}
+};
+
+UiThemeContext& current_ui_theme_context() noexcept;
+const UiThemeContext& get_ui_theme_context() noexcept;
+
+class ScopedUiThemeContext
+{
+public:
+	explicit ScopedUiThemeContext(UiThemeContext next);
+	~ScopedUiThemeContext() noexcept;
+
+	ScopedUiThemeContext(const ScopedUiThemeContext&) = delete;
+	ScopedUiThemeContext& operator=(const ScopedUiThemeContext&) = delete;
+	ScopedUiThemeContext(ScopedUiThemeContext&&) = delete;
+	ScopedUiThemeContext& operator=(ScopedUiThemeContext&&) = delete;
+
+private:
+	UiThemeContext previous_;
+};
+
+// Maps common typographic punctuation (UTF-8 E2 80 xx) onto crisp ASCII
+// equivalents unless active_font is non-null and already contains the native
+// code point, keeping measure/wrap/draw consistent.
+std::string_view normalize_ui_punctuation(std::string_view text, std::string& scratch,
+										  const labrador::Font* active_font = nullptr);
 
 // Pack-agnostic descriptor capturing WUBRG colors, card types, and rarity
 // for split headers, metallic bezels, enchantment borders, and Saga rails.

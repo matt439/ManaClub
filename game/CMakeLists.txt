@@ -46,6 +46,7 @@ add_library(ManaClubCore STATIC
     session_model.cpp
     ui_input.cpp
     ui_theme.cpp
+    glyph_atlas.cpp
     card_renderer.cpp
     tutorial_script.cpp
     overworld_map.cpp

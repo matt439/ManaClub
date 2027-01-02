@@ -5137,7 +5137,7 @@ TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, s
       "ai_tier": "master",
       "ai_profile": { "base_difficulty": "master", "aggression": 0.7 },
       "modifiers": ["fast_start"],
-      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura" }],
+      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura", "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }] }],
       "reward_currency": 90,
       "mood_id": "twilight"
     }

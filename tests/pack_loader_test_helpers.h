@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -39,8 +40,21 @@ public:
 	{
 		static std::atomic<int> counter{0};
 		const int id = counter.fetch_add(1);
+#if defined(_WIN32)
+		const long process_id = static_cast<long>(_getpid());
+#else
+		const long process_id = static_cast<long>(::getpid());
+#endif
+		// Process id + per-process salt keep concurrent test processes (sharded CTest, parallel
+		// agents) from sharing or deleting each other's directories.
+		static const std::string salt = []()
+		{
+			std::random_device device;
+			return std::to_string(device());
+		}();
 		path_ = std::filesystem::temp_directory_path() /
-				("manaclub_pack_loader_test_" + std::string(label) + "_" + std::to_string(id));
+				("manaclub_pack_loader_test_" + std::string(label) + "_" +
+				 std::to_string(process_id) + "_" + salt + "_" + std::to_string(id));
 		std::filesystem::remove_all(path_);
 		std::filesystem::create_directories(path_);
 	}

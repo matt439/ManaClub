@@ -212,6 +212,70 @@ namespace
 		return audio;
 	}
 
+	// Validates a pack-relative font path (manifest `font_file`): a clean, forward-slash
+	// relative path that cannot traverse out of the pack and names a TrueType/OpenType font.
+	void require_clean_font_file_path(std::string_view font_file, const std::string& where)
+	{
+		if (font_file.empty())
+		{
+			return;
+		}
+		constexpr std::size_t k_max_font_path_chars = 256u;
+		if (font_file.size() > k_max_font_path_chars ||
+			font_file.find('\0') != std::string_view::npos ||
+			font_file.find('\\') != std::string_view::npos ||
+			font_file.find(':') != std::string_view::npos || font_file.front() == '/' ||
+			font_file.back() == '/')
+		{
+			throw std::runtime_error(where + " field 'font_file': must be a clean relative path "
+									 "inside the pack directory.");
+		}
+		std::size_t start = 0u;
+		std::size_t segments = 0u;
+		while (start <= font_file.size())
+		{
+			const std::size_t slash = font_file.find('/', start);
+			const std::size_t end = slash == std::string_view::npos ? font_file.size() : slash;
+			const std::string_view part = font_file.substr(start, end - start);
+			if (part.empty() || part == "." || part == "..")
+			{
+				throw std::runtime_error(where + " field 'font_file': path traversal or invalid "
+										 "segment in relative pack file path.");
+			}
+			++segments;
+			if (slash == std::string_view::npos)
+			{
+				break;
+			}
+			start = slash + 1u;
+		}
+		if (segments > 5u)
+		{
+			throw std::runtime_error(where + " field 'font_file': relative pack file path nesting "
+									 "depth is invalid.");
+		}
+		const std::size_t dot_pos = font_file.rfind('.');
+		const std::size_t last_slash = font_file.rfind('/');
+		bool ext_ok = false;
+		if (dot_pos != std::string_view::npos && dot_pos > 0u &&
+			(last_slash == std::string_view::npos || dot_pos > last_slash + 1u))
+		{
+			std::string ext(font_file.substr(dot_pos));
+			for (char& ch : ext)
+			{
+				if (ch >= 'A' && ch <= 'Z')
+				{
+					ch = static_cast<char>(ch - 'A' + 'a');
+				}
+			}
+			ext_ok = ext == ".ttf" || ext == ".otf";
+		}
+		if (!ext_ok)
+		{
+			throw std::runtime_error(where + " field 'font_file': must have a .ttf or .otf extension.");
+		}
+	}
+
 	std::vector<world::LocaleManifestEntry>
 	load_locales_manifest(const labrador::JsonValue& arr,
 						  std::vector<world::PackDiagnostic>& diags)
@@ -246,6 +310,7 @@ namespace
 				entry.display_name = node.string("display_name");
 				entry.file = node.string("file");
 				entry.font_file = node.string_or("font_file", "");
+				require_clean_font_file_path(entry.font_file, node.where());
 				entries.push_back(std::move(entry));
 			}
 			catch (const std::exception& err)
@@ -294,17 +359,32 @@ namespace
 		}
 
 		std::filesystem::path current_dir = pack_root;
+		// Every directory on the way to the leaf must be a real directory (no symlink, junction
+		// or reparse point) that still resolves inside the pack. Run once before pinning and once
+		// after, so a component swapped for a link in between is caught.
+		const auto verify_directory_chain = [&]()
+		{
+			fs_hardening::require_real_directory(pack_root, display_path, "pack directory");
+			std::filesystem::path walk = pack_root;
+			for (std::size_t i = 0; i + 1u < parts.size(); ++i)
+			{
+				walk /= labrador::path_from_utf8(parts[i]);
+				if (!fs_hardening::is_path_contained(pack_root, walk))
+				{
+					throw std::runtime_error(display_path +
+											 ": directory path escapes pack directory.");
+				}
+				fs_hardening::require_real_directory(walk, display_path, "locale directory");
+			}
+		};
+		verify_directory_chain();
 		for (std::size_t i = 0; i + 1u < parts.size(); ++i)
 		{
 			current_dir /= labrador::path_from_utf8(parts[i]);
-			if (!fs_hardening::is_path_contained(pack_root, current_dir))
-			{
-				throw std::runtime_error(display_path + ": directory path escapes pack directory.");
-			}
-			fs_hardening::require_real_directory(current_dir, display_path, "locale directory");
 		}
 		const fs_hardening::PinnedDirectory pinned_parent(current_dir, display_path,
 														  "locale directory");
+		verify_directory_chain();
 		const std::string_view leaf = parts.back();
 		const std::filesystem::path full_path = current_dir / labrador::path_from_utf8(leaf);
 		fs_hardening::require_contained_regular_file(pack_root, full_path, display_path);
@@ -671,8 +751,14 @@ namespace
 				return;
 			}
 		}
-		const std::string key =
-			labrador::path_to_utf8(fs_hardening::resolve_canonical_like(candidate));
+		const std::filesystem::path resolved_root = fs_hardening::resolve_canonical_like(candidate);
+		if (resolved_root.empty())
+		{
+			// Fail closed: an unresolvable scan root is skipped rather than deduplicated under
+			// an empty key.
+			return;
+		}
+		const std::string key = labrador::path_to_utf8(resolved_root);
 		if (seen_root_paths.insert(key).second)
 		{
 			roots.push_back(PackScanRoot{candidate, std::move(source)});
@@ -1019,89 +1105,156 @@ PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir)
 			*pinned_root, leaf, sub_str, max_pack_json_bytes, max_json_nesting_depth, required);
 	};
 
+	// pack.json sections are parsed in isolated try blocks: one malformed optional section is
+	// reported as a diagnostic without discarding the rest of the manifest (notably pack.id,
+	// which diagnostics and callers use to identify the pack).
+	std::optional<labrador::JsonDocument> pack_doc;
+	const auto record_manifest_error = [&](const std::exception& err, const char* field)
+	{
+		pack_loader_detail::add_error_diag(result.diagnostics, "pack.json", result.pack.id, field,
+										   err.what());
+	};
 	try
 	{
-		const std::optional<labrador::JsonDocument> pack_doc = read_pack_json("pack.json", true);
-		const labrador::JsonValue root = pack_doc->root();
-		root.reject_unknown_keys(k_pack_manifest_allowed);
-
-		world::PackData& pack = result.pack;
-		pack.schema_version = root.integer("schema_version");
-		pack.id = root.identifier("id");
-		require_valid_slug(pack.id, root.where(), "id");
-		pack.display_name = root.string("display_name");
-		pack.currency_name = root.string("currency_name");
-		pack.min_deck_size = root.integer("min_deck_size");
-		pack.max_copies_per_card = root.integer("max_copies_per_card");
-		pack.max_creature_slots = root.integer_or("max_creature_slots", pack.max_creature_slots);
-		pack.max_support_slots = root.integer_or("max_support_slots", pack.max_support_slots);
-		pack.author = root.string_or("author", "");
-		pack.version = root.string_or("version", "");
-		pack.description = root.string_or("description", "");
-		pack.icon = root.string_or("icon", "");
-
-		const labrador::JsonValue starters = root.array("starter_decks");
-		codec::require_element_limit(starters, starters.size(), codec::k_max_array_items,
-									 "starter_decks");
-		pack.starter_deck_ids.reserve(starters.size());
-		for (std::size_t i = 0; i < starters.size(); ++i)
-		{
-			pack.starter_deck_ids.push_back(starters.at(i).as_identifier());
-		}
-
-		if (root.has("audio"))
-		{
-			pack.audio = load_audio_config(root.object("audio"));
-		}
-		if (root.has("art_sheets"))
-		{
-			pack.art_sheets = load_art_sheets(root.object("art_sheets"));
-		}
-		if (root.has("duplicate_refund"))
-		{
-			pack.duplicate_refund = load_duplicate_refund(root.object("duplicate_refund"));
-		}
-		if (root.has("singles_pricing"))
-		{
-			pack.singles_pricing = load_singles_pricing(root.object("singles_pricing"));
-		}
-		if (root.has("crafting_shards"))
-		{
-			pack.crafting_shards = load_crafting_shards(root.object("crafting_shards"));
-		}
-		if (root.has("shop_deals"))
-		{
-			pack.shop_deals = load_shop_deals(root.object("shop_deals"));
-		}
-		if (root.has("foil_pricing"))
-		{
-			pack.foil_pricing = load_foil_pricing(root.object("foil_pricing"));
-		}
-		if (root.has("limited_entry_fees"))
-		{
-			pack.limited_entry_fees = load_limited_entry_fees(root.object("limited_entry_fees"));
-		}
-		if (root.has("cosmetics"))
-		{
-			pack.cosmetics = load_cosmetics(root.array("cosmetics"), result.diagnostics);
-		}
-		if (root.has("limited_cubes"))
-		{
-			pack.limited_cubes =
-				load_limited_cubes(root.array("limited_cubes"), result.diagnostics);
-		}
-		if (root.has("locales"))
-		{
-			pack.locale_entries =
-				load_locales_manifest(root.array("locales"), result.diagnostics);
-		}
+		pack_doc = read_pack_json("pack.json", true);
 	}
 	catch (const std::exception& err)
 	{
-		std::string entity_id = result.pack.id;
-		result.pack.id.clear();
-		pack_loader_detail::add_error_diag(result.diagnostics, "pack.json", std::move(entity_id),
-										   "", err.what());
+		record_manifest_error(err, "");
+	}
+	if (pack_doc.has_value())
+	{
+		const labrador::JsonValue root = pack_doc->root();
+		world::PackData& pack = result.pack;
+		const auto manifest_section = [&](const char* field, auto&& fn)
+		{
+			try
+			{
+				fn();
+			}
+			catch (const std::exception& err)
+			{
+				record_manifest_error(err, field);
+			}
+		};
+
+		manifest_section("", [&]() { root.reject_unknown_keys(k_pack_manifest_allowed); });
+		manifest_section("id",
+						 [&]()
+						 {
+							 std::string id = root.identifier("id");
+							 require_valid_slug(id, root.where(), "id");
+							 pack.id = std::move(id);
+						 });
+		manifest_section("schema_version",
+						 [&]() { pack.schema_version = root.integer("schema_version"); });
+		manifest_section("display_name", [&]() { pack.display_name = root.string("display_name"); });
+		manifest_section("currency_name",
+						 [&]() { pack.currency_name = root.string("currency_name"); });
+		manifest_section("min_deck_size", [&]() { pack.min_deck_size = root.integer("min_deck_size"); });
+		manifest_section("max_copies_per_card",
+						 [&]() { pack.max_copies_per_card = root.integer("max_copies_per_card"); });
+		manifest_section(
+			"max_creature_slots",
+			[&]() {
+				pack.max_creature_slots =
+					root.integer_or("max_creature_slots", pack.max_creature_slots);
+			});
+		manifest_section(
+			"max_support_slots",
+			[&]()
+			{ pack.max_support_slots = root.integer_or("max_support_slots", pack.max_support_slots); });
+		manifest_section("author", [&]() { pack.author = root.string_or("author", ""); });
+		manifest_section("version", [&]() { pack.version = root.string_or("version", ""); });
+		manifest_section("description",
+						 [&]() { pack.description = root.string_or("description", ""); });
+		manifest_section("icon", [&]() { pack.icon = root.string_or("icon", ""); });
+		manifest_section(
+			"starter_decks",
+			[&]()
+			{
+				const labrador::JsonValue starters = root.array("starter_decks");
+				codec::require_element_limit(starters, starters.size(), codec::k_max_array_items,
+											 "starter_decks");
+				std::vector<std::string> ids;
+				ids.reserve(starters.size());
+				for (std::size_t i = 0; i < starters.size(); ++i)
+				{
+					ids.push_back(starters.at(i).as_identifier());
+				}
+				pack.starter_deck_ids = std::move(ids);
+			});
+		if (root.has("audio"))
+		{
+			manifest_section("audio", [&]() { pack.audio = load_audio_config(root.object("audio")); });
+		}
+		if (root.has("art_sheets"))
+		{
+			manifest_section("art_sheets",
+							 [&]() { pack.art_sheets = load_art_sheets(root.object("art_sheets")); });
+		}
+		if (root.has("duplicate_refund"))
+		{
+			manifest_section(
+				"duplicate_refund",
+				[&]() { pack.duplicate_refund = load_duplicate_refund(root.object("duplicate_refund")); });
+		}
+		if (root.has("singles_pricing"))
+		{
+			manifest_section(
+				"singles_pricing",
+				[&]() { pack.singles_pricing = load_singles_pricing(root.object("singles_pricing")); });
+		}
+		if (root.has("crafting_shards"))
+		{
+			manifest_section(
+				"crafting_shards",
+				[&]() { pack.crafting_shards = load_crafting_shards(root.object("crafting_shards")); });
+		}
+		if (root.has("shop_deals"))
+		{
+			manifest_section("shop_deals",
+							 [&]() { pack.shop_deals = load_shop_deals(root.object("shop_deals")); });
+		}
+		if (root.has("foil_pricing"))
+		{
+			manifest_section(
+				"foil_pricing",
+				[&]() { pack.foil_pricing = load_foil_pricing(root.object("foil_pricing")); });
+		}
+		if (root.has("limited_entry_fees"))
+		{
+			manifest_section("limited_entry_fees",
+							 [&]()
+							 {
+								 pack.limited_entry_fees =
+									 load_limited_entry_fees(root.object("limited_entry_fees"));
+							 });
+		}
+		if (root.has("cosmetics"))
+		{
+			manifest_section("cosmetics",
+							 [&]()
+							 { pack.cosmetics = load_cosmetics(root.array("cosmetics"), result.diagnostics); });
+		}
+		if (root.has("limited_cubes"))
+		{
+			manifest_section("limited_cubes",
+							 [&]()
+							 {
+								 pack.limited_cubes =
+									 load_limited_cubes(root.array("limited_cubes"), result.diagnostics);
+							 });
+		}
+		if (root.has("locales"))
+		{
+			manifest_section("locales",
+							 [&]()
+							 {
+								 pack.locale_entries =
+									 load_locales_manifest(root.array("locales"), result.diagnostics);
+							 });
+		}
 	}
 
 	auto try_load_section = [&](const char* file_name, auto&& fn)
@@ -1260,11 +1413,22 @@ PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir)
 		try
 		{
 			const std::string display_path = join_path(pack_dir, entry.file);
+			if (!entry.font_file.empty())
+			{
+				// Containment + no-symlink check; a font that is simply absent is tolerated here
+				// (pack validators report missing assets separately).
+				const std::string font_display = join_path(pack_dir, entry.font_file);
+				require_clean_font_file_path(entry.font_file, font_display);
+				fs_hardening::require_contained_regular_file(
+					pack_root, pack_root / labrador::path_from_utf8(entry.font_file), font_display);
+			}
 			const std::optional<labrador::JsonDocument> loc_doc =
 				read_pack_relative_json(pack_root, entry.file, display_path);
 			if (loc_doc.has_value())
 			{
 				world::LocaleTable table = pack_loader_detail::load_locale_table(*loc_doc, entry);
+				// A locale table may override the manifest's font_file; hold it to the same rules.
+				require_clean_font_file_path(table.font_file, display_path);
 				if (result.pack.locales.contains(entry.code))
 				{
 					pack_loader_detail::add_error_diag(

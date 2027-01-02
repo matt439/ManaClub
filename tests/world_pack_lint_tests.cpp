@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -1898,8 +1899,19 @@ TEST_CASE("M13: lint_pack and validate_pack cover moods, club mood_id, spire_bgm
 
 		// Club mood_id without palette.moods allows built-in preset fallback.
 		world::PackData builtin_pack = make_valid_pack();
-		builtin_pack.clubs[0].mood_id = "gameboy_pocket";
+		builtin_pack.clubs[0].mood_id = "pocket_green";
 		CHECK_NOTHROW(world::validate_pack(builtin_pack));
+		for (const char* builtin_id : {"neutral", "dusk_warm", "crimson_tension", "astral_spire",
+									   "pocket_green", "midnight_noir"})
+		{
+			builtin_pack.clubs[0].mood_id = builtin_id;
+			CHECK_NOTHROW(world::validate_pack(builtin_pack));
+		}
+		// Unknown ids are rejected even when palette.moods is empty.
+		builtin_pack.clubs[0].mood_id = "gameboy_pocket";
+		CHECK_THROWS_WITH_AS(world::validate_pack(builtin_pack),
+							 doctest::Contains("unknown mood_id 'gameboy_pocket'"),
+							 std::runtime_error);
 
 		// Out-of-range mood parameters and invalid hex fail validation.
 		world::PackData bad_mood = make_valid_pack();
@@ -2024,5 +2036,586 @@ TEST_CASE("M13: lint_pack and validate_pack cover moods, club mood_id, spire_bgm
 		cycle_pack.quests = {c1, c2, c3};
 		CHECK_THROWS_WITH_AS(world::validate_pack(cycle_pack), doctest::Contains("cycle"),
 							 std::runtime_error);
+	}
+}
+
+
+namespace
+{
+bool has_pack_diag(const std::vector<world::PackDiagnostic>& diags,
+				   world::PackDiagnosticSeverity severity, std::string_view needle)
+{
+	return std::any_of(diags.begin(), diags.end(),
+					   [&](const world::PackDiagnostic& d)
+					   { return d.severity == severity && d.message.find(needle) != std::string::npos; });
+}
+
+bool has_pack_error(const std::vector<world::PackDiagnostic>& diags, std::string_view needle)
+{
+	return has_pack_diag(diags, world::PackDiagnosticSeverity::error, needle);
+}
+
+bool has_pack_warning(const std::vector<world::PackDiagnostic>& diags, std::string_view needle)
+{
+	return has_pack_diag(diags, world::PackDiagnosticSeverity::warning, needle);
+}
+
+rules::CardDef make_pack_token(const std::string& id)
+{
+	rules::CardDef token;
+	token.id = id;
+	token.name = "Token " + id;
+	token.type = rules::CardType::creature;
+	token.is_token = true;
+	token.power = 1;
+	token.toughness = 1;
+	return token;
+}
+
+rules::EmblemDef make_pack_emblem(const std::string& id, const std::string& token_id = {})
+{
+	rules::EmblemDef emb;
+	emb.id = id;
+	emb.label = "Emblem " + id;
+	rules::SpellEffect eff;
+	if (token_id.empty())
+	{
+		eff.kind = rules::EffectKind::gain_life;
+		eff.amount = 1;
+	}
+	else
+	{
+		eff.kind = rules::EffectKind::create_tokens;
+		eff.amount = 1;
+		eff.token_card_id = token_id;
+	}
+	emb.triggers.push_back({rules::TriggerEvent::at_upkeep, {eff}});
+	return emb;
+}
+
+rules::CardDef make_pack_ally(const std::string& id, std::optional<rules::EmblemDef> emblem)
+{
+	rules::CardDef ally;
+	ally.id = id;
+	ally.name = "Ally " + id;
+	ally.cost = rules::parse_mana_cost("2R");
+	ally.type = rules::CardType::ally;
+	ally.starting_loyalty = 3;
+	rules::LoyaltyAbilityDef plus;
+	plus.label = "Plus";
+	plus.loyalty_delta = 1;
+	plus.effects = {{rules::EffectKind::gain_life, 1}};
+	ally.loyalty_abilities.push_back(plus);
+	if (emblem.has_value())
+	{
+		rules::LoyaltyAbilityDef ult;
+		ult.label = "Ultimate";
+		ult.loyalty_delta = -3;
+		ult.creates_emblem = std::move(emblem);
+		ally.loyalty_abilities.push_back(std::move(ult));
+	}
+	return ally;
+}
+} // namespace
+
+TEST_CASE("lint_pack validates loyalty creates_emblem and avoids false unused-token warnings")
+{
+	SUBCASE("valid emblem ultimate passes and counts its token as referenced")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards.push_back(make_pack_token("emb_token"));
+		pack.cards.push_back(make_pack_ally("ally_ok", make_pack_emblem("emb_ok", "emb_token")));
+		CHECK_NOTHROW(world::validate_pack(pack));
+		const auto diags = world::lint_pack(pack);
+		CHECK_FALSE(has_pack_error(diags, ""));
+		CHECK_FALSE(has_pack_warning(diags, "Token card 'emb_token'"));
+	}
+
+	SUBCASE("emblem id, label, content, buffs, events, self target and token ids are checked")
+	{
+		const auto lint_with = [](const rules::EmblemDef& emb)
+		{
+			world::PackData pack = make_valid_pack();
+			pack.cards.push_back(make_pack_token("emb_token"));
+			pack.cards.push_back(make_pack_ally("ally_bad", emb));
+			return world::lint_pack(pack);
+		};
+
+		rules::EmblemDef bad_id = make_pack_emblem("Bad Id!");
+		CHECK(has_pack_error(lint_with(bad_id), "creates_emblem.id"));
+
+		rules::EmblemDef no_label = make_pack_emblem("emb_nolabel");
+		no_label.label.clear();
+		CHECK(has_pack_error(lint_with(no_label), "creates_emblem"));
+
+		rules::EmblemDef empty_emb;
+		empty_emb.id = "emb_empty";
+		empty_emb.label = "Empty";
+		CHECK(has_pack_error(lint_with(empty_emb), "at least one static_buff or trigger"));
+
+		rules::EmblemDef noop_buff = make_pack_emblem("emb_noop");
+		noop_buff.static_buffs.emplace_back();
+		CHECK(has_pack_error(lint_with(noop_buff), "static_buffs[0]"));
+
+		rules::EmblemDef bad_event = make_pack_emblem("emb_event");
+		bad_event.triggers[0].event = rules::TriggerEvent::when_dies;
+		CHECK(has_pack_error(lint_with(bad_event), "does not support event"));
+
+		rules::EmblemDef self_target = make_pack_emblem("emb_self");
+		self_target.triggers[0].effects[0].kind = rules::EffectKind::add_plus_counters;
+		self_target.triggers[0].effects[0].target = rules::EffectTarget::self;
+		CHECK(has_pack_error(lint_with(self_target), "cannot target 'self'"));
+
+		rules::EmblemDef no_effect = make_pack_emblem("emb_noeffect");
+		no_effect.triggers[0].effects.clear();
+		CHECK(has_pack_error(lint_with(no_effect), "must define an effect"));
+
+		rules::EmblemDef bad_token = make_pack_emblem("emb_badtoken", "missing_token");
+		CHECK(has_pack_error(lint_with(bad_token), "unknown token_id 'missing_token'"));
+	}
+
+	SUBCASE("loyalty ability without effects or emblem and without label is rejected")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef ally = make_pack_ally("ally_empty", std::nullopt);
+		ally.loyalty_abilities[0].effects.clear();
+		ally.loyalty_abilities[0].label.clear();
+		pack.cards.push_back(ally);
+		const auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "must define effects or creates_emblem"));
+		CHECK(has_pack_error(diags, "requires non-empty 'label'"));
+	}
+}
+
+TEST_CASE("lint_pack validates multi-face back_face legality, effects, tokens, and art slugs")
+{
+	const auto make_adventure = []()
+	{
+		rules::CardDef card;
+		card.id = "adv_card";
+		card.name = "Adventurer";
+		card.cost = rules::parse_mana_cost("1R");
+		card.type = rules::CardType::creature;
+		card.power = 2;
+		card.toughness = 2;
+		card.multi_face_kind = rules::MultiFaceKind::adventure;
+		rules::CardFaceDef back;
+		back.name = "Side Quest";
+		back.cost = rules::parse_mana_cost("R");
+		back.type = rules::CardType::instant;
+		back.effects = {{rules::EffectKind::gain_life, 2}};
+		card.back_face = back;
+		return card;
+	};
+
+	SUBCASE("valid adventure back_face passes")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards.push_back(make_adventure());
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("back_face art slug, creature stats, ward, and effect legality")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef card = make_adventure();
+		card.back_face->art = "../escape";
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "back_face.art"));
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.back_face->ward_cost = 1;
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "cannot specify 'ward_cost'"));
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.back_face->effects.clear();
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "spell back_face must define effects"));
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.back_face->effects[0].target = rules::EffectTarget::self;
+		card.back_face->effects[0].kind = rules::EffectKind::add_plus_counters;
+		card.back_face->effects[0].amount = 1;
+		pack.cards.push_back(card);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.multi_face_kind = rules::MultiFaceKind::transform_dfc;
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "must be a permanent"));
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.multi_face_kind = rules::MultiFaceKind::modal_dfc;
+		card.back_face->type = rules::CardType::creature;
+		card.back_face->power = -1;
+		card.back_face->toughness = 0;
+		card.back_face->effects.clear();
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "power >= 0 and toughness >= 1"));
+	}
+
+	SUBCASE("transform back_face triggers, abilities, and tokens are validated and referenced")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards.push_back(make_pack_token("back_token"));
+		rules::CardDef card = make_adventure();
+		card.multi_face_kind = rules::MultiFaceKind::transform_dfc;
+		card.back_face->type = rules::CardType::creature;
+		card.back_face->power = 3;
+		card.back_face->toughness = 3;
+		card.back_face->effects.clear();
+		rules::SpellEffect tok;
+		tok.kind = rules::EffectKind::create_tokens;
+		tok.amount = 1;
+		tok.token_card_id = "back_token";
+		card.back_face->triggers.push_back({rules::TriggerEvent::when_enters, {tok}});
+		pack.cards.push_back(card);
+		CHECK_NOTHROW(world::validate_pack(pack));
+		auto diags = world::lint_pack(pack);
+		CHECK_FALSE(has_pack_error(diags, ""));
+		CHECK_FALSE(has_pack_warning(diags, "Token card 'back_token'"));
+
+		// Unknown token on the back face is reported; empty trigger and bad ability too.
+		card.back_face->triggers[0].effects[0].token_card_id = "nope";
+		rules::ActivatedAbilityDef ab;
+		card.back_face->activated_abilities.push_back(ab);
+		card.back_face->triggers.push_back({rules::TriggerEvent::when_cast_self, {}});
+		card.back_face->static_buffs.emplace_back();
+		pack.cards.back() = card;
+		diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "unknown token_id 'nope'"));
+		CHECK(has_pack_error(diags, "back_face.activated_abilities[0] requires non-empty 'label'"));
+		CHECK(has_pack_error(diags, "back_face.activated_abilities[0] must define an effect"));
+		CHECK(has_pack_error(diags, "back_face.triggers[1] must define an effect"));
+		CHECK(has_pack_error(diags, "back_face.static_buffs[0] must modify"));
+	}
+
+	SUBCASE("ally back_face needs loyalty and validates its emblem ultimate")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef card = make_adventure();
+		card.multi_face_kind = rules::MultiFaceKind::transform_dfc;
+		rules::CardDef ally = make_pack_ally("tmp", make_pack_emblem("Bad Emblem"));
+		card.back_face->type = rules::CardType::ally;
+		card.back_face->effects.clear();
+		card.back_face->starting_loyalty = 0;
+		card.back_face->loyalty_abilities = ally.loyalty_abilities;
+		pack.cards.push_back(card);
+		const auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "must have starting_loyalty >= 1"));
+		CHECK(has_pack_error(diags, "back_face.loyalty_abilities[1].creates_emblem.id"));
+
+		pack = make_valid_pack();
+		card = make_adventure();
+		card.back_face->starting_loyalty = 2;
+		pack.cards.push_back(card);
+		CHECK(has_pack_error(world::lint_pack(pack), "cannot define 'starting_loyalty'"));
+	}
+}
+
+TEST_CASE("quest cycle detection includes choices[*].next_quest_id edges")
+{
+	const auto make_quest = [](const std::string& id)
+	{
+		world::QuestDef quest;
+		quest.id = id;
+		quest.title = id;
+		quest.objective = {world::PredicateMetric::wins, 1};
+		return quest;
+	};
+	const auto make_choice = [](const std::string& id, const std::string& next)
+	{
+		world::QuestChoiceDef choice;
+		choice.id = id;
+		choice.label = id;
+		choice.next_quest_id = next;
+		return choice;
+	};
+
+	SUBCASE("next_quest_id two-step cycle is rejected")
+	{
+		world::PackData pack = make_valid_pack();
+		world::QuestDef qa = make_quest("qa");
+		world::QuestDef qb = make_quest("qb");
+		qa.choices.push_back(make_choice("go_b", "qb"));
+		qb.choices.push_back(make_choice("go_a", "qa"));
+		pack.quests = {qa, qb};
+		CHECK_THROWS_WITH_AS(world::validate_pack(pack), doctest::Contains("dependency cycle"),
+							 std::runtime_error);
+		CHECK(has_pack_error(world::lint_pack(pack), "choices[0].next_quest_id forms a dependency cycle"));
+	}
+
+	SUBCASE("next_quest_id self edge is rejected")
+	{
+		world::PackData pack = make_valid_pack();
+		world::QuestDef qa = make_quest("qa");
+		qa.choices.push_back(make_choice("again", "qa"));
+		pack.quests = {qa};
+		CHECK_THROWS_WITH_AS(world::validate_pack(pack), doctest::Contains("dependency cycle"),
+							 std::runtime_error);
+	}
+
+	SUBCASE("mixed prerequisite and next_quest_id cycle is rejected")
+	{
+		world::PackData pack = make_valid_pack();
+		world::QuestDef qa = make_quest("qa");
+		world::QuestDef qb = make_quest("qb");
+		qa.prerequisite_quest_id = "qb";
+		qb.choices.push_back(make_choice("forward", "qa"));
+		// qb -> qa via choice, qb -> qa via prerequisite flow (qa requires qb): still acyclic.
+		pack.quests = {qa, qb};
+		CHECK_NOTHROW(world::validate_pack(pack));
+
+		// qa requires qb, but qa's choice leads back to qb: cycle.
+		qa.choices.push_back(make_choice("back", "qb"));
+		pack.quests = {qa, qb};
+		CHECK_THROWS_WITH_AS(world::validate_pack(pack), doctest::Contains("dependency cycle"),
+							 std::runtime_error);
+	}
+
+	SUBCASE("acyclic branching via next_quest_id passes")
+	{
+		world::PackData pack = make_valid_pack();
+		world::QuestDef root = make_quest("root");
+		world::QuestDef left = make_quest("left");
+		world::QuestDef right = make_quest("right");
+		root.choices.push_back(make_choice("l", "left"));
+		root.choices.push_back(make_choice("r", "right"));
+		left.prerequisite_quest_id = "root";
+		right.prerequisite_quest_id = "root";
+		pack.quests = {root, left, right};
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+}
+
+TEST_CASE("mood_id validation against built-in presets for clubs, spire encounters, and beats")
+{
+	world::PackData pack = make_valid_pack();
+	world::SpireEncounterDef enc;
+	enc.id = "enc_one";
+	enc.name = "Encounter";
+	enc.tier = "standard";
+	enc.deck_id = "starter";
+	enc.mood_id = "astral_spire";
+	pack.spire_encounters.push_back(enc);
+
+	world::BeatSheetDef beat;
+	beat.id = "beat_one";
+	beat.club_id = "hall";
+	world::BeatStepDef step;
+	step.speaker_name = "Host";
+	step.line = "Hello.";
+	step.mood_id = "midnight_noir";
+	beat.steps.push_back(step);
+	pack.beat_sheets.push_back(beat);
+
+	CHECK_NOTHROW(world::validate_pack(pack));
+
+	pack.spire_encounters[0].mood_id = "astral_sphire";
+	pack.beat_sheets[0].steps[0].mood_id = "midnight_nior";
+	pack.clubs[0].mood_id = "pocket_gren";
+	const auto diags = world::lint_pack(pack);
+	CHECK(has_pack_error(diags, "unknown mood 'astral_sphire'"));
+	CHECK(has_pack_error(diags, "unknown mood 'midnight_nior'"));
+	CHECK(has_pack_error(diags, "unknown mood_id 'pocket_gren'"));
+#if !defined(__EMSCRIPTEN__)
+	bool saw_suggestion = false;
+	for (const world::PackDiagnostic& d : diags)
+	{
+		if (d.message.find("pocket_gren") != std::string::npos)
+		{
+			saw_suggestion = d.suggestion == "pocket_green";
+		}
+	}
+	CHECK(saw_suggestion);
+#endif
+
+	// Authored palette.moods replaces the built-in set.
+	pack.spire_encounters[0].mood_id = "astral_spire";
+	pack.beat_sheets[0].steps[0].mood_id = "midnight_noir";
+	pack.clubs[0].mood_id = "";
+	world::MoodThemeDef mood;
+	mood.id = "custom_mood";
+	mood.name = "Custom";
+	pack.palette.moods.push_back(mood);
+	const auto custom_diags = world::lint_pack(pack);
+	CHECK(has_pack_error(custom_diags, "unknown mood 'astral_spire'"));
+	CHECK(has_pack_error(custom_diags, "unknown mood 'midnight_noir'"));
+}
+
+TEST_CASE("spire.json validation covers emblems, modifier conflicts, slugs, and portraits")
+{
+	const auto make_spire_pack = []()
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards.push_back(make_pack_token("relic_token"));
+		world::SpireRelicDef relic;
+		relic.id = "relic_ok";
+		relic.name = "Relic";
+		relic.icon_key = "badge_ok";
+		relic.emblem = make_pack_emblem("emb_relic", "relic_token");
+		pack.spire_relics.push_back(relic);
+		world::SpireEncounterDef enc;
+		enc.id = "enc_ok";
+		enc.name = "Encounter";
+		enc.tier = "standard";
+		enc.deck_id = "starter";
+		enc.portrait = "npc_1";
+		enc.enemy_emblems.push_back(make_pack_emblem("emb_enemy"));
+		pack.spire_encounters.push_back(enc);
+		return pack;
+	};
+
+	SUBCASE("valid relic and encounter pass; relic emblem token is referenced")
+	{
+		const world::PackData pack = make_spire_pack();
+		CHECK_NOTHROW(world::validate_pack(pack));
+		const auto diags = world::lint_pack(pack);
+		CHECK_FALSE(has_pack_error(diags, ""));
+		CHECK_FALSE(has_pack_warning(diags, "Token card 'relic_token'"));
+	}
+
+	SUBCASE("relic emblem, icon_key, and no-op relic diagnostics")
+	{
+		world::PackData pack = make_spire_pack();
+		pack.spire_relics[0].emblem.id = "Bad Id";
+		pack.spire_relics[0].icon_key = "../icon";
+		auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "emblem.id"));
+		CHECK(has_pack_error(diags, "icon_key"));
+
+		pack = make_spire_pack();
+		pack.spire_relics[0].emblem.triggers[0].effects[0].token_card_id = "missing_token";
+		CHECK(has_pack_error(world::lint_pack(pack), "unknown token_id 'missing_token'"));
+
+		pack = make_spire_pack();
+		pack.spire_relics[0].emblem = {};
+		CHECK(has_pack_warning(world::lint_pack(pack), "(no effect)"));
+		pack.spire_relics[0].life_bonus = 2;
+		CHECK_FALSE(has_pack_warning(world::lint_pack(pack), "(no effect)"));
+	}
+
+	SUBCASE("encounter portrait, modifiers conflict, enemy emblems, and mood slug")
+	{
+		world::PackData pack = make_spire_pack();
+		pack.spire_encounters[0].portrait = "Bad/Portrait";
+		pack.spire_encounters[0].modifiers.add(rules::ModifierFlag::pauper);
+		pack.spire_encounters[0].modifiers.add(rules::ModifierFlag::peasant);
+		pack.spire_encounters[0].enemy_emblems[0].label.clear();
+		pack.spire_encounters[0].mood_id = "Bad Mood";
+		const auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "portrait"));
+		CHECK(has_pack_error(diags, "modifiers conflict"));
+		CHECK(has_pack_error(diags, "enemy_emblems[0]"));
+		CHECK(has_pack_error(diags, "mood_id"));
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("beats.json validation covers story flags, portraits, choice labels, and locale maps")
+{
+	const auto make_beat_pack = []()
+	{
+		world::PackData pack = make_valid_pack();
+		world::BeatSheetDef beat;
+		beat.id = "beat_ok";
+		beat.club_id = "hall";
+		world::BeatStepDef step;
+		step.speaker_name = "Host";
+		step.speaker_portrait = "npc_1";
+		step.line = "Choose.";
+		world::BeatChoiceDef choice;
+		choice.id = "yes";
+		choice.label = "Yes";
+		choice.sets_story_flag = "said_yes";
+		step.choices.push_back(choice);
+		beat.steps.push_back(step);
+		pack.beat_sheets.push_back(beat);
+		return pack;
+	};
+
+	SUBCASE("valid beat passes")
+	{
+		CHECK_NOTHROW(world::validate_pack(make_beat_pack()));
+	}
+
+	SUBCASE("story-flag slugs, same require/forbid flag, and empty line")
+	{
+		world::PackData pack = make_beat_pack();
+		pack.beat_sheets[0].condition.requires_story_flag = "Bad Flag";
+		pack.beat_sheets[0].condition.forbids_story_flag = "../forbid";
+		pack.beat_sheets[0].steps[0].choices[0].sets_story_flag = "Also Bad";
+		pack.beat_sheets[0].steps[0].line.clear();
+		auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "condition.requires_story_flag 'Bad Flag'"));
+		CHECK(has_pack_error(diags, "condition.forbids_story_flag '../forbid'"));
+		CHECK(has_pack_error(diags, "sets_story_flag 'Also Bad'"));
+		CHECK(has_pack_error(diags, "non-empty line"));
+
+		pack = make_beat_pack();
+		pack.beat_sheets[0].condition.requires_story_flag = "flag_a";
+		pack.beat_sheets[0].condition.forbids_story_flag = "flag_a";
+		CHECK(has_pack_error(world::lint_pack(pack), "requires and forbids the same story flag"));
+	}
+
+	SUBCASE("speaker_portrait slug and choice label")
+	{
+		world::PackData pack = make_beat_pack();
+		pack.beat_sheets[0].steps[0].speaker_portrait = "Bad Portrait";
+		pack.beat_sheets[0].steps[0].choices[0].label.clear();
+		const auto diags = world::lint_pack(pack);
+		CHECK(has_pack_error(diags, "speaker_portrait"));
+		CHECK(has_pack_error(diags, "choices[0] must have a non-empty label"));
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("every locale map reports unknown ids and empty translations")
+	{
+		world::PackData pack = make_beat_pack();
+		world::LocaleTable table;
+		table.code = "xx";
+		table.display_name = "Test";
+		table.card_names["imp"] = "Imp";
+		table.card_names["ghost_card"] = "Ghost";
+		table.card_rules["ghost_rules"] = "Rules";
+		table.card_flavors["ghost_flavor"] = "Flavor";
+		table.club_names["hall"] = "Hall";
+		table.club_names["ghost_club"] = "Club";
+		table.npc_names["npc_1"] = "Alex";
+		table.npc_names["ghost_npc"] = "Npc";
+		table.npc_greetings["ghost_greet"] = "Hi";
+		table.quest_titles["ghost_quest"] = "Q";
+		table.quest_descriptions["ghost_quest_d"] = "Q";
+		table.beat_lines["beat_ok.step0"] = "Line";
+		table.beat_lines["ghost_beat.step0"] = "Line";
+		table.ui_strings["common.ok"] = "";
+		pack.locales["xx"] = table;
+		world::LocaleManifestEntry entry;
+		entry.code = "xx";
+		entry.display_name = "Test";
+		entry.file = "locales/xx.json";
+		pack.locale_entries.push_back(entry);
+
+		const auto diags = world::lint_pack(pack);
+		CHECK_FALSE(has_pack_error(diags, ""));
+		CHECK(has_pack_warning(diags, "card_names references unknown card 'ghost_card'"));
+		CHECK(has_pack_warning(diags, "card_rules references unknown card 'ghost_rules'"));
+		CHECK(has_pack_warning(diags, "card_flavors references unknown card 'ghost_flavor'"));
+		CHECK(has_pack_warning(diags, "club_names references unknown club 'ghost_club'"));
+		CHECK(has_pack_warning(diags, "npc_names references unknown npc 'ghost_npc'"));
+		CHECK(has_pack_warning(diags, "npc_greetings references unknown npc 'ghost_greet'"));
+		CHECK(has_pack_warning(diags, "quest_titles references unknown quest 'ghost_quest'"));
+		CHECK(has_pack_warning(diags, "quest_descriptions references unknown quest 'ghost_quest_d'"));
+		CHECK(has_pack_warning(diags, "beat_lines references unknown beat 'ghost_beat.step0'"));
+		CHECK(has_pack_warning(diags, "ui_strings entry 'common.ok' has an empty translation"));
+		CHECK_FALSE(has_pack_warning(diags, "unknown card 'imp'"));
+		CHECK_FALSE(has_pack_warning(diags, "unknown club 'hall'"));
+		CHECK_FALSE(has_pack_warning(diags, "unknown beat 'beat_ok.step0'"));
 	}
 }

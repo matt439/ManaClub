@@ -1,10 +1,14 @@
 {
   "code": "es",
-  "display_name": "Espanol",
+  "display_name": "Español",
   "ui_strings": {
     "title.play": "Jugar",
+    "title.new_game": "Nueva partida",
+    "title.continue": "Continuar",
+    "title.tutorial": "Tutorial",
     "title.settings": "Ajustes",
     "title.packs": "Paquetes",
+    "title.quit": "Salir",
     "hub.spire": "Torre Reliquia",
     "hub.puzzles": "Acertijos",
     "hub.shop": "Tienda",
@@ -12,56 +16,57 @@
     "hub.quests": "Misiones",
     "duel.pass": "Pasar",
     "duel.attack": "Atacar",
-    "duel.end_turn": "Fin Turno",
+    "duel.end_turn": "Fin turno",
     "duel.concede": "Rendirse",
-    "duel.coach": "Guia",
-    "duel.replay": "Repeticion",
-    "common.back": "Atras",
+    "duel.coach": "Guía",
+    "duel.replay": "Repetición",
+    "common.back": "Atrás",
     "common.confirm": "Confirmar",
-    "common.cancel": "Cancelar"
+    "common.cancel": "Cancelar",
+    "common.discard": "Descartar"
   },
   "card_names": {
     "demo_plains": "Campo Solar",
     "demo_island": "Lago Celeste",
-    "demo_swamp": "Cenaga Gris",
-    "demo_mountain": "Cima Ignea",
+    "demo_swamp": "Ciénaga Gris",
+    "demo_mountain": "Cima Ígnea",
     "demo_forest": "Arboleda Musgo",
     "demo_cinder_bolt": "Rayo de Brasa",
     "demo_sun_duelist": "Duelista Solar",
     "demo_ward_guard": "Guardia del Velo",
     "v5_delve_archive": "Ecos del Archivo",
-    "v5_delve_titan": "Leviatan Abisal",
+    "v5_delve_titan": "Leviatán Abisal",
     "v5_escape_hound": "Sabueso de Ceniza",
-    "v5_escape_phoenix": "Fenix de Brasa",
-    "v5_convoke_march": "Procesion de Faroles",
+    "v5_escape_phoenix": "Fénix de Brasa",
+    "v5_convoke_march": "Procesión de Faroles",
     "v5_convoke_golem": "Centinela de Forja",
-    "v5_kicker_bolt": "Descarga Ignea",
-    "v5_kicker_warden": "Guardian de Zarza",
-    "v5_ally_soren": "Soren, Guardian de Luz",
+    "v5_kicker_bolt": "Descarga Ígnea",
+    "v5_kicker_warden": "Guardián de Zarza",
+    "v5_ally_soren": "Soren, Guardián de Luz",
     "v5_ally_lyra": "Lyra, Tejedora Astral",
     "v5_adv_scout": "Exploradora de Senda",
-    "v5_adv_blade": "Espadachin Solar",
-    "v5_dfc_lantern": "Farol del Crepusculo",
-    "v5_dfc_monk": "Discipulo Sereno",
+    "v5_adv_blade": "Espadachín Solar",
+    "v5_dfc_lantern": "Farol del Crepúsculo",
+    "v5_dfc_monk": "Discípulo Sereno",
     "v5_mdfc_grove": "Paso de Zarza",
     "v5_mdfc_spark": "Destello de Brasa"
   },
   "card_rules": {
     "v5_delve_archive": "Excavar. Roba 2 cartas, luego adivina 2.",
-    "v5_kicker_bolt": "Estimulo 2R. Haz 2 puntos de dano. Con estimulo, 3 mas.",
+    "v5_kicker_bolt": "Estímulo 2R. Haz 2 puntos de daño a cualquier objetivo. Con estímulo, 3 más.",
     "v5_convoke_march": "Convocar. Crea dos fichas Milicia Solar 1/1.",
     "v5_escape_hound": "Prisa. Escapar 2R, exilia 2 cartas del cementerio."
   },
   "card_flavors": {
-    "v5_delve_archive": "Paginas viejas arden para alumbrar el siguiente verso.",
+    "v5_delve_archive": "Páginas viejas arden para alumbrar el siguiente verso.",
     "v5_kicker_bolt": "Una chispa advierte; la descarga decide el duelo."
   },
   "club_names": {
-    "founders_hall": "Salon Fundador",
+    "founders_hall": "Salón Fundador",
     "verdant_court": "Patio Verdante",
-    "aether_spire": "Aguja de Eter",
-    "obsidian_vault": "Boveda Obsidiana",
-    "sunforge_bastion": "Bastion Forjasol",
+    "aether_spire": "Aguja de Éter",
+    "obsidian_vault": "Bóveda Obsidiana",
+    "sunforge_bastion": "Bastión Forjasol",
     "grand_citadel": "Gran Ciudadela"
   },
   "npc_names": {
@@ -74,24 +79,24 @@
     "club_champion_aurelius": "Aurelius"
   },
   "npc_greetings": {
-    "club_host_rowan": "Bienvenido a ManaClub! Listo para un duelo de practica?",
-    "club_leader_mira": "Superaste a los locales. Muestra tu temple!",
-    "club_leader_orrin": "Las raices viejas resisten. Prueba tu fuerza.",
+    "club_host_rowan": "¡Bienvenido a ManaClub! ¿Listo para un duelo de práctica?",
+    "club_leader_mira": "Superaste a los locales. ¡Muestra tu temple!",
+    "club_leader_orrin": "Las raíces viejas resisten. Prueba tu fuerza.",
     "club_leader_vesper": "Solo mentes agudas suben tan alto.",
-    "club_leader_malrik": "Entra en la boveda profunda.",
-    "club_champion_aurelius": "Que nuestro duelo resuene por la Ciudadela!"
+    "club_leader_malrik": "Entra en la bóveda profunda.",
+    "club_champion_aurelius": "¡Que nuestro duelo resuene por la Ciudadela!"
   },
   "quest_titles": {
-    "q_founders_warmup": "Practica Inicial",
+    "q_founders_warmup": "Práctica Inicial",
     "q_branch_spire_oath": "Juramento de la Aguja",
-    "q_branch_vault_pact": "Pacto de la Boveda"
+    "q_branch_vault_pact": "Pacto de la Bóveda"
   },
   "quest_descriptions": {
     "q_branch_spire_oath": "Gana un duelo con cartas Azules para unirte a los archivos altos.",
     "q_branch_vault_pact": "Gana un duelo con cartas Negras para abrir el llamado sellado."
   },
   "beat_lines": {
-    "beat_hub_welcome.0": "Se encendieron faroles nuevos y la Torre Reliquia abrio esta noche!",
-    "beat_founders_banner.0": "Cada retador firma el estandarte. Eliges valor o astucia?"
+    "beat_hub_welcome.0": "¡Se encendieron faroles nuevos y la Torre Reliquia abrió esta noche!",
+    "beat_founders_banner.0": "Cada retador firma el estandarte. ¿Eliges valor o astucia?"
   }
 }

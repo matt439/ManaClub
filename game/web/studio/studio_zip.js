@@ -174,6 +174,22 @@ export function normalizeSafeZipPath(rawPath) {
   return normalized;
 }
 
+function toAsciiLower(value) {
+  return String(value).replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+function checkNoncanonicalAssetDir(relPath) {
+  const slash = relPath.indexOf('/');
+  const top = slash >= 0 ? relPath.slice(0, slash) : relPath;
+  const topLower = toAsciiLower(top);
+  if ((topLower === 'art' && top !== 'art') ||
+      (topLower === 'audio' && top !== 'audio') ||
+      (topLower === 'locales' && top !== 'locales')) {
+    return `Asset directory '${top}' must be exact lowercase '${topLower}/'.`;
+  }
+  return null;
+}
+
 function isAllowedPackExtension(relPath) {
   const base = basenameOf(relPath);
   const dot = base.lastIndexOf('.');
@@ -389,6 +405,7 @@ export async function unpackPackZip(file) {
   let cdPos = 0;
   let headerTotal = 0;
   const rawEntries = [];
+  const dirEntries = [];
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (cdPos + CD_HEADER_SIZE > cdSize) {
@@ -445,6 +462,10 @@ export async function unpackPackZip(file) {
       if (!safeDir) {
         throw new Error(`Unsafe directory path '${rawName}' in ZIP archive.`);
       }
+      if (uncompSize !== 0 || method !== METHOD_STORE) {
+        throw new Error(`Malformed directory entry '${safeDir}' in ZIP archive.`);
+      }
+      dirEntries.push(safeDir);
       cdPos += CD_HEADER_SIZE + varLen;
       continue;
     }
@@ -481,11 +502,12 @@ export async function unpackPackZip(file) {
       uncompSize,
       localOffset,
       dataOffset: 0,
+      localEnd: 0,
     });
     cdPos += CD_HEADER_SIZE + varLen;
   }
 
-  const manifests = rawEntries.filter((e) => basenameOf(e.normalizedPath).toLowerCase() === 'pack.json');
+  const manifests = rawEntries.filter((e) => toAsciiLower(basenameOf(e.normalizedPath)) === 'pack.json');
   if (manifests.length !== 1) {
     throw new Error(manifests.length === 0 ? 'ZIP archive is missing pack.json.' : 'ZIP archive contains multiple pack.json files.');
   }
@@ -504,7 +526,22 @@ export async function unpackPackZip(file) {
   }
   const wrapperPrefix = wrapperDir ? `${wrapperDir}/` : '';
 
-  const seenPaths = new Set();
+  for (const dirPath of dirEntries) {
+    let strippedDir = null;
+    if (!wrapperPrefix) {
+      strippedDir = dirPath;
+    } else if (dirPath.startsWith(wrapperPrefix) && dirPath.length > wrapperPrefix.length) {
+      strippedDir = dirPath.slice(wrapperPrefix.length);
+    }
+    if (strippedDir) {
+      const dirErr = checkNoncanonicalAssetDir(strippedDir);
+      if (dirErr) {
+        throw new Error(dirErr);
+      }
+    }
+  }
+
+  const seenPathsLower = new Set();
   for (const entry of rawEntries) {
     if (wrapperPrefix) {
       if (!entry.normalizedPath.startsWith(wrapperPrefix)) {
@@ -512,16 +549,61 @@ export async function unpackPackZip(file) {
       }
       entry.strippedPath = entry.normalizedPath.slice(wrapperPrefix.length);
     }
-    const slash = entry.strippedPath.indexOf('/');
-    const top = slash >= 0 ? entry.strippedPath.slice(0, slash) : entry.strippedPath;
-    const topLower = top.toLowerCase();
-    if ((topLower === 'art' && top !== 'art') || (topLower === 'audio' && top !== 'audio')) {
-      throw new Error(`Asset directory '${top}' must be exact lowercase '${topLower}/'.`);
+    const safeStripped = normalizeSafeZipPath(entry.strippedPath);
+    if (!safeStripped) {
+      throw new Error(`Unsafe stripped path '${entry.strippedPath}' in ZIP archive.`);
     }
-    if (seenPaths.has(entry.strippedPath)) {
-      throw new Error(`Duplicate path '${entry.strippedPath}' in ZIP archive.`);
+    entry.strippedPath = safeStripped;
+    const dirErr = checkNoncanonicalAssetDir(safeStripped);
+    if (dirErr) {
+      throw new Error(dirErr);
     }
-    seenPaths.add(entry.strippedPath);
+    const lowerKey = toAsciiLower(safeStripped);
+    if (seenPathsLower.has(lowerKey)) {
+      throw new Error(`Duplicate path '${safeStripped}' in ZIP archive.`);
+    }
+    seenPathsLower.add(lowerKey);
+  }
+
+  // Validate every entry's local file header and reject overlapping ranges before extraction.
+  const intervals = [];
+  for (const entry of rawEntries) {
+    const lhBuf = await file.slice(entry.localOffset, entry.localOffset + LOCAL_HEADER_SIZE).arrayBuffer();
+    if (lhBuf.byteLength !== LOCAL_HEADER_SIZE) {
+      throw new Error(`Truncated local header for '${entry.strippedPath}'.`);
+    }
+    const lhView = new DataView(lhBuf);
+    if (lhView.getUint32(0, true) !== SIG_LOCAL_HEADER) {
+      throw new Error(`Invalid local header signature for '${entry.strippedPath}'.`);
+    }
+    const lhFlags = lhView.getUint16(6, true);
+    const lhMethod = lhView.getUint16(8, true);
+    const lhNameLen = lhView.getUint16(26, true);
+    const lhExtraLen = lhView.getUint16(28, true);
+    if ((lhFlags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTED)) !== 0) {
+      throw new Error(`Encrypted ZIP local header is not supported: '${entry.strippedPath}'.`);
+    }
+    if (lhMethod !== entry.method) {
+      throw new Error(`ZIP compression method mismatch for '${entry.strippedPath}'.`);
+    }
+    const lhVar = lhNameLen + lhExtraLen;
+    if (lhVar > cdOffset - (entry.localOffset + LOCAL_HEADER_SIZE)) {
+      throw new Error(`ZIP local file header fields are truncated for '${entry.strippedPath}'.`);
+    }
+    const dataOffset = entry.localOffset + LOCAL_HEADER_SIZE + lhVar;
+    if (entry.compSize > cdOffset - dataOffset) {
+      throw new Error(`ZIP entry '${entry.strippedPath}' extends beyond central directory.`);
+    }
+    entry.dataOffset = dataOffset;
+    entry.localEnd = dataOffset + entry.compSize;
+    intervals.push([entry.localOffset, entry.localEnd]);
+  }
+
+  intervals.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < intervals.length; i += 1) {
+    if (intervals[i][0] < intervals[i - 1][1]) {
+      throw new Error('ZIP archive contains overlapping entry ranges.');
+    }
   }
 
   const jsonFiles = {};
@@ -530,18 +612,6 @@ export async function unpackPackZip(file) {
   let jsonTotalBytes = 0;
 
   for (const entry of rawEntries) {
-    const lhBuf = await file.slice(entry.localOffset, entry.localOffset + LOCAL_HEADER_SIZE).arrayBuffer();
-    const lhView = new DataView(lhBuf);
-    if (lhView.getUint32(0, true) !== SIG_LOCAL_HEADER) {
-      throw new Error(`Invalid local header signature for '${entry.strippedPath}'.`);
-    }
-    const lhNameLen = lhView.getUint16(26, true);
-    const lhExtraLen = lhView.getUint16(28, true);
-    entry.dataOffset = entry.localOffset + LOCAL_HEADER_SIZE + lhNameLen + lhExtraLen;
-    if (entry.dataOffset + entry.compSize > cdOffset) {
-      throw new Error(`ZIP entry '${entry.strippedPath}' extends beyond central directory.`);
-    }
-
     const bytes = entry.method === METHOD_STORE
       ? await readStoreEntry(file, entry, remainingBudget)
       : await inflateDeflateEntry(file, entry, remainingBudget);
@@ -578,24 +648,33 @@ export function buildDeterministicZip(entries) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('Cannot build an empty ZIP archive.');
   }
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP archive contains ${entries.length} entries (maximum is ${MAX_ZIP_ENTRIES}).`);
+  }
 
   const normalized = [];
   const seen = new Set();
+  let totalDataBytes = 0;
   for (const item of entries) {
     const safePath = normalizeSafeZipPath(item?.path);
     if (!safePath) {
       throw new Error(`Refusing to pack unsafe ZIP path: '${item?.path}'.`);
     }
-    if (seen.has(safePath)) {
+    const lowerKey = toAsciiLower(safePath);
+    if (seen.has(lowerKey)) {
       throw new Error(`Duplicate ZIP entry path: '${safePath}'.`);
     }
-    seen.add(safePath);
+    seen.add(lowerKey);
     const dataBytes = typeof item.data === 'string'
       ? textEncoder.encode(item.data)
       : toUint8(item.data);
     if (dataBytes.byteLength > MAX_ZIP_ENTRY_BYTES) {
       throw new Error(`Entry '${safePath}' exceeds 8 MiB per-file ZIP limit.`);
     }
+    if (dataBytes.byteLength > MAX_ZIP_TOTAL_BYTES - totalDataBytes) {
+      throw new Error('ZIP archive exceeds 32 MiB total uncompressed limit.');
+    }
+    totalDataBytes += dataBytes.byteLength;
     normalized.push({
       path: safePath,
       nameBytes: textEncoder.encode(safePath),
@@ -673,5 +752,8 @@ export function buildDeterministicZip(entries) {
   ev.setUint16(20, 0, true);
 
   const totalBytes = offset + cdSize + EOCD_MIN_SIZE;
+  if (totalBytes > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error('ZIP archive exceeds maximum size of 24 MiB.');
+  }
   return concatChunks([...localParts, ...centralParts, eocd], totalBytes);
 }

@@ -61,6 +61,9 @@ export function initServiceWorker(options) {
     if (optionalAudioWarmed || !runtimeInitialized) {
       return;
     }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
+    }
     const target = navigator.serviceWorker.controller ||
       (swRegistration && swRegistration.active);
     if (!target || typeof target.postMessage !== "function") {
@@ -68,6 +71,10 @@ export function initServiceWorker(options) {
     }
     optionalAudioWarmed = true;
     window.setTimeout(function () {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        optionalAudioWarmed = false;
+        return;
+      }
       const active = navigator.serviceWorker.controller ||
         (swRegistration && swRegistration.active);
       if (!active || typeof active.postMessage !== "function") {
@@ -278,6 +285,11 @@ export function initServiceWorker(options) {
 
   window.addEventListener("pageshow", function () {
     ensureSwChannel();
+  });
+
+  window.addEventListener("online", function () {
+    optionalAudioWarmed = false;
+    warmOptionalAudio();
   });
 
   swToast.addEventListener("click", function () {

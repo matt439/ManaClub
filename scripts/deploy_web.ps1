@@ -100,11 +100,39 @@ try {
         "studio/ManaClubStudioCore.js",
         "studio/ManaClubStudioCore.wasm"
     )
+    $studioDir = Join-Path $AssetsDir "studio"
+    if (-not (Test-Path -LiteralPath $studioDir -PathType Container)) {
+        throw "Missing required Browser Pack Studio directory: $studioDir. Rebuild target 'ManaClub_web_dist' so ManaClub_stage_studio runs."
+    }
+    $studioUnexpectedDirs = @(Get-ChildItem -LiteralPath $studioDir -Directory)
+    if ($studioUnexpectedDirs.Count -gt 0) {
+        throw "Unexpected subdirectories inside '$studioDir': $($studioUnexpectedDirs.Name -join ', ')"
+    }
+    [string[]]$expectedStudioNames = @($requiredStudioFiles | ForEach-Object { Split-Path -Leaf $_ })
+    [System.Array]::Sort($expectedStudioNames, [System.StringComparer]::Ordinal)
+    [string[]]$actualStudioNames = @(Get-ChildItem -LiteralPath $studioDir -File | ForEach-Object { $_.Name })
+    [System.Array]::Sort($actualStudioNames, [System.StringComparer]::Ordinal)
+    if (($actualStudioNames -join "`n") -ne ($expectedStudioNames -join "`n")) {
+        throw "Browser Pack Studio file list mismatch in '$studioDir'.`n  On disk:  $($actualStudioNames -join ', ')`n  Expected: $($expectedStudioNames -join ', ')"
+    }
     foreach ($studioFile in $requiredStudioFiles) {
         $fullStudioPath = Join-Path $AssetsDir $studioFile
         if (-not (Test-Path -LiteralPath $fullStudioPath -PathType Leaf)) {
             throw "Missing required Browser Pack Studio file: $fullStudioPath. Rebuild target 'ManaClub_web_dist' so ManaClub_stage_studio runs."
         }
+        $studioItem = Get-Item -LiteralPath $fullStudioPath
+        if ([int64]$studioItem.Length -le 0) {
+            throw "Browser Pack Studio file is empty: $fullStudioPath"
+        }
+    }
+    $studioWasmWarnBytes = [int64](3 * 1024 * 1024)
+    $studioWasmMaxBytes = [int64](6 * 1024 * 1024)
+    $studioWasmBytes = [int64](Get-Item -LiteralPath (Join-Path $AssetsDir "studio/ManaClubStudioCore.wasm")).Length
+    Write-Host ("Studio WASM size: {0} B ({1:N1} KiB raw, {2:N1} KiB warn / {3:N1} KiB cap)" -f $studioWasmBytes, ($studioWasmBytes / 1024.0), ($studioWasmWarnBytes / 1024.0), ($studioWasmMaxBytes / 1024.0))
+    if ($studioWasmBytes -gt $studioWasmMaxBytes) {
+        throw "studio/ManaClubStudioCore.wasm ($studioWasmBytes B) exceeds size cap of $studioWasmMaxBytes B."
+    } elseif ($studioWasmBytes -gt $studioWasmWarnBytes) {
+        Write-Warning "studio/ManaClubStudioCore.wasm ($studioWasmBytes B) exceeds warning threshold of $studioWasmWarnBytes B."
     }
 
     # 2. Verify Cloudflare _headers directives for cache invalidation and MIME safety.

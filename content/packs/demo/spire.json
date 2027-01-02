@@ -313,7 +313,7 @@
     {
       "id": "spire_enc_2_briar",
       "floor_min": 1,
-      "floor_max": 4,
+      "floor_max": 7,
       "tier": "standard",
       "name": "Sable's Shade",
       "title": "Briar Sentry",
@@ -325,7 +325,7 @@
     },
     {
       "id": "spire_enc_3_grave",
-      "floor_min": 3,
+      "floor_min": 2,
       "floor_max": 6,
       "tier": "elite",
       "name": "Corin the Delver",

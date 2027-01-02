@@ -702,25 +702,74 @@ async function importZipFile(file) {
   if (!file) {
     return;
   }
+  if (state.autoValidateTimer) {
+    window.clearTimeout(state.autoValidateTimer);
+    state.autoValidateTimer = null;
+  }
+  if (state.busy) {
+    if (!state.bootDone) {
+      state.pendingImportFile = file;
+      showBanner(`Queued '${file.name}' to import once Studio finishes loading...`, 'warn');
+    } else {
+      showBanner('Wait for the current Studio operation to finish before importing a ZIP.', 'warn');
+    }
+    return;
+  }
+  state.userImported = true;
+  setBusy(true, 'Importing ZIP...');
+  let importedOk = false;
   try {
     hideBanner();
     const unpacked = await unpackPackZip(file);
     state.jsonFiles.clear();
     state.binaryFiles.clear();
+    state.diagnosticsByFile.clear();
+    state.packId = '';
+    state.displayName = '';
     for (const [relPath, content] of Object.entries(unpacked.jsonFiles)) {
       state.jsonFiles.set(relPath, content);
     }
     for (const asset of unpacked.binaryFiles) {
       state.binaryFiles.set(asset.path, asset.bytes);
     }
+    const packRaw = state.jsonFiles.get('pack.json');
+    if (typeof packRaw === 'string') {
+      try {
+        const parsedPack = JSON.parse(packRaw);
+        if (parsedPack && typeof parsedPack === 'object') {
+          if (typeof parsedPack.id === 'string') {
+            state.packId = parsedPack.id;
+          }
+          if (typeof parsedPack.display_name === 'string') {
+            state.displayName = parsedPack.display_name;
+          }
+        }
+      } catch (_parseErr) {
+        // Validation below reports invalid pack.json syntax clearly.
+      }
+    }
     state.dirty = false;
+    clearElement(dom.diagList);
+    clearElement(dom.puzzleList);
+    clearElement(dom.balanceList);
+    dom.diagSummary.className = 'studio-summary';
+    dom.diagSummary.textContent = 'Validating imported pack...';
+    dom.puzzleSummary.className = 'studio-summary';
+    dom.puzzleSummary.textContent = 'Run the bounded C++ solver to verify every puzzle in puzzles.json.';
+    dom.balanceSummary.className = 'studio-summary';
+    dom.balanceSummary.textContent = 'Simulate deterministic AI-vs-AI round-robin matches between legal decks.';
     selectFile('pack.json');
     updatePackMetaUi();
     const msg = `Imported '${file.name}' (${state.jsonFiles.size} JSON, ${state.binaryFiles.size} binary asset${state.binaryFiles.size === 1 ? '' : 's'}).`;
     showBanner(msg, 'ok');
-    await runValidate({ switchTab: true });
+    importedOk = true;
   } catch (err) {
     showBanner(`ZIP import failed: ${err?.message || err}`, 'error');
+  } finally {
+    setBusy(false);
+  }
+  if (importedOk && state.workerReady) {
+    await runValidate({ switchTab: true });
   }
 }
 
@@ -968,6 +1017,9 @@ function wireEvents() {
 }
 
 async function boot() {
+  state.bootDone = false;
+  state.pendingImportFile = null;
+  state.userImported = false;
   wireEvents();
   setBusy(true, 'Loading WASM...');
   initWorker();
@@ -978,14 +1030,31 @@ async function boot() {
     setWorkerStatus('ready', 'WASM Ready');
     setBusy(false);
 
+    if (state.pendingImportFile) {
+      const queued = state.pendingImportFile;
+      state.pendingImportFile = null;
+      state.bootDone = true;
+      await importZipFile(queued);
+      return;
+    }
+
     // Load a valid starter pack immediately so the editor and live validator are usable on first frame.
     const ok = await runScaffold('demo_starter', 'My Starter Pack');
-    if (ok) {
+    state.bootDone = true;
+    if (state.pendingImportFile) {
+      const queued = state.pendingImportFile;
+      state.pendingImportFile = null;
+      await importZipFile(queued);
+      return;
+    }
+    if (ok && !state.userImported) {
       await runValidate({ switchTab: true });
     }
   } catch (err) {
+    state.bootDone = true;
     state.workerReady = false;
     setWorkerStatus('error', 'WASM Error');
+    setBusy(false);
     showBanner(`Failed to initialize Studio WASM core: ${err?.message || err}`, 'error');
     dom.diagSummary.className = 'studio-summary error';
     dom.diagSummary.textContent = `WASM core unavailable: ${err?.message || err}`;

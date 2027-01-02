@@ -37,6 +37,20 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace
 {
 constexpr std::size_t k_max_files = 64u;
@@ -330,18 +344,14 @@ public:
 			base = std::filesystem::current_path(tmp_ec);
 		}
 #endif
-		const std::uint64_t ticks = static_cast<std::uint64_t>(
-			std::chrono::steady_clock::now().time_since_epoch().count());
 		for (int attempt = 0; attempt < 16; ++attempt)
 		{
-			const std::uint64_t seq = g_temp_dir_counter.fetch_add(1u, std::memory_order_relaxed);
-			std::string leaf = "manaclub_studio_";
-			append_u64(leaf, ticks);
-			leaf.push_back('_');
-			append_u64(leaf, seq);
+			const std::string suffix =
+				manaclub::game::fs_hardening::generate_temp_suffix(g_temp_dir_counter);
+			const std::string leaf = "manaclub_studio" + suffix;
 			std::filesystem::path candidate = base / leaf;
 			std::error_code ec;
-			if (std::filesystem::create_directories(candidate, ec) && !ec)
+			if (std::filesystem::create_directory(candidate, ec) && !ec)
 			{
 				const auto st = manaclub::game::fs_hardening::inspect_entry_nofollow(candidate);
 				if (st.kind != manaclub::game::fs_hardening::EntryKind::directory)
@@ -509,6 +519,59 @@ void write_virtual_files_to_dir(const std::filesystem::path& root_dir,
 		{
 			throw std::runtime_error("Refusing to overwrite symlink '" + vf.rel_path + "'.");
 		}
+#if defined(_WIN32)
+		const manaclub::game::fs_hardening::HandleGuard file_guard(
+			CreateFileW(dest.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+						FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+		if (!file_guard.valid())
+		{
+			throw std::runtime_error("Failed to create temp file for '" + vf.rel_path + "'.");
+		}
+		std::size_t written = 0u;
+		while (written < vf.content.size())
+		{
+			const std::size_t remaining = vf.content.size() - written;
+			const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 1u << 20));
+			DWORD bytes_out = 0;
+			if (!WriteFile(file_guard.get(), vf.content.data() + written, chunk, &bytes_out,
+						   nullptr) ||
+				bytes_out == 0)
+			{
+				throw std::runtime_error("Failed to write temp file for '" + vf.rel_path + "'.");
+			}
+			written += static_cast<std::size_t>(bytes_out);
+		}
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+		int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+		open_flags |= O_CLOEXEC;
+#endif
+		const manaclub::game::fs_hardening::FdGuard fd_guard(
+			::open(dest.c_str(), open_flags, 0600));
+		if (!fd_guard.valid())
+		{
+			throw std::runtime_error("Failed to create temp file for '" + vf.rel_path + "'.");
+		}
+		std::size_t written = 0u;
+		while (written < vf.content.size())
+		{
+			const ssize_t bytes_out =
+				::write(fd_guard.get(), vf.content.data() + written, vf.content.size() - written);
+			if (bytes_out < 0)
+			{
+				if (errno == EINTR)
+				{
+					continue;
+				}
+				throw std::runtime_error("Failed to write temp file for '" + vf.rel_path + "'.");
+			}
+			if (bytes_out == 0)
+			{
+				throw std::runtime_error("Failed to write temp file for '" + vf.rel_path + "'.");
+			}
+			written += static_cast<std::size_t>(bytes_out);
+		}
+#else
 		std::ofstream ofs(dest, std::ios::binary | std::ios::trunc);
 		if (!ofs)
 		{
@@ -523,6 +586,7 @@ void write_virtual_files_to_dir(const std::filesystem::path& root_dir,
 		{
 			throw std::runtime_error("Failed to write temp file for '" + vf.rel_path + "'.");
 		}
+#endif
 	}
 }
 
@@ -2501,15 +2565,19 @@ PuzzleOutcome solve_single_puzzle(const manaclub::world::PackData& pack,
 		}
 	};
 
+	const std::size_t max_stored_nodes =
+		std::min<std::size_t>(std::max<std::size_t>(max_nodes, 1u) * 4u + 64u, 32768u);
 	std::vector<SearchNode> nodes;
 	nodes.reserve(std::min<std::size_t>(max_nodes, 2048u));
 	std::priority_queue<QueueEntry, std::vector<QueueEntry>, QueueCmp> pq;
 	std::unordered_map<StateHash, int, StateHashFn> visited;
 	manaclub::rules::MatchState scratch;
+	manaclub::rules::MatchState cur_state;
+	manaclub::rules::MatchState next_state;
 
 	SearchNode root_node;
-	root_node.state = root;
 	root_node.score = score_puzzle_state(root, catalog, puzzle, start_opp_life, start_opp_lib, 0);
+	root_node.state = std::move(root);
 	nodes.push_back(std::move(root_node));
 	visited.emplace(hash_match_state(nodes[0].state), 0);
 	pq.push(QueueEntry{nodes[0].score, 0, 0});
@@ -2526,12 +2594,11 @@ PuzzleOutcome solve_single_puzzle(const manaclub::world::PackData& pack,
 		if (cur_depth >= max_depth)
 			continue;
 
-		manaclub::rules::MatchState cur_state = nodes[cur_idx].state;
+		manaclub::rules::copy_for_sim(nodes[cur_idx].state, cur_state);
 		const auto legal = enumerate_player_actions(cur_state, catalog, scratch);
 
 		for (const auto& dec : legal)
 		{
-			manaclub::rules::MatchState next_state;
 			manaclub::rules::copy_for_sim(cur_state, next_state);
 			next_state.record_commands = false;
 			if (!manaclub::rules::apply_ai_decision(next_state, catalog, 0, dec))
@@ -2559,6 +2626,9 @@ PuzzleOutcome solve_single_puzzle(const manaclub::world::PackData& pack,
 			if (is_puzzle_dead_end(next_state, puzzle))
 				continue;
 
+			if (nodes.size() >= max_stored_nodes)
+				continue;
+
 			const StateHash h = hash_match_state(next_state);
 			const int next_depth = cur_depth + 1;
 			const auto vit = visited.find(h);
@@ -2569,8 +2639,13 @@ PuzzleOutcome solve_single_puzzle(const manaclub::world::PackData& pack,
 			const int next_score = score_puzzle_state(next_state, catalog, puzzle, start_opp_life,
 													  start_opp_lib, next_depth);
 			const std::size_t new_idx = nodes.size();
-			nodes.push_back(SearchNode{std::move(next_state), next_score, next_depth,
-									   static_cast<int>(cur_idx), label});
+			SearchNode child;
+			manaclub::rules::copy_for_sim(next_state, child.state);
+			child.score = next_score;
+			child.depth = next_depth;
+			child.parent = static_cast<int>(cur_idx);
+			child.action_label = label;
+			nodes.push_back(std::move(child));
 			pq.push(QueueEntry{next_score, next_depth, new_idx});
 		}
 	}

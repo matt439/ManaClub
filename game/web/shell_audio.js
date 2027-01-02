@@ -372,10 +372,7 @@ export function initAudio(options) {
     markUserGestureSafe();
     resumeAudioIfNeeded();
   }, { passive: true });
-  window.addEventListener("keydown", () => {
-    markUserGestureSafe();
-    resumeAudioIfNeeded();
-  }, { passive: true });
+  window.addEventListener("keydown", unlockAudio, { passive: true });
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {

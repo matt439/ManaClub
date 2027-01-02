@@ -1338,6 +1338,117 @@ scan_pack_assets(const std::filesystem::path& pack_dir,
 	return inventory;
 }
 
+struct OggVorbisMetrics
+{
+	bool valid = false;
+	std::uint32_t sample_rate = 0u;
+	int channels = 0;
+	std::int64_t eos_granule = -1;
+	std::string error;
+};
+
+OggVorbisMetrics read_ogg_vorbis_metrics(const std::filesystem::path& ogg_path)
+{
+	OggVorbisMetrics out;
+	constexpr std::uintmax_t k_max_metrics_file_bytes = 64u * 1024u * 1024u;
+	std::error_code size_ec;
+	const std::uintmax_t file_size = std::filesystem::file_size(ogg_path, size_ec);
+	if (size_ec)
+	{
+		out.error = "cannot stat '" + labrador::path_to_utf8(ogg_path) + "': " + size_ec.message();
+		return out;
+	}
+	if (file_size == 0u || file_size > k_max_metrics_file_bytes)
+	{
+		out.error = "Ogg Vorbis file size out of range for phase-lock check.";
+		return out;
+	}
+
+	std::ifstream file(ogg_path, std::ios::binary);
+	if (!file)
+	{
+		out.error = "cannot open '" + labrador::path_to_utf8(ogg_path) + "'";
+		return out;
+	}
+	std::vector<std::uint8_t> data(static_cast<std::size_t>(file_size));
+	file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+	if (!file || static_cast<std::size_t>(file.gcount()) != data.size())
+	{
+		out.error = "failed to read '" + labrador::path_to_utf8(ogg_path) + "'";
+		return out;
+	}
+
+	std::size_t offset = 0u;
+	bool first_page = true;
+	std::uint32_t stream_serial = 0u;
+	while (offset < data.size())
+	{
+		if (offset + 27u > data.size() || std::memcmp(data.data() + offset, "OggS", 4u) != 0)
+		{
+			out.error = "malformed Ogg page at offset " + std::to_string(offset) + ".";
+			return out;
+		}
+		const std::uint8_t header_type = data[offset + 5u];
+		std::uint64_t granule_u64 = 0u;
+		for (int b = 0; b < 8; ++b)
+		{
+			granule_u64 |= static_cast<std::uint64_t>(data[offset + 6u + static_cast<std::size_t>(b)])
+						   << (b * 8);
+		}
+		const std::int64_t granule = static_cast<std::int64_t>(granule_u64);
+		const std::uint32_t serial = read_u32_le(data.data() + offset + 14u);
+		const std::size_t seg_count = data[offset + 26u];
+		const std::size_t table_end = offset + 27u + seg_count;
+		if (table_end > data.size())
+		{
+			out.error = "truncated Ogg segment table at offset " + std::to_string(offset) + ".";
+			return out;
+		}
+		std::size_t payload_size = 0u;
+		for (std::size_t i = 0u; i < seg_count; ++i)
+		{
+			payload_size += data[offset + 27u + i];
+		}
+		if (payload_size > data.size() - table_end)
+		{
+			out.error = "truncated Ogg payload at offset " + std::to_string(offset) + ".";
+			return out;
+		}
+		const std::size_t payload_end = table_end + payload_size;
+		if (first_page)
+		{
+			first_page = false;
+			stream_serial = serial;
+			constexpr std::array<std::uint8_t, 7> id_magic = {0x01u, 'v', 'o', 'r', 'b', 'i', 's'};
+			if (payload_size < 30u ||
+				std::memcmp(data.data() + table_end, id_magic.data(), id_magic.size()) != 0)
+			{
+				out.error = "missing Vorbis identification packet.";
+				return out;
+			}
+			out.channels = static_cast<int>(data[table_end + 11u]);
+			out.sample_rate = read_u32_le(data.data() + table_end + 12u);
+		}
+		else if (serial != stream_serial)
+		{
+			out.error = "unexpected chained logical stream serial.";
+			return out;
+		}
+		if ((header_type & 0x04u) != 0u)
+		{
+			out.eos_granule = granule;
+		}
+		offset = payload_end;
+	}
+	if (out.eos_granule < 0)
+	{
+		out.error = "missing Ogg EOS page / granule position.";
+		return out;
+	}
+	out.valid = true;
+	return out;
+}
+
 PackValidationResult validate_single_pack(const std::filesystem::path& raw_pack_dir, bool strict)
 {
 	const std::filesystem::path pack_dir = normalize_for_symlink_check(raw_pack_dir);
@@ -1413,6 +1524,69 @@ PackValidationResult validate_single_pack(const std::filesystem::path& raw_pack_
 					manaclub::world::lint_pack(load_res.pack, inventory);
 				result.diagnostics.insert(result.diagnostics.end(), lint_diags.begin(),
 										  lint_diags.end());
+
+				// Verify adaptive audio stems match base track sample rate, channels, and EOS
+				// granule position so phase-locked stem crossfades stay in sync.
+				const std::filesystem::path audio_dir = pack_dir / "audio";
+				for (const auto& [base_stem, layer] : load_res.pack.audio.adaptive_layers)
+				{
+					if (base_stem.empty() || !inventory.audio_stems.contains(base_stem))
+					{
+						continue;
+					}
+					const std::filesystem::path base_path = audio_dir / (base_stem + ".ogg");
+					const OggVorbisMetrics base_metrics = read_ogg_vorbis_metrics(base_path);
+					if (!base_metrics.valid)
+					{
+						add_diag(result.diagnostics, manaclub::world::PackDiagnosticSeverity::error,
+								 "audio/" + base_stem + ".ogg", base_stem, "audio.adaptive_layers",
+								 base_metrics.error);
+						continue;
+					}
+					const std::array<std::pair<const char*, std::string_view>, 2> stems = {{
+						{"tension_stem", layer.tension_stem},
+						{"low_life_stem", layer.low_life_stem},
+					}};
+					for (const auto& [role, stem_name] : stems)
+					{
+						if (stem_name.empty())
+						{
+							continue;
+						}
+						const std::string stem_str(stem_name);
+						if (!inventory.audio_stems.contains(stem_str))
+						{
+							continue;
+						}
+						const std::filesystem::path stem_path = audio_dir / (stem_str + ".ogg");
+						const OggVorbisMetrics stem_metrics = read_ogg_vorbis_metrics(stem_path);
+						if (!stem_metrics.valid)
+						{
+							add_diag(result.diagnostics,
+									 manaclub::world::PackDiagnosticSeverity::error,
+									 "audio/" + stem_str + ".ogg", stem_str,
+									 "audio.adaptive_layers." + base_stem + "." + role,
+									 stem_metrics.error);
+							continue;
+						}
+						if (stem_metrics.sample_rate != base_metrics.sample_rate ||
+							stem_metrics.channels != base_metrics.channels ||
+							stem_metrics.eos_granule != base_metrics.eos_granule)
+						{
+							add_diag(
+								result.diagnostics, manaclub::world::PackDiagnosticSeverity::error,
+								"audio/" + stem_str + ".ogg", stem_str,
+								"audio.adaptive_layers." + base_stem + "." + role,
+								"Phase-lock mismatch vs 'audio/" + base_stem + ".ogg': expected " +
+									std::to_string(base_metrics.sample_rate) + " Hz, ch=" +
+									std::to_string(base_metrics.channels) + ", samples=" +
+									std::to_string(base_metrics.eos_granule) + "; got " +
+									std::to_string(stem_metrics.sample_rate) + " Hz, ch=" +
+									std::to_string(stem_metrics.channels) + ", samples=" +
+									std::to_string(stem_metrics.eos_granule) + ".");
+						}
+					}
+				}
 			}
 		}
 		catch (const std::exception& err)
@@ -2265,7 +2439,7 @@ int init_starter_pack(const CliOptions& opts)
 		write_sprite_sheet_json(art_dir / "badges.json", {{"badge_hearth", 0, 0, 24, 24}});
 	}
 
-	// overworld (8x6 grid of 16x16 tiles covering all 41 required frames)
+	// overworld (8x6 grid of 16x16 tiles covering all 42 required frames)
 	{
 		constexpr unsigned tw = 16u;
 		constexpr unsigned th = 16u;
@@ -2275,7 +2449,7 @@ int init_starter_pack(const CliOptions& opts)
 		constexpr unsigned ah = th * rows;
 		std::vector<unsigned char> pixels(static_cast<std::size_t>(aw) * ah, 0u);
 		std::vector<std::string> frame_names;
-		frame_names.reserve(41u);
+		frame_names.reserve(42u);
 		constexpr const char* archetypes[] = {"player", "npc_member", "npc_leader", "npc_champion"};
 		constexpr const char* dirs[] = {"down", "up", "left", "right"};
 		for (const char* arch : archetypes)
@@ -2292,7 +2466,8 @@ int init_starter_pack(const CliOptions& opts)
 		constexpr const char* stations[] = {
 			"station_shop",	   "station_deck",		"station_tournament",
 			"station_trophy",  "station_directory", "station_limited",
-			"station_puzzles", "station_bounties",	"station_skirmish"};
+			"station_puzzles", "station_bounties",	"station_skirmish",
+			"station_spire"};
 		for (const char* st : stations)
 		{
 			frame_names.emplace_back(st);
@@ -2390,8 +2565,8 @@ compute_watch_fingerprint(const std::vector<std::filesystem::path>& dirs)
 			}
 		}
 
-		// art/* and audio/*
-		for (const char* sub_name : {"art", "audio"})
+		// art/*, audio/*, and locales/*
+		for (const char* sub_name : {"art", "audio", "locales"})
 		{
 			const std::filesystem::path sub_dir = pack_dir / sub_name;
 			const EntryStatus sub_status = inspect_entry_nofollow(sub_dir);

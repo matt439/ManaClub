@@ -2125,12 +2125,33 @@ void AudioManager::apply_desired_bgm() noexcept
 	}
 
 	// If the desired track resolves to the exact same fallback stream already playing,
-	// avoid restarting or crossfading it against itself.
+	// avoid restarting or crossfading it against itself, but still reconcile adaptive
+	// stems between the outgoing and incoming TrackSelections.
 	if (next_stream != nullptr && next_handle.valid() && next_handle == current_handle &&
 		current_stream_playing)
 	{
 		clear_recovery_retry(this);
+		const TrackSelection prev_active = this->active_;
+		const AdaptiveStemPair* prev_stems = this->stems_for_selection(prev_active);
 		this->active_ = this->desired_;
+		const AdaptiveStemPair* next_stems = this->stems_for_selection(this->active_);
+		if (prev_active.track != this->active_.track ||
+			prev_active.override_handle != this->active_.override_handle)
+		{
+			const bool same_stems = (prev_stems != nullptr && next_stems != nullptr &&
+									 prev_stems->tension == next_stems->tension &&
+									 prev_stems->low_life == next_stems->low_life);
+			if (!same_stems)
+			{
+				this->stop_selection_stems(prev_active, &this->active_);
+				this->last_tension_vol_ = -1.0f;
+				this->last_low_life_vol_ = -1.0f;
+				if (this->adaptive_enabled_ && next_stems != nullptr)
+				{
+					this->start_selection_stems(this->active_);
+				}
+			}
+		}
 		return;
 	}
 

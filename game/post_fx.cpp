@@ -437,8 +437,9 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 			}
 			else
 			{
-				// DisplayFilter::off + mood active: disable all LCD terms.
-				values.set_slot(1, 0.0f, 0.0f, 0.0f, 0.0f);
+				// DisplayFilter::off + mood active: disable all LCD terms while keeping
+				// the real effective_scale >= 1.0f for 4x4 Bayer ordered dither cells.
+				values.set_slot(1, std::max(1.0f, effective_scale), 0.0f, 0.0f, 0.0f);
 			}
 			if (mood_requested)
 			{
@@ -540,15 +541,19 @@ void PostFxController::sync(labrador::Renderer* renderer, world::DisplayFilter f
 	commit_cache(world::DisplayFilter::off, std::nullopt, false);
 }
 
-bool PostFxController::needs_retry(world::DisplayFilter requested) const noexcept
+bool PostFxController::needs_retry(world::DisplayFilter requested,
+								   bool mood_requested) const noexcept
 {
 	if (!this->has_synced_)
 	{
 		return true;
 	}
-	if (requested == world::DisplayFilter::lcd)
+	if (requested == world::DisplayFilter::lcd ||
+		(requested == world::DisplayFilter::off && mood_requested))
 	{
-		return !this->lcd_attempted_ && this->active_filter_ != world::DisplayFilter::lcd;
+		const bool filter_mismatch = (this->active_filter_ != requested);
+		const bool mood_mismatch = mood_requested && !this->last_mood_active_;
+		return !this->lcd_attempted_ && (filter_mismatch || mood_mismatch);
 	}
 	return this->active_filter_ != requested;
 }

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <optional>
@@ -37,7 +38,15 @@ namespace
 			out_error = "Font path is empty.";
 			return false;
 		}
-		std::ifstream in(labrador::path_from_utf8(path), std::ios::binary | std::ios::ate);
+		const std::filesystem::path fs_path = labrador::path_from_utf8(path);
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(fs_path, ec);
+		if (ec || st.type() != std::filesystem::file_type::regular)
+		{
+			out_error = "Font path is not a regular non-symlink file: " + path;
+			return false;
+		}
+		std::ifstream in(fs_path, std::ios::binary | std::ios::ate);
 		if (!in)
 		{
 			out_error = "Failed to open font file: " + path;
@@ -623,6 +632,21 @@ void DynamicGlyphAtlas::collect_pack_codepoints(const world::PackData& pack)
 		{
 			this->record_codepoints(ab.label);
 		}
+		if (card.back_face.has_value())
+		{
+			const rules::CardFaceDef& back = *card.back_face;
+			this->record_codepoints(back.name);
+			this->record_codepoints(back.rules_text);
+			this->record_codepoints(back.flavor_text);
+			for (const std::string& st : back.subtypes)
+			{
+				this->record_codepoints(st);
+			}
+			for (const rules::ActivatedAbilityDef& ab : back.activated_abilities)
+			{
+				this->record_codepoints(ab.label);
+			}
+		}
 	}
 
 	for (const world::DeckDef& deck : pack.decks)
@@ -691,6 +715,42 @@ void DynamicGlyphAtlas::collect_pack_codepoints(const world::PackData& pack)
 	{
 		this->record_codepoints(q.title);
 		this->record_codepoints(q.description);
+		for (const world::QuestChoiceDef& choice : q.choices)
+		{
+			this->record_codepoints(choice.label);
+			this->record_codepoints(choice.summary);
+		}
+	}
+
+	for (const world::SpireRelicDef& relic : pack.spire_relics)
+	{
+		this->record_codepoints(relic.name);
+		this->record_codepoints(relic.description);
+	}
+
+	for (const world::SpireEncounterDef& enc : pack.spire_encounters)
+	{
+		this->record_codepoints(enc.name);
+		this->record_codepoints(enc.title);
+	}
+
+	for (const world::BeatSheetDef& sheet : pack.beat_sheets)
+	{
+		for (const world::BeatStepDef& step : sheet.steps)
+		{
+			this->record_codepoints(step.speaker_name);
+			this->record_codepoints(step.line);
+			for (const world::BeatChoiceDef& choice : step.choices)
+			{
+				this->record_codepoints(choice.label);
+				this->record_codepoints(choice.response_line);
+			}
+		}
+	}
+
+	for (const world::LocaleManifestEntry& entry : pack.locale_entries)
+	{
+		this->record_codepoints(entry.display_name);
 	}
 
 	for (const world::RivalArcDef& arc : pack.rival_arcs)
@@ -720,6 +780,33 @@ void DynamicGlyphAtlas::collect_pack_codepoints(const world::PackData& pack)
 		{
 			this->record_codepoints(rule.text);
 		}
+	}
+}
+
+void DynamicGlyphAtlas::reset_to_baseline()
+{
+	const std::vector<char32_t>& base = baseline_codepoints();
+	std::set<char32_t> fresh(base.begin(), base.end());
+	if (this->codepoints_ != fresh)
+	{
+		this->codepoints_ = std::move(fresh);
+		this->dirty_ = true;
+	}
+}
+
+void DynamicGlyphAtlas::replace_pack_codepoints(const world::PackData& pack,
+												std::span<const std::string_view> extra_strings)
+{
+	DynamicGlyphAtlas collector;
+	collector.collect_pack_codepoints(pack);
+	for (const std::string_view s : extra_strings)
+	{
+		collector.record_codepoints(s);
+	}
+	if (this->codepoints_ != collector.codepoints_)
+	{
+		this->codepoints_ = std::move(collector.codepoints_);
+		this->dirty_ = true;
 	}
 }
 
@@ -851,6 +938,7 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 
 	std::size_t baked_ok = 0u;
 	std::size_t max_glyphs_baked = 0u;
+	std::size_t downgraded_slots = 0u;
 	std::string first_error;
 
 	for (const ResolvedBakeTarget& target : targets)
@@ -861,15 +949,30 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 			this->primary_bytes_, this->primary_label_, this->fallback_bytes_,
 			this->fallback_label_, requested, clamped_height, max_atlas_side, bake_err);
 
+		bool slot_downgraded = false;
 		// If the full dynamic set overflows max_atlas_side for a large HiDPI tier,
-		// retry that slot with the 102 baseline code points so it remains valid.
+		// retry that slot with the 102 baseline code points so it remains valid,
+		// and record the downgrade explicitly rather than hiding it.
 		if (!baked.has_value() && requested.size() > baseline.size())
 		{
 			std::string retry_err;
 			baked = bake_with_fallback(this->primary_bytes_, this->primary_label_,
 									   this->fallback_bytes_, this->fallback_label_, baseline,
 									   clamped_height, max_atlas_side, retry_err);
-			if (first_error.empty() && !bake_err.empty())
+			if (baked.has_value())
+			{
+				slot_downgraded = true;
+				++downgraded_slots;
+				if (first_error.empty())
+				{
+					first_error =
+						"Font slot '" + target.name +
+						"' overflowed max_atlas_side with " + std::to_string(requested.size()) +
+						" glyphs and fell back to " + std::to_string(baseline.size()) +
+						" baseline glyphs" + (bake_err.empty() ? "." : (": " + bake_err));
+				}
+			}
+			else if (first_error.empty() && !bake_err.empty())
 			{
 				first_error = std::move(bake_err);
 			}
@@ -890,7 +993,11 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 		{
 			labrador::add_font_asset(renderer, resources, target.name, *baked);
 			++baked_ok;
-			if (baked->glyphs.size() > max_glyphs_baked)
+			if (!slot_downgraded && baked->glyphs.size() > max_glyphs_baked)
+			{
+				max_glyphs_baked = baked->glyphs.size();
+			}
+			else if (baked_ok == 1u && max_glyphs_baked == 0u)
 			{
 				max_glyphs_baked = baked->glyphs.size();
 			}
@@ -906,11 +1013,13 @@ bool DynamicGlyphAtlas::rebake_if_dirty(labrador::Renderer& renderer,
 
 	if (baked_ok == 0u)
 	{
+		this->downgraded_slot_count_ = 0u;
 		this->last_error_ = first_error.empty() ? "All font slot bakes failed." : first_error;
 		return false;
 	}
 
 	this->last_baked_glyph_count_ = max_glyphs_baked;
+	this->downgraded_slot_count_ = downgraded_slots;
 	this->last_error_ = std::move(first_error);
 	this->dirty_ = false;
 	return true;

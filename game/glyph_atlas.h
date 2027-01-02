@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +62,16 @@ public:
 	// discovered BMP code points.
 	void collect_pack_codepoints(const world::PackData& pack);
 
+	// Resets tracked code points back to the 102 baseline glyphs, marking the
+	// atlas dirty only if non-baseline code points were removed.
+	void reset_to_baseline();
+
+	// Replaces tracked code points with baseline + pack strings + extra_strings
+	// so pack/locale switches do not monotonically accumulate stale glyphs.
+	// Marks dirty_ only when the resulting set differs from the current set.
+	void replace_pack_codepoints(const world::PackData& pack,
+								 std::span<const std::string_view> extra_strings = {});
+
 	bool needs_rebake() const noexcept
 	{
 		return this->dirty_;
@@ -76,6 +87,10 @@ public:
 	std::size_t last_baked_glyph_count() const noexcept
 	{
 		return this->last_baked_glyph_count_;
+	}
+	std::size_t downgraded_slot_count() const noexcept
+	{
+		return this->downgraded_slot_count_;
 	}
 	const std::string& last_error() const noexcept
 	{
@@ -105,6 +120,7 @@ private:
 	std::vector<SlotNameOverride> slot_name_overrides_;
 	bool dirty_ = false;
 	std::size_t last_baked_glyph_count_ = 0u;
+	std::size_t downgraded_slot_count_ = 0u;
 	std::string last_error_;
 };
 } // namespace manaclub::game

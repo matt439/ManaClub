@@ -64,7 +64,51 @@ TEST_CASE(
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{6, 5});
 	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{1, 6});
 	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{7, 6});
-	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 6});
+	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 3});
+
+	// Verify ZERO trapped 1x1 pockets: every walkable tile in the Hub must be
+	// reachable from spawn via orthogonal BFS (including {2, 6}).
+	CHECK(game::is_walkable(hub, game::GridPos{2, 6}));
+	std::set<std::pair<int, int>> visited;
+	std::vector<game::GridPos> queue;
+	visited.insert({hub.spawn.x, hub.spawn.y});
+	queue.push_back(hub.spawn);
+	for (std::size_t q = 0; q < queue.size(); ++q)
+	{
+		const game::GridPos cur = queue[q];
+		constexpr std::array<game::GridPos, 4> ortho = {{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}};
+		for (const game::GridPos d : ortho)
+		{
+			const game::GridPos next{cur.x + d.x, cur.y + d.y};
+			if (game::is_walkable(hub, next) && visited.insert({next.x, next.y}).second)
+			{
+				queue.push_back(next);
+			}
+		}
+	}
+	for (int y = 0; y < game::overworld_room_height; ++y)
+	{
+		for (int x = 0; x < game::overworld_room_width; ++x)
+		{
+			const game::GridPos pos{x, y};
+			if (game::is_walkable(hub, pos))
+			{
+				CHECK(visited.count({pos.x, pos.y}) == 1u);
+			}
+		}
+	}
+
+	// Verify no two station label boxes overlap (mirroring ClubOverworldState layout).
+	std::vector<labrador::RectangleF> label_rects;
+	label_rects.reserve(hub.stations.size());
+	for (const game::RoomStation& st : hub.stations)
+	{
+		const float rx = static_cast<float>(st.pos.x) * game::overworld_tile_px;
+		const float ry = static_cast<float>(st.pos.y) * game::overworld_tile_px;
+		const float lbl_y = (ry < 42.0f) ? (ry + 22.0f) : (ry - 8.0f);
+		label_rects.push_back(labrador::RectangleF(rx - 6.0f, lbl_y, 44.0f, 11.0f));
+	}
+	check_pairwise_disjoint(label_rects);
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")
@@ -2506,3 +2550,79 @@ TEST_CASE("Demo Beat Sheets select in priority order and branching quests enforc
 												 "flag_vault_sealed", 45, "dusk_pack", ""));
 	CHECK_FALSE(world::has_story_flag(save, "flag_vault_sealed"));
 }
+
+TEST_CASE("AudioManager reconciles adaptive stems on same-handle fallback transitions")
+{
+	const std::filesystem::path audio_dir = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	labrador::AudioDevice device;
+	labrador::AudioResources resources;
+	auto load_stream = [&](const char* name, const char* file)
+	{
+		const auto sh = device.open_music_stream(labrador::path_to_utf8(audio_dir / file));
+		resources.add_music(name, std::make_unique<labrador::MusicStream>(&device, sh));
+		return resources.resolve_music(name);
+	};
+	const auto duel = load_stream("duel", "duel_bgm.ogg");
+	const auto tension = load_stream("tension", "duel_tension_stem.ogg");
+	const auto low_life = load_stream("low_life", "duel_low_life_stem.ogg");
+	REQUIRE(resources.music(duel)->audible());
+	REQUIRE(resources.music(tension)->audible());
+	REQUIRE(resources.music(low_life)->audible());
+
+	game::AudioManager audio;
+	audio.init(&device, &resources);
+	audio.notify_user_gesture();
+	// Only club (unused) and duel bound: spire falls back to duel's handle.
+	audio.bind_music({}, duel);
+	audio.bind_adaptive_stems(game::BgmTrack::duel, tension, low_life);
+	audio.set_adaptive_enabled(true);
+
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() == labrador::SoundState::playing);
+
+	// Switching from duel -> spire resolves to the exact same duel handle,
+	// where spire has no adaptive stems bound; duel's stems must be stopped.
+	audio.request_bgm(game::BgmTrack::spire);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() != labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() != labrador::SoundState::playing);
+
+	// Switching back spire -> duel must restart duel's adaptive stems cleanly.
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() == labrador::SoundState::playing);
+}
+
+#if !defined(__EMSCRIPTEN__)
+TEST_CASE("PackAssets loads demo DFC and MDFC back-face card_art sprites")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	std::size_t back_face_count = 0;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.back_face.has_value() && !card.back_face->art.empty())
+		{
+			++back_face_count;
+		}
+	}
+	REQUIRE(back_face_count >= 4u);
+
+	std::unique_ptr<labrador::Application> app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	assets.load(*app, MANACLUB_DEMO_PACK_DIR, pack);
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.back_face.has_value() && !card.back_face->art.empty())
+		{
+			CHECK(assets.has_card_art(card.back_face->art));
+		}
+	}
+	assets.release_all();
+}
+#endif

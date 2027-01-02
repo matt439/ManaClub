@@ -879,7 +879,11 @@ namespace internal
 
 		const int unused_convoke = static_cast<int>(convoke_count) - convoke_used_for_colored;
 		const int generic_after_pool = std::max(0, cost.generic - spare_in_pool);
-		plan.convoke_generic_paid = std::min(unused_convoke, generic_after_pool);
+		if (unused_convoke > generic_after_pool)
+		{
+			return std::nullopt;
+		}
+		plan.convoke_generic_paid = unused_convoke;
 		int generic_deficit = cost.generic - spare_in_pool - plan.convoke_generic_paid;
 		if (generic_deficit <= 0)
 		{
@@ -890,7 +894,7 @@ namespace internal
 		while (generic_deficit > 0)
 		{
 			int best_index = -1;
-			int best_demand = std::numeric_limits<int>::max();
+			std::int64_t best_demand = std::numeric_limits<std::int64_t>::max();
 			std::size_t best_flex = std::numeric_limits<std::size_t>::max();
 			for (std::size_t i = convoke_count; i < sources.size(); ++i)
 			{
@@ -898,10 +902,10 @@ namespace internal
 				{
 					continue;
 				}
-				int demand = 0;
+				std::int64_t demand = 0;
 				for (const ManaColor mc : sources[i].colors)
 				{
-					demand += post_demand[color_index(mc)];
+					demand += static_cast<std::int64_t>(post_demand[color_index(mc)]);
 				}
 				const std::size_t flex = sources[i].colors.size();
 				if (best_index < 0 || demand < best_demand ||
@@ -1057,7 +1061,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -1393,7 +1398,8 @@ namespace
 		{
 			if (Permanent* perm = find_permanent(state, perm_id))
 			{
-				const CardDef* def = catalog.find(perm->card_id);
+				std::optional<CardDef> def_buf;
+				const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 				if (def != nullptr &&
 					static_cast<std::size_t>(ability_index) < def->activated_abilities.size())
 				{
@@ -1470,7 +1476,8 @@ namespace internal
 		{
 			return false;
 		}
-		const CardDef* def = catalog.find(perm->card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 		if (def == nullptr || def->type != CardType::land)
 		{
 			return false;
@@ -3558,7 +3565,8 @@ int max_affordable_x(const MatchState& state, const CardCatalog& catalog, int pl
 		{
 			continue;
 		}
-		const CardDef* ldef = catalog.find(perm.card_id);
+		std::optional<CardDef> ldef_buf;
+		const CardDef* ldef = resolve_permanent_def(perm, catalog, ldef_buf);
 		if (ldef != nullptr && ldef->type == CardType::land && !card_mana_colors(*ldef).empty())
 		{
 			++total_avail;

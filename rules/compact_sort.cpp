@@ -1,5 +1,7 @@
 #include "rules/compact_sort.h"
 
+#include <limits>
+
 namespace manaclub::rules
 {
 namespace
@@ -134,7 +136,7 @@ namespace
 	void sift_down(std::byte* base, std::size_t elem_size, std::size_t root, std::size_t end,
 				   CompactSortLessFn less_fn, CompactSortSwapFn swap_fn, const void* ctx)
 	{
-		while ((root * 2) + 1 < end)
+		while (end > 1 && root <= (end - 2) / 2)
 		{
 			std::size_t child = (root * 2) + 1;
 			if ((child + 1) < end && less_fn(elem_ptr(base, elem_size, child),
@@ -155,7 +157,11 @@ namespace
 void compact_sort_raw(void* base, std::size_t count, std::size_t elem_size,
 					  CompactSortLessFn less_fn, CompactSortSwapFn swap_fn, const void* ctx)
 {
-	if (count <= 1 || base == nullptr || elem_size == 0)
+	if (count <= 1 || base == nullptr || elem_size == 0 || less_fn == nullptr || swap_fn == nullptr)
+	{
+		return;
+	}
+	if (count > (std::numeric_limits<std::size_t>::max() / elem_size))
 	{
 		return;
 	}
@@ -174,7 +180,11 @@ void compact_sort_raw(void* base, std::size_t count, std::size_t elem_size,
 void compact_stable_sort_raw(void* base, std::size_t count, std::size_t elem_size,
 							 CompactSortLessFn less_fn, CompactSortSwapFn swap_fn, const void* ctx)
 {
-	if (count <= 1 || base == nullptr || elem_size == 0)
+	if (count <= 1 || base == nullptr || elem_size == 0 || less_fn == nullptr || swap_fn == nullptr)
+	{
+		return;
+	}
+	if (count > (std::numeric_limits<std::size_t>::max() / elem_size))
 	{
 		return;
 	}

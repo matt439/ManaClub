@@ -354,7 +354,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* target_def = catalog.find(perm->card_id);
+			std::optional<CardDef> target_def_buf;
+			const CardDef* target_def = resolve_permanent_def(*perm, catalog, target_def_buf);
 			if (target_def != nullptr && target_def->type == CardType::creature &&
 				perm->shield_counters > 0)
 			{
@@ -736,6 +737,34 @@ namespace internal
 
 		std::vector<PendingLifelink>& pending_lifelink = scratch.pending_lifelink;
 
+		struct PreviewAllyHit
+		{
+			std::size_t result_index = 0;
+			int ally_id = 0;
+			int amount = 0;
+			bool lifelink = false;
+			const CardDef* source_def = nullptr;
+		};
+		std::vector<PreviewAllyHit> ally_hits;
+		struct SimAlly
+		{
+			int instance_id = 0;
+			int loyalty = 0;
+		};
+		std::vector<SimAlly> sim_allies;
+		auto find_or_add_sim_ally = [&](const SnapshotEntry& entry) -> SimAlly&
+		{
+			for (SimAlly& sa : sim_allies)
+			{
+				if (sa.instance_id == entry.perm->instance_id)
+				{
+					return sa;
+				}
+			}
+			sim_allies.push_back(SimAlly{entry.perm->instance_id, entry.perm->loyalty_counters});
+			return sim_allies.back();
+		};
+
 		std::vector<SimCreature>& sim_creatures = scratch.sim_creatures;
 		sim_creatures.reserve(attackers.size() + blocks.size());
 
@@ -958,6 +987,20 @@ namespace internal
 						}
 					}
 				}
+				for (const SimAlly& sa : sim_allies)
+				{
+					if (sa.loyalty > 0 || is_dead_id(sa.instance_id))
+					{
+						continue;
+					}
+					dead_ids.push_back(sa.instance_id);
+					if (const SnapshotEntry* ally_entry = active_snap->find(sa.instance_id);
+						ally_entry != nullptr && ally_entry->def != nullptr &&
+						!ally_entry->def->static_buffs.empty())
+					{
+						need_rebuild = true;
+					}
+				}
 				for (SimCreature& c : sim_creatures)
 				{
 					if (!c.dead)
@@ -1011,6 +1054,7 @@ namespace internal
 
 			std::vector<PreviewPlayerHit>& player_hits = scratch.player_hits;
 			player_hits.clear();
+			ally_hits.clear();
 			const int defender = 1 - state.active_player;
 
 			// Attackers assign damage simultaneously across all combat groups.
@@ -1088,16 +1132,9 @@ namespace internal
 						const int ally_id = attacker_target_ally(state.combat, group.attacker_id);
 						if (ally_id != 0)
 						{
-							const SnapshotEntry* ally_entry = active_snap->find(ally_id);
-							if (ally_entry != nullptr && ally_entry->is_ally && has_ll)
-							{
-								const bool prot = source_matches_protection(
-									ally_entry->protection_colors, atk_meta ? atk_meta->def : nullptr);
-								if (!prot)
-								{
-									preview.attacker_lifelink_gain += hit_amount;
-								}
-							}
+							ally_hits.push_back(PreviewAllyHit{group.result_index, ally_id,
+															   hit_amount, has_ll,
+															   atk_meta ? atk_meta->def : nullptr});
 							return;
 						}
 						player_hits.push_back(
@@ -1173,6 +1210,39 @@ namespace internal
 							}
 						}
 					}
+				}
+			}
+
+			// Resolve attacker-to-ally hits after creature-to-creature prevention,
+			// matching resolve_combat_damage_step() and apply_damage_to_permanent().
+			for (const PreviewAllyHit& hit : ally_hits)
+			{
+				if (is_dead_id(hit.ally_id))
+				{
+					continue;
+				}
+				const SnapshotEntry* ally_entry = active_snap->find(hit.ally_id);
+				if (ally_entry == nullptr || !ally_entry->is_ally)
+				{
+					continue;
+				}
+				const bool prot =
+					source_matches_protection(ally_entry->protection_colors, hit.source_def);
+				if (prot)
+				{
+					continue;
+				}
+				const int dealt =
+					consume_preview_prevention(hit.ally_id, ally_entry->perm->controller, hit.amount);
+				if (dealt <= 0)
+				{
+					continue;
+				}
+				SimAlly& sa = find_or_add_sim_ally(*ally_entry);
+				sa.loyalty = std::max(0, sa.loyalty - dealt);
+				if (hit.lifelink)
+				{
+					out_results[hit.result_index].attacker_lifelink_gain += dealt;
 				}
 			}
 

@@ -2655,4 +2655,103 @@ TEST_CASE("m13 v5: combat targeting loyalty allies, trample excess, and removed 
 		pass_both(m, catalog); // combat_attackers -> combat_damage
 		CHECK(m.players[1].life == 20);
 	}
+
+	SUBCASE("transformed DFC shield counter absorbs lethal combat damage and prevents lifelink")
+	{
+		CardDef dfc_lantern;
+		dfc_lantern.id = "test_dfc_lantern";
+		dfc_lantern.name = "Dormant Lantern";
+		dfc_lantern.type = CardType::artifact;
+		dfc_lantern.multi_face_kind = MultiFaceKind::transform_dfc;
+		CardFaceDef back;
+		back.name = "Awakened Lantern";
+		back.type = CardType::creature;
+		back.power = 2;
+		back.toughness = 2;
+		dfc_lantern.back_face = back;
+		catalog.add(dfc_lantern);
+
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "life_2");
+		const int blk = add_perm(m, 1, "test_dfc_lantern");
+		find_permanent(m, blk)->transformed = true;
+		find_permanent(m, blk)->shield_counters = 1;
+
+		const std::array<int, 1> atks = {atk};
+		const std::array<BlockAssignment, 1> blks = {BlockAssignment{blk, atk}};
+		const auto preview = preview_combat_outcomes(m, catalog, atks, blks);
+		REQUIRE(preview.size() == 1);
+		CHECK(preview[0].attacker_lifelink_gain == 0);
+		CHECK(preview[0].dead_blocker_ids.empty());
+
+		REQUIRE(declare_attackers(m, catalog, 0, atks));
+		pass_both(m, catalog);
+		REQUIRE(declare_blockers(m, catalog, 1, blks));
+		pass_both(m, catalog);
+		REQUIRE(find_permanent(m, blk) != nullptr);
+		CHECK(find_permanent(m, blk)->shield_counters == 0);
+		CHECK(m.players[0].life == 20); // zero phantom lifelink!
+	}
+
+	SUBCASE("combat preview respects ally damage prevention and removes ally dead in first strike")
+	{
+		catalog.add(make_creature("fs_ll_33_ally", "Swift Lifelinker", "2W", 3, 3,
+								  {Keyword::first_strike, Keyword::lifelink}));
+		CardDef prev_ward;
+		prev_ward.id = "prev_ward_2";
+		prev_ward.name = "Ward Totem";
+		prev_ward.type = CardType::enchantment;
+		prev_ward.replacements.push_back(
+			ReplacementDef{ReplacementKind::prevent_next_damage, 2, true, false});
+		catalog.add(prev_ward);
+
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int atk = add_perm(m, 0, "fs_ll_33_ally");
+		const int ally_id = add_perm(m, 1, "test_ally");
+		find_permanent(m, ally_id)->loyalty_counters = 3;
+		Permanent* ward = find_permanent(m, add_perm(m, 1, "prev_ward_2"));
+		ward->replacements.push_back(
+			ReplacementDef{ReplacementKind::prevent_next_damage, 2, true, false});
+
+		const std::array<int, 1> atks = {atk};
+		const std::array<AttackerTarget, 1> tgts = {AttackerTarget{atk, ally_id}};
+		REQUIRE(declare_attackers(m, catalog, 0, atks, tgts));
+
+		const auto preview = preview_combat_outcomes(m, catalog, atks, {});
+		REQUIRE(preview.size() == 1);
+		CHECK(preview[0].attacker_lifelink_gain == 1); // 3 damage - 2 prevented = 1 lifelink
+
+		pass_both(m, catalog); // FS step
+		CHECK(m.players[0].life == 21);
+		REQUIRE(find_permanent(m, ally_id) != nullptr);
+		CHECK(find_permanent(m, ally_id)->loyalty_counters == 2);
+
+		// Two attackers: first-strike removes ally (loyalty 3), regular attacker gets 0 lifelink.
+		MatchState m2;
+		m2.phase = Phase::combat_attackers;
+		m2.active_player = 0;
+		m2.priority_player = 0;
+		const int atk_fs = add_perm(m2, 0, "fs_ll_33_ally");
+		const int atk_reg = add_perm(m2, 0, "life_2");
+		const int ally2 = add_perm(m2, 1, "test_ally");
+		find_permanent(m2, ally2)->loyalty_counters = 3;
+		const std::array<int, 2> atks2 = {atk_fs, atk_reg};
+		const std::array<AttackerTarget, 2> tgts2 = {AttackerTarget{atk_fs, ally2},
+													 AttackerTarget{atk_reg, ally2}};
+		REQUIRE(declare_attackers(m2, catalog, 0, atks2, tgts2));
+		const auto prev2 = preview_combat_outcomes(m2, catalog, atks2, {});
+		REQUIRE(prev2.size() == 2);
+		CHECK(prev2[0].attacker_lifelink_gain == 3);
+		CHECK(prev2[1].attacker_lifelink_gain == 0);
+		pass_both(m2, catalog); // FS kills ally2
+		CHECK(find_permanent(m2, ally2) == nullptr);
+		pass_both(m2, catalog); // regular step
+		CHECK(m2.players[0].life == 23);
+	}
 }

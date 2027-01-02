@@ -1,3 +1,5 @@
+#include "rules/compact_sort.h"
+#include "rules/view.h"
 #include "tests/rules_test_helpers.h"
 
 #include <doctest/doctest.h>
@@ -5446,12 +5448,18 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		bad_dup.delve_exile_indices = {0, 0, 1, 2};
 		CHECK_FALSE(cast_spell(m, catalog, 0, 0, bad_dup));
 
-		// Valid delve of 5 cards caps reduction at 4 generic; only 1 Island needed!
+		// Reject excess delve indices (generic cost is 4, so 5 cards must fail).
+		CastOptions bad_excess;
+		bad_excess.delve_exile_indices = {0, 1, 2, 3, 4};
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, bad_excess));
+		CHECK(m.players[0].graveyard.size() == 5);
+
+		// Valid delve of 4 cards pays the full 4 generic; only 1 Island needed!
 		CastOptions opts;
-		opts.delve_exile_indices = {0, 1, 2, 3, 4};
+		opts.delve_exile_indices = {0, 1, 2, 3};
 		REQUIRE(cast_spell(m, catalog, 0, 0, opts));
-		CHECK(m.players[0].graveyard.empty());
-		CHECK(m.players[0].exile.size() == 5);
+		CHECK(m.players[0].graveyard.size() == 1);
+		CHECK(m.players[0].exile.size() == 4);
 		pass_both(m, catalog);
 		CHECK(m.players[0].hand.size() == 2);
 		std::string err;
@@ -5801,5 +5809,354 @@ TEST_CASE("m13 v5: delve, escape, convoke, kicker, loyalty allies, and multi-fac
 		CHECK(rr.ok);
 		CHECK(replayed.battlefield[0].transformed);
 		CHECK(replayed.players[0].mana_pool.colored[color_index(ManaColor::red)] == 1);
+	}
+}
+
+namespace
+{
+bool cmp_int_desc(int a, int b) noexcept
+{
+	return a > b;
+}
+} // namespace
+
+TEST_CASE("v5 fix-wave regressions: view parity, back-face aura, delve/convoke excess, "
+		  "adventure discard, deal_damage_all allies, emblem deferral, DFC retrofit, compact_sort")
+{
+	CardCatalog catalog = make_test_catalog();
+
+	SUBCASE("PlayerMatchView exposes adventure_exiles, pending_triggers, and consecutive_passes")
+	{
+		MatchState m;
+		m.players[0].adventure_exile = {"bear"};
+		m.players[1].adventure_exile = {"knight"};
+		m.consecutive_passes = 1;
+		PendingTrigger trig;
+		trig.controller = 1;
+		trig.source_card_id = "bear";
+		trig.event = TriggerEvent::when_enters;
+		trig.effect = SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target};
+		m.pending_triggers.push_back(trig);
+
+		const PlayerMatchView view = make_player_view(m, 0, &catalog);
+		CHECK(view.adventure_exiles[0] == std::vector<std::string>{"bear"});
+		CHECK(view.adventure_exiles[1] == std::vector<std::string>{"knight"});
+		REQUIRE(view.pending_triggers.size() == 1);
+		CHECK(view.pending_triggers[0].controller == 1);
+		CHECK(view.consecutive_passes == 1);
+
+		MatchState redacted;
+		redact_match_for_player(m, 0, redacted, 77, &catalog);
+		CHECK(redacted.players[0].adventure_exile == std::vector<std::string>{"bear"});
+		CHECK(redacted.players[1].adventure_exile == std::vector<std::string>{"knight"});
+		CHECK(redacted.pending_triggers.size() == 1);
+		CHECK(redacted.consecutive_passes == 1);
+	}
+
+	SUBCASE("back-face aura resolves transformed and never inherits front-face kicker/delve/convoke")
+	{
+		CardDef mdfc_aura = make_creature("mdfc_aura", "Front Bear", "1G", 2, 2);
+		mdfc_aura.multi_face_kind = MultiFaceKind::modal_dfc;
+		mdfc_aura.kicker_cost = parse_mana_cost("1");
+		mdfc_aura.kicked_plus_counters = 2;
+		mdfc_aura.has_delve = true;
+		mdfc_aura.has_convoke = true;
+		CardFaceDef back;
+		back.name = "Back Boon";
+		back.cost = parse_mana_cost("1W");
+		back.type = CardType::enchantment;
+		back.rules_text = "Aura";
+		mdfc_aura.back_face = back;
+		// Mark front card as aura-capable via a standalone aura MDFC back-face check:
+		// verify cast_back_face sets perm.transformed == true and blocks front-face mechanics.
+		CardDef mdfc_front_aura = make_creature("mdfc_front_aura", "Front Aura", "1G", 2, 2);
+		mdfc_front_aura.multi_face_kind = MultiFaceKind::modal_dfc;
+		mdfc_front_aura.is_aura = true;
+		mdfc_front_aura.kicker_cost = parse_mana_cost("1");
+		mdfc_front_aura.has_delve = true;
+		mdfc_front_aura.has_convoke = true;
+		CardFaceDef aura_back;
+		aura_back.name = "Enchanted Ward";
+		aura_back.cost = parse_mana_cost("W");
+		aura_back.type = CardType::enchantment;
+		aura_back.subtypes = {"aura"};
+		mdfc_front_aura.back_face = aura_back;
+		catalog.add(mdfc_aura);
+		catalog.add(mdfc_front_aura);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int host = add_perm(m, 0, "bear");
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		m.players[0].graveyard = {"bear"};
+		m.players[0].hand = {"mdfc_front_aura"};
+
+		CastOptions kick_back;
+		kick_back.cast_back_face = true;
+		kick_back.kicked = true;
+		kick_back.target = Target{TargetKind::permanent, host};
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, kick_back));
+
+		CastOptions delve_back;
+		delve_back.cast_back_face = true;
+		delve_back.delve_exile_indices = {0};
+		delve_back.target = Target{TargetKind::permanent, host};
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, delve_back));
+
+		CastOptions convoke_back;
+		convoke_back.cast_back_face = true;
+		convoke_back.convoke_perm_ids = {host};
+		convoke_back.target = Target{TargetKind::permanent, host};
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, convoke_back));
+
+		CastOptions ok_back;
+		ok_back.cast_back_face = true;
+		REQUIRE(cast_spell(m, catalog, 0, 0, ok_back));
+		pass_both(m, catalog);
+		bool found_transformed_ench = false;
+		for (const Permanent& p : m.battlefield)
+		{
+			if (p.card_id == "mdfc_front_aura")
+			{
+				found_transformed_ench = p.transformed;
+			}
+		}
+		CHECK(found_transformed_ench);
+	}
+
+	SUBCASE("Delve excess exile and non-contributing Convoke creatures are rejected")
+	{
+		CardDef delve_spell =
+			make_spell("delve_1u", "Delve Recall", "1U", CardType::sorcery, EffectKind::draw_cards,
+					   1);
+		delve_spell.has_delve = true;
+		catalog.add(delve_spell);
+
+		CardDef convoke_spell =
+			make_creature("conv_1w", "Convoke Ally", "1W", 2, 2);
+		convoke_spell.has_convoke = true;
+		catalog.add(convoke_spell);
+
+		MatchState md;
+		md.phase = Phase::main_1;
+		md.active_player = 0;
+		md.priority_player = 0;
+		add_perm(md, 0, "island");
+		md.players[0].graveyard = {"bear", "bear"};
+		md.players[0].hand = {"delve_1u"};
+		CastOptions excess_delve;
+		excess_delve.delve_exile_indices = {0, 1}; // generic cost is only 1
+		CHECK_FALSE(cast_spell(md, catalog, 0, 0, excess_delve));
+		CHECK(md.players[0].graveyard.size() == 2);
+
+		MatchState mc;
+		mc.phase = Phase::main_1;
+		mc.active_player = 0;
+		mc.priority_player = 0;
+		const int c1 = add_perm(mc, 0, "bear");
+		const int c2 = add_perm(mc, 0, "bear");
+		mc.players[0].mana_pool.add(ManaColor::white, 1);
+		mc.players[0].hand = {"conv_1w"};
+		CastOptions excess_convoke;
+		excess_convoke.convoke_perm_ids = {c1, c2}; // generic cost is only 1
+		CHECK_FALSE(cast_spell(mc, catalog, 0, 0, excess_convoke));
+		CHECK_FALSE(find_permanent(mc, c1)->tapped);
+		CHECK_FALSE(find_permanent(mc, c2)->tapped);
+	}
+
+	SUBCASE("casting from adventure_exile enforces AdditionalCostKind::discard_card")
+	{
+		CardDef adv_disc = make_creature("adv_disc", "Costly Knight", "1W", 2, 2);
+		adv_disc.additional_cost.kind = AdditionalCostKind::discard_card;
+		adv_disc.additional_cost.count = 1;
+		adv_disc.multi_face_kind = MultiFaceKind::adventure;
+		CardFaceDef back;
+		back.name = "Boon";
+		back.cost = parse_mana_cost("W");
+		back.type = CardType::instant;
+		back.effects = {SpellEffect{EffectKind::gain_life, 1, 0, 0, EffectTarget::default_target}};
+		adv_disc.back_face = back;
+		catalog.add(adv_disc);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		add_perm(m, 0, "plains");
+		add_perm(m, 0, "plains");
+		m.players[0].adventure_exile = {"adv_disc"};
+		m.players[0].exile = {"adv_disc"};
+		m.players[0].hand = {"bear"};
+
+		CastOptions opts;
+		opts.additional_cost_hand_index = 0;
+		REQUIRE(cast_adventure_exile(m, catalog, 0, 0, opts));
+		CHECK(m.players[0].hand.empty());
+		CHECK(m.players[0].graveyard == std::vector<std::string>{"bear"});
+		CHECK(m.players[0].adventure_exile.empty());
+	}
+
+	SUBCASE("deal_damage_all with EffectTarget::any damages allies")
+	{
+		CardDef ally = make_creature("dmg_ally", "Test Ally", "2W", 0, 0);
+		ally.type = CardType::ally;
+		ally.starting_loyalty = 3;
+		catalog.add(ally);
+
+		CardDef eq = make_spell("quake_any", "Quake", "R", CardType::sorcery,
+								EffectKind::deal_damage_all, 3);
+		eq.effects[0].target = EffectTarget::any;
+		catalog.add(eq);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int ally_id = add_perm(m, 1, "dmg_ally");
+		find_permanent(m, ally_id)->loyalty_counters = 3;
+		add_perm(m, 0, "mountain");
+		m.players[0].hand = {"quake_any"};
+
+		REQUIRE(cast_spell(m, catalog, 0, 0));
+		pass_both(m, catalog);
+		CHECK(find_permanent(m, ally_id) == nullptr);
+		CHECK(m.players[1].life == 17);
+	}
+
+	SUBCASE("loyalty creates_emblem defers until mid-resolution scry finishes and emits event")
+	{
+		CardDef scry_ally = make_creature("scry_ally", "Oracle Ally", "2U", 0, 0);
+		scry_ally.type = CardType::ally;
+		scry_ally.starting_loyalty = 3;
+		LoyaltyAbilityDef ult;
+		ult.label = "-2 Emblem";
+		ult.loyalty_delta = -2;
+		ult.effects = {SpellEffect{EffectKind::scry, 1, 0, 0, EffectTarget::default_target}};
+		EmblemDef emb;
+		emb.id = "oracle_emb";
+		emb.label = "Oracle Emblem";
+		ult.creates_emblem = emb;
+		scry_ally.loyalty_abilities.push_back(ult);
+		catalog.add(scry_ally);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = {"plains"};
+		const int aid = add_perm(m, 0, "scry_ally");
+		find_permanent(m, aid)->loyalty_counters = 3;
+
+		REQUIRE(activate_loyalty_ability(m, catalog, 0, aid, 0));
+		pass_both(m, catalog);
+		REQUIRE(needs_scry_choice(m));
+		CHECK(m.config.overrides.sides[0].emblems.empty());
+		REQUIRE(resolve_scry_choice(m, catalog, 0, false));
+		REQUIRE(m.config.overrides.sides[0].emblems.size() == 1);
+		CHECK(m.config.overrides.sides[0].emblems[0].id == "oracle_emb");
+		const bool saw_emblem_event = std::any_of(
+			m.events.begin(), m.events.end(),
+			[](const MatchEvent& ev) { return ev.card_id == "oracle_emb"; });
+		CHECK(saw_emblem_event);
+	}
+
+	SUBCASE("targeted kicked_effects are validated in cast_spell")
+	{
+		CardDef kick_burn =
+			make_spell("kick_burn", "Spark Draw", "U", CardType::instant, EffectKind::draw_cards,
+					   1);
+		kick_burn.kicker_cost = parse_mana_cost("R");
+		kick_burn.kicked_effects = {
+			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any}};
+		catalog.add(kick_burn);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].library = {"plains"};
+		add_perm(m, 0, "island");
+		add_perm(m, 0, "mountain");
+		m.players[0].hand = {"kick_burn"};
+
+		CastOptions missing_target;
+		missing_target.kicked = true;
+		CHECK_FALSE(cast_spell(m, catalog, 0, 0, missing_target));
+
+		CastOptions ok;
+		ok.kicked = true;
+		ok.target = Target{TargetKind::player, 1};
+		REQUIRE(cast_spell(m, catalog, 0, 0, ok));
+		pass_both(m, catalog);
+		CHECK(m.players[1].life == 18);
+		CHECK(m.players[0].hand.size() == 1);
+	}
+
+	SUBCASE("compact_sort handles raw function pointers and null callbacks safely")
+	{
+		std::vector<int> vals{3, 1, 4, 1, 5};
+		compact_sort(vals.begin(), vals.end(), cmp_int_desc);
+		CHECK(vals == std::vector<int>{5, 4, 3, 1, 1});
+		std::vector<int> svals{2, 5, 1, 4};
+		compact_stable_sort(svals.begin(), svals.end(), cmp_int_desc);
+		CHECK(svals == std::vector<int>{5, 4, 2, 1});
+		compact_sort_raw(vals.data(), vals.size(), sizeof(int), nullptr, nullptr, nullptr);
+		compact_stable_sort_raw(vals.data(), vals.size(), sizeof(int), nullptr, nullptr, nullptr);
+		CHECK(vals == std::vector<int>{5, 4, 3, 1, 1});
+	}
+
+	SUBCASE("DFC retrofit: token copy preserves transformed, departing trigger uses back face, "
+			"forced sacrifice sees transformed creature")
+	{
+		CardDef dfc = make_creature("dfc_flip", "Front Scholar", "1U", 1, 1);
+		dfc.type = CardType::artifact;
+		dfc.multi_face_kind = MultiFaceKind::transform_dfc;
+		CardFaceDef back;
+		back.name = "Back Warden";
+		back.type = CardType::creature;
+		back.power = 2;
+		back.toughness = 2;
+		back.triggers.push_back(
+			TriggerDef{TriggerEvent::when_dies,
+					   {SpellEffect{EffectKind::gain_life, 3, 0, 0, EffectTarget::default_target}}});
+		dfc.back_face = back;
+		catalog.add(dfc);
+
+		CardDef clone_sp = make_spell("clone_dfc", "Clone", "U", CardType::sorcery,
+									  EffectKind::create_token_copy, 1);
+		clone_sp.effects[0].target = EffectTarget::creature;
+		catalog.add(clone_sp);
+
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		const int orig = add_perm(m, 0, "dfc_flip");
+		find_permanent(m, orig)->transformed = true;
+		add_perm(m, 0, "island");
+		m.players[0].hand = {"clone_dfc"};
+
+		REQUIRE(cast_spell(m, catalog, 0, 0, Target{TargetKind::permanent, orig}));
+		pass_both(m, catalog);
+		int token_id = -1;
+		for (const Permanent& p : m.battlefield)
+		{
+			if (p.is_token)
+			{
+				token_id = p.instance_id;
+				CHECK(p.transformed);
+			}
+		}
+		REQUIRE(token_id > 0);
+
+		// Forced sacrifice must recognize transformed DFC creature.
+		m.set_pending_choice(PendingSacrifice{0, 1});
+		CHECK(needs_forced_sacrifice(m, catalog));
+		REQUIRE(resolve_forced_sacrifice(m, catalog, 0, orig));
+		drain_stack_and_pending(m, catalog);
+		CHECK(m.players[0].life == 23);
 	}
 }

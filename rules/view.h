@@ -38,12 +38,15 @@ struct PlayerMatchView
 	std::array<std::vector<std::string>, 2> graveyards{};
 	std::array<std::vector<int>, 2> graveyard_ids{};
 	std::array<std::vector<std::string>, 2> exiles{};
+	std::array<std::vector<std::string>, 2> adventure_exiles{};
 	std::array<ManaPool, 2> mana_pools{};
 	std::array<int, 2> lands_played_this_turn{0, 0};
 	std::vector<Permanent> battlefield{};
 	std::vector<StackItem> stack{};
+	std::vector<PendingTrigger> pending_triggers{};
 	CombatState combat{};
 	std::optional<PendingChoice> pending_choice{};
+	int consecutive_passes = 0;
 	MatchStats stats{};
 	MatchRulesConfig config{};
 };

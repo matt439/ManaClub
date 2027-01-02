@@ -631,6 +631,13 @@ struct MatchStats
 	bool operator==(const MatchStats& other) const = default;
 };
 
+struct PendingEmblem
+{
+	int controller = 0;
+	int source_permanent_id = 0;
+	EmblemDef emblem{};
+};
+
 struct MatchState
 {
 	std::array<PlayerState, 2> players;
@@ -639,6 +646,7 @@ struct MatchState
 	std::vector<StackItem> stack;
 	std::vector<PendingTrigger> pending_triggers;
 	std::optional<PendingChoice> pending_choice;
+	std::optional<PendingEmblem> pending_emblem;
 	CombatState combat;
 	int active_player = 0;
 	int priority_player = 0;

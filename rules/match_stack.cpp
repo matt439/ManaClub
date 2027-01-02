@@ -22,6 +22,9 @@ namespace internal
 	std::array<bool, 2> snapshot_non_self_exile_instead(const MatchState& state,
 														const CardCatalog& catalog) noexcept;
 
+	void grant_emblem_with_event(MatchState& state, int controller, const EmblemDef& emblem,
+								 int source_permanent_id);
+
 	bool remove_permanent_from_battlefield(MatchState& state, const CardCatalog& catalog,
 										   int perm_id, LeaveReason reason,
 										   std::vector<TriggerSource>& out_triggers,
@@ -273,12 +276,17 @@ namespace internal
 				if (!seq_result.fizzled && lab.creates_emblem.has_value() &&
 					(item.controller == 0 || item.controller == 1))
 				{
-					state.config.overrides.sides[static_cast<std::size_t>(item.controller)]
-						.emblems.push_back(*lab.creates_emblem);
-					append_log(state, player_label(item.controller) + " gets emblem: " +
-										  (lab.creates_emblem->label.empty()
-											   ? lab.creates_emblem->id
-											   : lab.creates_emblem->label));
+					if (has_mid_resolution_choice(state))
+					{
+						state.pending_emblem =
+							PendingEmblem{item.controller, item.source_permanent_id,
+										  *lab.creates_emblem};
+					}
+					else
+					{
+						grant_emblem_with_event(state, item.controller, *lab.creates_emblem,
+												item.source_permanent_id);
+					}
 				}
 				if (state.record_events)
 				{
@@ -434,8 +442,9 @@ namespace internal
 			face_buf.emplace(make_face_card_def(*base_def, *base_def->back_face));
 			def = &*face_buf;
 		}
-		const int kicked_counters =
-			item.was_kicked ? std::max(0, base_def->kicked_plus_counters) : 0;
+		const int kicked_counters = (item.was_kicked && !item.cast_back_face)
+										? std::max(0, base_def->kicked_plus_counters)
+										: 0;
 
 		if (def->type == CardType::ally)
 		{
@@ -602,6 +611,7 @@ namespace internal
 				std::vector<TriggerSource> entered;
 				EnterBattlefieldOptions enter_opts;
 				enter_opts.attached_to = item.target.id;
+				enter_opts.transformed = item.cast_back_face;
 				(void)enter_battlefield(state, catalog, item.controller, *def, enter_opts, entered);
 				if (state.record_events)
 				{
@@ -733,14 +743,15 @@ namespace internal
 
 		// Sorcery / Instant resolution
 		const std::vector<SpellEffect> raw_eff_list = mode_effects(*def, item.chosen_mode);
+		const bool apply_kicked_effects = item.was_kicked && !item.cast_back_face;
 		std::vector<SpellEffect> eff_list;
 		eff_list.reserve(raw_eff_list.size() +
-						 (item.was_kicked ? base_def->kicked_effects.size() : 0));
+						 (apply_kicked_effects ? base_def->kicked_effects.size() : 0));
 		for (const SpellEffect& raw_eff : raw_eff_list)
 		{
 			eff_list.push_back(apply_x_to_effect(raw_eff, item.chosen_x));
 		}
-		if (item.was_kicked)
+		if (apply_kicked_effects)
 		{
 			for (const SpellEffect& ke : base_def->kicked_effects)
 			{
@@ -1672,8 +1683,8 @@ namespace
 			return false;
 		}
 
-		// Validate Kicker choice.
-		if (options.kicked && !base_def->kicker_cost.has_value())
+		// Validate Kicker choice (never inherited on back-face casts).
+		if (options.kicked && (options.cast_back_face || !base_def->kicker_cost.has_value()))
 		{
 			return false;
 		}
@@ -1698,10 +1709,10 @@ namespace
 			return false;
 		}
 
-		// Validate Delve exile indices.
+		// Validate Delve exile indices (never inherited on back-face casts).
 		if (!options.delve_exile_indices.empty())
 		{
-			if (!base_def->has_delve)
+			if (options.cast_back_face || !base_def->has_delve)
 			{
 				return false;
 			}
@@ -1724,8 +1735,8 @@ namespace
 			}
 		}
 
-		// Validate Convoke flag.
-		if (!options.convoke_perm_ids.empty() && !base_def->has_convoke)
+		// Validate Convoke flag (never inherited on back-face casts).
+		if (!options.convoke_perm_ids.empty() && (options.cast_back_face || !base_def->has_convoke))
 		{
 			return false;
 		}
@@ -1807,10 +1818,29 @@ namespace
 			{
 				return false;
 			}
+			const SpellEffect* kicked_target_eff =
+				(options.kicked && !options.cast_back_face && !base_def->kicked_effects.empty())
+					? primary_targeted_effect_in_list(base_def->kicked_effects)
+					: nullptr;
+			const bool kicked_needs_target =
+				kicked_target_eff != nullptr && effect_requires_target(*kicked_target_eff);
+			const SpellEffect* base_target_eff = primary_targeted_effect(def->effects);
+			const bool base_needs_target =
+				base_target_eff != nullptr && effect_requires_target(*base_target_eff);
 			if (spell_requires_secondary_target(*def))
 			{
 				if (!is_valid_secondary_target(state, catalog, player, *def, options.target,
 											   options.secondary_target))
+				{
+					return false;
+				}
+			}
+			else if (!base_needs_target && kicked_needs_target)
+			{
+				if (!is_valid_effect_target(state, catalog, player, *kicked_target_eff,
+											options.target, def) ||
+					(from_gy && is_self_graveyard_target(current, zone_index, options.target)) ||
+					options.secondary_target.kind != TargetKind::none)
 				{
 					return false;
 				}
@@ -1823,6 +1853,12 @@ namespace
 				{
 					return false;
 				}
+			}
+			if (kicked_needs_target && base_needs_target &&
+				!is_valid_effect_target(state, catalog, player, *kicked_target_eff, options.target,
+										def))
+			{
+				return false;
 			}
 		}
 
@@ -1885,7 +1921,7 @@ namespace
 		// Compute total mana cost (base + kicker + modifiers + ward - delve) and plan convoke+lands.
 		ManaCost base_cost = is_flashback ? *base_def->flashback_cost
 										  : (is_escape ? *base_def->escape_cost : def->cost);
-		if (options.kicked && base_def->kicker_cost.has_value())
+		if (options.kicked && !options.cast_back_face && base_def->kicker_cost.has_value())
 		{
 			base_cost.generic += base_def->kicker_cost->generic;
 			for (std::size_t c = 0; c < mana_color_count; ++c)
@@ -1898,9 +1934,11 @@ namespace
 										  options.secondary_target, options.chosen_x, def);
 		if (!options.delve_exile_indices.empty())
 		{
-			const int delve_reduction = std::min(
-				static_cast<int>(options.delve_exile_indices.size()), total_cost.generic);
-			total_cost.generic -= delve_reduction;
+			if (options.delve_exile_indices.size() > static_cast<std::size_t>(total_cost.generic))
+			{
+				return false;
+			}
+			total_cost.generic -= static_cast<int>(options.delve_exile_indices.size());
 		}
 		const auto convoke_plan = plan_auto_tap_with_convoke(state, catalog, player, total_cost,
 															 options.convoke_perm_ids);
@@ -2053,22 +2091,23 @@ namespace
 				current.exile.erase(eit);
 			}
 		}
-		else if (add_cost.kind == AdditionalCostKind::discard_card)
+		if (add_cost.kind == AdditionalCostKind::discard_card)
 		{
+			const bool outside_hand = from_gy || from_adventure_exile;
 			const int req = std::max(1, add_cost.count);
 			std::vector<std::size_t> discard_indices;
 			discard_indices.push_back(*options.additional_cost_hand_index);
 			for (std::size_t i = 0;
 				 i < current.hand.size() && static_cast<int>(discard_indices.size()) < req; ++i)
 			{
-				if ((!from_gy && i == zone_index) || i == *options.additional_cost_hand_index)
+				if ((!outside_hand && i == zone_index) || i == *options.additional_cost_hand_index)
 				{
 					continue;
 				}
 				discard_indices.push_back(i);
 			}
 			std::vector<std::size_t> to_erase = discard_indices;
-			if (!from_gy)
+			if (!outside_hand)
 			{
 				to_erase.push_back(zone_index);
 			}
@@ -2087,7 +2126,7 @@ namespace
 				current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(idx));
 			}
 		}
-		else if (!from_gy)
+		else if (!from_gy && !from_adventure_exile)
 		{
 			current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(zone_index));
 		}

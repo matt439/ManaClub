@@ -43,10 +43,23 @@ void compact_sort(It first, It last, Less&& less)
 		return;
 	}
 	using Value = std::remove_cv_t<std::iter_value_t<It>>;
-	using LessFn = std::remove_cvref_t<Less>;
-	compact_sort_raw(static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff),
-					 sizeof(Value), &compact_sort_detail::less_erased<Value, LessFn>,
-					 &compact_sort_detail::swap_erased<Value>, static_cast<const void*>(&less));
+	if constexpr (std::is_function_v<std::remove_reference_t<Less>>)
+	{
+		using FnPtr = std::decay_t<Less>;
+		FnPtr fn_ptr = &less;
+		compact_sort_raw(static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff),
+						 sizeof(Value), &compact_sort_detail::less_erased<Value, FnPtr>,
+						 &compact_sort_detail::swap_erased<Value>,
+						 static_cast<const void*>(&fn_ptr));
+	}
+	else
+	{
+		using LessFn = std::remove_cvref_t<Less>;
+		compact_sort_raw(static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff),
+						 sizeof(Value), &compact_sort_detail::less_erased<Value, LessFn>,
+						 &compact_sort_detail::swap_erased<Value>,
+						 static_cast<const void*>(std::addressof(less)));
+	}
 }
 
 template <std::contiguous_iterator It> void compact_sort(It first, It last)
@@ -63,11 +76,25 @@ void compact_stable_sort(It first, It last, Less&& less)
 		return;
 	}
 	using Value = std::remove_cv_t<std::iter_value_t<It>>;
-	using LessFn = std::remove_cvref_t<Less>;
-	compact_stable_sort_raw(
-		static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff), sizeof(Value),
-		&compact_sort_detail::less_erased<Value, LessFn>, &compact_sort_detail::swap_erased<Value>,
-		static_cast<const void*>(&less));
+	if constexpr (std::is_function_v<std::remove_reference_t<Less>>)
+	{
+		using FnPtr = std::decay_t<Less>;
+		FnPtr fn_ptr = &less;
+		compact_stable_sort_raw(static_cast<void*>(std::to_address(first)),
+								static_cast<std::size_t>(diff), sizeof(Value),
+								&compact_sort_detail::less_erased<Value, FnPtr>,
+								&compact_sort_detail::swap_erased<Value>,
+								static_cast<const void*>(&fn_ptr));
+	}
+	else
+	{
+		using LessFn = std::remove_cvref_t<Less>;
+		compact_stable_sort_raw(static_cast<void*>(std::to_address(first)),
+								static_cast<std::size_t>(diff), sizeof(Value),
+								&compact_sort_detail::less_erased<Value, LessFn>,
+								&compact_sort_detail::swap_erased<Value>,
+								static_cast<const void*>(std::addressof(less)));
+	}
 }
 
 template <std::contiguous_iterator It> void compact_stable_sort(It first, It last)

@@ -163,6 +163,10 @@ namespace
 
 CardDef make_face_card_def(const CardDef& base, const CardFaceDef& face)
 {
+	// Front-face-only mechanics (kicker_cost, kicked_effects, kicked_plus_counters,
+	// has_delve, has_convoke, escape_cost, flashback_cost, back_face) are
+	// intentionally omitted so back-face casts and transformed permanents never
+	// inherit front-face-only modifiers.
 	CardDef out;
 	out.id = base.id;
 	out.rarity = base.rarity;

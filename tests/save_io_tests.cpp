@@ -1248,3 +1248,64 @@ TEST_CASE("save v10 round-trips narrative, spire, locale, mood, and adaptive BGM
 	CHECK(recovered.active_mood_id == "ember_dusk");
 	CHECK_FALSE(recovered.adaptive_bgm_enabled);
 }
+
+
+TEST_CASE("save_campaign_save refuses to write through a symlinked .bak and stays atomic")
+{
+	const std::string temp_id = make_unique_test_pack_id("sbaklink");
+	ScopedCampaignSaveCleanup save_cleanup(temp_id);
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_id;
+
+	const std::filesystem::path primary_path = labrador::path_from_utf8(save_cleanup.primary_path());
+	const std::filesystem::path bak_path =
+		labrador::path_from_utf8(save_cleanup.primary_path() + ".bak");
+	const std::filesystem::path victim_path =
+		labrador::path_from_utf8(save_cleanup.primary_path() + ".victim");
+	struct VictimCleanup
+	{
+		std::filesystem::path p;
+		~VictimCleanup()
+		{
+			std::error_code ec;
+			std::filesystem::remove(p, ec);
+		}
+	} victim_cleanup{victim_path};
+
+	world::CampaignSave s1 = world::make_default_save(temp_pack);
+	s1.currency = 10;
+	game::save_campaign_save(s1);
+	world::CampaignSave s2 = s1;
+	s2.currency = 20;
+	game::save_campaign_save(s2); // primary is valid, .bak holds s1.
+
+	// Normal saves leave no temp files behind and remain loadable.
+	std::string warning;
+	CHECK(game::load_campaign_save(temp_pack, &warning).currency == 20);
+	CHECK(warning.empty());
+
+	const std::string sentinel = "do-not-touch";
+	{
+		std::ofstream out(victim_path, std::ios::binary | std::ios::trunc);
+		REQUIRE(out.is_open());
+		out << sentinel;
+	}
+	std::error_code ec;
+	std::filesystem::remove(bak_path, ec);
+	std::filesystem::create_symlink(victim_path, bak_path, ec);
+	if (ec)
+	{
+		MESSAGE("[SKIP-ENV] File symlink creation unavailable on this host: " << ec.message());
+		return;
+	}
+
+	world::CampaignSave s3 = s1;
+	s3.currency = 30;
+	CHECK_THROWS_AS(game::save_campaign_save(s3), std::runtime_error);
+
+	std::ifstream in(victim_path, std::ios::binary);
+	const std::string victim_after((std::istreambuf_iterator<char>(in)),
+								   std::istreambuf_iterator<char>());
+	CHECK(victim_after == sentinel);
+}

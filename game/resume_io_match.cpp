@@ -2117,7 +2117,7 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 
 	int max_instance_id_used = 0;
 	int max_stack_id_used = 0;
-	auto validate_target = [](const rules::Target& t, const std::string& field)
+	auto validate_target_shape = [](const rules::Target& t, const std::string& field)
 	{
 		switch (t.kind)
 		{
@@ -2147,6 +2147,22 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 										 std::to_string(t.id) + ").");
 			}
 			break;
+		}
+	};
+
+	auto validate_target = [&state, &validate_target_shape](const rules::Target& t,
+																	const std::string& field)
+	{
+		validate_target_shape(t, field);
+		if (t.kind == rules::TargetKind::permanent && t.id >= state.next_instance_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + field + "' permanent id " +
+									 std::to_string(t.id) + " is >= next_instance_id.");
+		}
+		if (t.kind == rules::TargetKind::stack_item && t.id >= state.next_stack_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + field + "' stack id " +
+									 std::to_string(t.id) + " is >= next_stack_id.");
 		}
 	};
 
@@ -2357,6 +2373,17 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 ".instance_id' duplicates instance_id " +
 									 std::to_string(perm.instance_id) + ".");
 		}
+		if (perm.transformed)
+		{
+			const rules::CardDef* base_def = world::find_card(pack, perm.card_id);
+			if (base_def == nullptr || !base_def->back_face.has_value() ||
+				base_def->multi_face_kind == rules::MultiFaceKind::adventure)
+			{
+				throw std::runtime_error("Resume snapshot field '" + prefix +
+										 ".transformed' is set on permanent '" + perm.card_id +
+										 "' which has no transformable back face.");
+			}
+		}
 		perm_ids.insert(perm.instance_id);
 		max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
 	}
@@ -2489,6 +2516,15 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 std::to_string(id) + ".");
 		}
 	}
+	if (!state.combat.attacker_ally_targets.empty() && state.phase != rules::Phase::combat_attackers &&
+		state.phase != rules::Phase::combat_blockers &&
+		state.phase != rules::Phase::combat_first_strike_damage &&
+		state.phase != rules::Phase::combat_damage)
+	{
+		throw std::runtime_error(
+			"Resume snapshot field 'match_state.combat.attacker_ally_targets' is only valid during a "
+			"combat phase.");
+	}
 	std::set<int> ally_target_attackers;
 	for (std::size_t i = 0; i < state.combat.attacker_ally_targets.size(); ++i)
 	{
@@ -2519,6 +2555,19 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			throw std::runtime_error(
 				"Resume snapshot field '" + prefix +
 				".ally_perm_id' references permanent not controlled by defending player.");
+		}
+		if (ally != nullptr)
+		{
+			const rules::CardDef* ally_def = world::find_card(pack, ally->card_id);
+			const rules::CardType ally_type =
+				(ally_def != nullptr && ally->transformed && ally_def->back_face.has_value())
+					? ally_def->back_face->type
+					: (ally_def != nullptr ? ally_def->type : rules::CardType::creature);
+			if (ally_def == nullptr || ally_type != rules::CardType::ally)
+			{
+				throw std::runtime_error("Resume snapshot field '" + prefix +
+										 ".ally_perm_id' references permanent that is not an Ally.");
+			}
 		}
 	}
 	std::set<int> blocked_ids;
@@ -2789,7 +2838,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_scry.cards' must not be empty.");
 		}
-		if (scry.after_source_permanent_id < 0)
+		if (scry.after_source_permanent_id < 0 ||
+			scry.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_scry.after_source_permanent_id' must "
@@ -2829,7 +2879,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 "a non-empty hand for player " +
 									 std::to_string(discard.player) + ".");
 		}
-		if (discard.after_source_permanent_id < 0)
+		if (discard.after_source_permanent_id < 0 ||
+			discard.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_discard.after_source_permanent_id' "
@@ -2867,7 +2918,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 				"Resume snapshot field 'match_state.pending_sacrifice' is unsatisfiable: player " +
 				std::to_string(sacrifice.player) + " controls no creature to sacrifice.");
 		}
-		if (sacrifice.after_source_permanent_id < 0)
+		if (sacrifice.after_source_permanent_id < 0 ||
+			sacrifice.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_sacrifice.after_source_permanent_id' "
@@ -2895,7 +2947,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 	{
 		const rules::PendingLandFetch& fetch = *fetch_ptr;
 		require_player_index(fetch.player, "match_state.pending_land_fetch.player");
-		if (fetch.after_source_permanent_id < 0)
+		if (fetch.after_source_permanent_id < 0 ||
+			fetch.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_land_fetch.after_source_permanent_id' "
@@ -2969,7 +3022,52 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 	{
 		const rules::MatchCommand& cmd = state.command_log[ci];
 		const std::string cprefix = "match_state.command_log[" + std::to_string(ci) + "]";
-		require_player_index(cmd.player, cprefix + ".player");
+		validate_match_command(cmd, cprefix);
+		if (cmd.command_seq >= state.next_command_seq)
+		{
+			throw std::runtime_error("Resume snapshot field '" + cprefix +
+									 ".command_seq' must be < match_state.next_command_seq.");
+		}
+		for (const int aid : cmd.attacker_ids)
+		{
+			if (aid <= 0 || aid >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".attacker_ids' has out-of-bounds permanent id.");
+			}
+		}
+		for (const int bid : cmd.ordered_blocker_ids)
+		{
+			if (bid <= 0 || bid >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".ordered_blocker_ids' has out-of-bounds permanent id.");
+			}
+		}
+		if (cmd.permanent_id < 0 || cmd.permanent_id >= state.next_instance_id ||
+			cmd.secondary_permanent_id < 0 || cmd.secondary_permanent_id >= state.next_instance_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + cprefix +
+									 "' has out-of-bounds permanent id.");
+		}
+		for (const rules::AttackerTarget& at : cmd.attacker_ally_targets)
+		{
+			if (at.attacker_id <= 0 || at.attacker_id >= state.next_instance_id ||
+				at.ally_perm_id < 0 || at.ally_perm_id >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".attacker_ally_targets' has out-of-bounds permanent id.");
+			}
+		}
+		for (const rules::BlockAssignment& blk : cmd.blocks)
+		{
+			if (blk.attacker_id <= 0 || blk.attacker_id >= state.next_instance_id ||
+				blk.blocker_id <= 0 || blk.blocker_id >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".blocks' has out-of-bounds permanent id.");
+			}
+		}
 		validate_target(cmd.target, cprefix + ".target");
 		validate_target(cmd.cast_options.target, cprefix + ".cast_options.target");
 		validate_target(cmd.cast_options.secondary_target,

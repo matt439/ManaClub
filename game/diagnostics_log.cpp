@@ -509,7 +509,10 @@ namespace
 									const std::vector<RedactionRule>& rules)
 	{
 		std::string entry;
-		entry.reserve(message.size() + pack_id.size() + 48u);
+		// Each sanitized field is capped at max_diagnostic_line_bytes; never reserve based on the
+		// raw (potentially enormous) input length.
+		entry.reserve(std::min<std::size_t>(message.size(), max_diagnostic_line_bytes) +
+						std::min<std::size_t>(pack_id.size(), max_diagnostic_line_bytes) + tag.size() + 48u);
 		entry.push_back('[');
 		entry.append(format_utc_timestamp());
 		entry.append("] [");

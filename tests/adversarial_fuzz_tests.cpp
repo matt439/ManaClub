@@ -427,7 +427,7 @@ TEST_CASE("Adversarial campaign saves fail cleanly or sanitize to valid invarian
 		R"({"schema_version":-1,"pack_id":"demo"})",
 		R"({"schema_version":2147483647,"pack_id":"demo"})",
 		R"({"schema_version":-2147483648,"pack_id":"demo"})",
-		R"({"schema_version":10,"pack_id":"demo"})",
+		R"({"schema_version":11,"pack_id":"demo"})",
 		R"({"schema_version":"9","pack_id":"demo"})",
 		R"({"schema_version":8,"pack_id":"demo","master_league_tier":1})",
 		R"({"schema_version":9,"pack_id":"../demo","unknown_key":1})",

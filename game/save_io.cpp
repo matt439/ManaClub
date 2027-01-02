@@ -737,7 +737,12 @@ namespace
 		}
 
 		const std::string bak_path = codec::backup_path_for(path);
-		labrador::write_json_file(bak_path.c_str(), existing_text);
+		if (codec::is_symlink_entry(labrador::path_from_utf8(bak_path)))
+		{
+			throw std::runtime_error("Save backup path '" + bak_path +
+									 "' is a symlink or reparse point; refusing to write.");
+		}
+		fs_hardening::write_json_file_atomic_hardened(bak_path, existing_text);
 	}
 } // namespace
 
@@ -963,7 +968,7 @@ void save_campaign_save(const world::CampaignSave& save)
 	const std::string json = serialize_campaign_save(save);
 	codec::check_json_depth_and_size(json, path, max_save_json_bytes, max_save_json_nesting_depth);
 	rotate_verified_save_backup(path, save.pack_id);
-	labrador::write_json_file(path.c_str(), json);
+	fs_hardening::write_json_file_atomic_hardened(path, json);
 	labrador::sync_user_save_directory();
 }
 } // namespace manaclub::game

@@ -275,37 +275,11 @@ namespace
 	}
 } // namespace
 
-std::string spire_run_path(std::string_view pack_id)
+namespace
 {
-	if (!world::is_valid_slug(pack_id))
-	{
-		throw std::runtime_error("Invalid spire_run pack_id '" + std::string(pack_id) +
-								 "': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
-								 std::to_string(world::max_slug_length) + " chars).");
-	}
-	const std::string dir = labrador::user_save_directory("ManaClub");
-	return dir + "spire_run_" + std::string(pack_id) + ".json";
-}
-
-std::string serialize_spire_run(const world::SpireRunState& run)
-{
-	labrador::JsonWriter writer(false);
-	writer.begin_object();
-	codec::write_fields<SpireRunStateSchema>(writer, run, current_spire_run_schema_version,
-											 current_spire_run_schema_version);
-	writer.end_object();
-	return writer.finish();
-}
-
-world::SpireRunState parse_spire_run(std::string_view json, std::string_view source_name)
-{
-	codec::check_json_depth_and_size(json, source_name, max_spire_run_json_bytes,
-									 max_spire_run_json_nesting_depth);
-	const labrador::JsonDocument doc = labrador::parse_json(json, std::string(source_name));
-	return parse_spire_root(doc.root());
-}
-
-void validate_spire_run(const world::SpireRunState& run, const world::PackData& pack)
+// Pack-independent invariants: safe to enforce before writing or rotating a backup, when
+// the caller has no PackData handy.
+void validate_spire_run_invariants(const world::SpireRunState& run)
 {
 	if (run.schema_version != current_spire_run_schema_version)
 	{
@@ -313,10 +287,10 @@ void validate_spire_run(const world::SpireRunState& run, const world::PackData& 
 								 std::to_string(run.schema_version) + " (expected " +
 								 std::to_string(current_spire_run_schema_version) + ").");
 	}
-	if (run.pack_id != pack.id)
+	if (!world::is_valid_slug(run.pack_id))
 	{
-		throw std::runtime_error("Spire run field 'pack_id' is '" + run.pack_id +
-								 "', which does not match active pack '" + pack.id + "'.");
+		throw std::runtime_error("Spire run field 'pack_id' '" + run.pack_id +
+											 "' is not a valid slug.");
 	}
 	if (run.total_floors < 1 || run.total_floors > k_max_spire_floors)
 	{
@@ -401,6 +375,47 @@ void validate_spire_run(const world::SpireRunState& run, const world::PackData& 
 										 std::to_string(j) + "]' out of range.");
 			}
 		}
+	}
+}
+} // namespace
+
+std::string spire_run_path(std::string_view pack_id)
+{
+	if (!world::is_valid_slug(pack_id))
+	{
+		throw std::runtime_error("Invalid spire_run pack_id '" + std::string(pack_id) +
+								 "': must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+								 std::to_string(world::max_slug_length) + " chars).");
+	}
+	const std::string dir = labrador::user_save_directory("ManaClub");
+	return dir + "spire_run_" + std::string(pack_id) + ".json";
+}
+
+std::string serialize_spire_run(const world::SpireRunState& run)
+{
+	labrador::JsonWriter writer(false);
+	writer.begin_object();
+	codec::write_fields<SpireRunStateSchema>(writer, run, current_spire_run_schema_version,
+											 current_spire_run_schema_version);
+	writer.end_object();
+	return writer.finish();
+}
+
+world::SpireRunState parse_spire_run(std::string_view json, std::string_view source_name)
+{
+	codec::check_json_depth_and_size(json, source_name, max_spire_run_json_bytes,
+									 max_spire_run_json_nesting_depth);
+	const labrador::JsonDocument doc = labrador::parse_json(json, std::string(source_name));
+	return parse_spire_root(doc.root());
+}
+
+void validate_spire_run(const world::SpireRunState& run, const world::PackData& pack)
+{
+	validate_spire_run_invariants(run);
+	if (run.pack_id != pack.id)
+	{
+		throw std::runtime_error("Spire run field 'pack_id' is '" + run.pack_id +
+								 "', which does not match active pack '" + pack.id + "'.");
 	}
 	validate_spire_card_list(pack, run.deck_cards, "deck_cards");
 	validate_spire_card_list(pack, run.reward_card_choices, "reward_card_choices");
@@ -501,6 +516,8 @@ void save_spire_run(const world::SpireRunState& run)
 	const std::string json = serialize_spire_run(run);
 	codec::check_json_depth_and_size(json, path, max_spire_run_json_bytes,
 									 max_spire_run_json_nesting_depth);
+	// Refuse to persist (or rotate a backup for) a structurally invalid run.
+	validate_spire_run_invariants(run);
 	rotate_verified_spire_backup(path, run.pack_id);
 	fs_hardening::write_json_file_atomic_hardened(path, json);
 	labrador::sync_user_save_directory();

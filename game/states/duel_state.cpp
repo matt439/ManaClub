@@ -424,16 +424,6 @@ namespace manaclub::game
 			return result;
 		}
 
-		bool effective_tap_released(const PointerSnapshot& ptr, bool tap_only_mode) noexcept
-		{
-			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
-		}
-
-		labrador::Vector2F effective_tap_pos(const PointerSnapshot& ptr) noexcept
-		{
-			return ptr.tap_released ? ptr.pos : ptr.press_pos;
-		}
-
 		rules::DuelModifier single_legacy_duel_modifier(rules::ModifierFlags flags) noexcept
 		{
 			if (flags.count() != 1)
@@ -11076,7 +11066,7 @@ namespace manaclub::game
 		const DuelModalKind top_modal = this->modals_.top_kind();
 		const bool tap_only_mode = this->session_->save.tap_only_mode;
 		const bool tap_rel = effective_tap_released(ptr, tap_only_mode);
-		const labrador::Vector2F tap_pos = effective_tap_pos(ptr);
+		const labrador::Vector2F tap_pos = effective_tap_pos(ptr, tap_only_mode);
 
 		// Press-and-hold on PEEK button temporarily collapses the active choice modal.
 		if (!right_handled && !consumed_peek_release &&

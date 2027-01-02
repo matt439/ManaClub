@@ -15,6 +15,7 @@
 #else
 #include "engine/app/content_root.h"
 #include "engine/core/file_path.h"
+#include "game/json_codec.h"
 
 #include <algorithm>
 #include <atomic>
@@ -327,6 +328,31 @@ EM_JS(int, manaclub_bridge_request_import_save_json,
 		return -1;
 	}
 	const limit = max_bytes > 0 ? max_bytes : 0;
+	const toWellFormedText = function (raw) {
+		if (typeof raw.toWellFormed === 'function') {
+			return raw.toWellFormed();
+		}
+		let out = '';
+		let start = 0;
+		for (let i = 0; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			if (code >= 0xD800 && code <= 0xDBFF) {
+				if (i + 1 < raw.length) {
+					const next = raw.charCodeAt(i + 1);
+					if (next >= 0xDC00 && next <= 0xDFFF) {
+						i += 1;
+						continue;
+					}
+				}
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			} else if (code >= 0xDC00 && code <= 0xDFFF) {
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			}
+		}
+		return start === 0 ? raw : out + raw.slice(start);
+	};
 	const deliver = function (text) {
 		if (typeof text !== 'string' || !on_done) {
 			return false;
@@ -335,7 +361,8 @@ EM_JS(int, manaclub_bridge_request_import_save_json,
 			console.error('Imported save JSON exceeds byte limit:', text.length, '>', limit);
 			return false;
 		}
-		const utf8Bytes = lengthBytesUTF8(text);
+		const cleanText = toWellFormedText(text);
+		const utf8Bytes = lengthBytesUTF8(cleanText);
 		if (utf8Bytes > limit) {
 			console.error('Imported save JSON exceeds byte limit:', utf8Bytes, '>', limit);
 			return false;
@@ -345,9 +372,9 @@ EM_JS(int, manaclub_bridge_request_import_save_json,
 		if (!ptr) {
 			return false;
 		}
-		stringToUTF8(text, ptr, allocBytes);
+		const written = stringToUTF8(cleanText, ptr, allocBytes);
 		try {
-			getWasmTableEntry(on_done)(ptr, utf8Bytes);
+			getWasmTableEntry(on_done)(ptr, written);
 		} finally {
 			_free(ptr);
 		}
@@ -383,6 +410,31 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 		return -1;
 	}
 	const limit = max_bytes > 0 ? max_bytes : 0;
+	const toWellFormedText = function (raw) {
+		if (typeof raw.toWellFormed === 'function') {
+			return raw.toWellFormed();
+		}
+		let out = '';
+		let start = 0;
+		for (let i = 0; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			if (code >= 0xD800 && code <= 0xDBFF) {
+				if (i + 1 < raw.length) {
+					const next = raw.charCodeAt(i + 1);
+					if (next >= 0xDC00 && next <= 0xDFFF) {
+						i += 1;
+						continue;
+					}
+				}
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			} else if (code >= 0xDC00 && code <= 0xDFFF) {
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			}
+		}
+		return start === 0 ? raw : out + raw.slice(start);
+	};
 	const deliver = function (text) {
 		if (typeof text !== 'string' || !on_done) {
 			return false;
@@ -391,7 +443,8 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 			console.error('Pasted text exceeds byte limit:', text.length, '>', limit);
 			return false;
 		}
-		const utf8Bytes = lengthBytesUTF8(text);
+		const cleanText = toWellFormedText(text);
+		const utf8Bytes = lengthBytesUTF8(cleanText);
 		if (utf8Bytes > limit) {
 			console.error('Pasted text exceeds byte limit:', utf8Bytes, '>', limit);
 			return false;
@@ -401,9 +454,9 @@ EM_JS(int, manaclub_bridge_request_paste_text,
 		if (!ptr) {
 			return false;
 		}
-		stringToUTF8(text, ptr, allocBytes);
+		const written = stringToUTF8(cleanText, ptr, allocBytes);
 		try {
-			getWasmTableEntry(on_done)(ptr, utf8Bytes);
+			getWasmTableEntry(on_done)(ptr, written);
 		} finally {
 			_free(ptr);
 		}
@@ -471,6 +524,31 @@ EM_JS(int, manaclub_bridge_poll_pack_zip, (char* out_buf, int out_cap), {
 		}
 		return true;
 	};
+	const toWellFormedText = function (raw) {
+		if (typeof raw.toWellFormed === "function") {
+			return raw.toWellFormed();
+		}
+		let out = "";
+		let start = 0;
+		for (let i = 0; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			if (code >= 0xD800 && code <= 0xDBFF) {
+				if (i + 1 < raw.length) {
+					const next = raw.charCodeAt(i + 1);
+					if (next >= 0xDC00 && next <= 0xDFFF) {
+						i += 1;
+						continue;
+					}
+				}
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			} else if (code >= 0xDC00 && code <= 0xDFFF) {
+				out += raw.slice(start, i) + String.fromCharCode(0xFFFD);
+				start = i + 1;
+			}
+		}
+		return start === 0 ? raw : out + raw.slice(start);
+	};
 	let body = "";
 	if (evt.ok) {
 		if (!isValidStagedDir(evt.stagedDir)) {
@@ -482,7 +560,7 @@ EM_JS(int, manaclub_bridge_poll_pack_zip, (char* out_buf, int out_cap), {
 			}
 		}
 	} else {
-		const rawErr = String(evt.error || "Pack ZIP import failed.");
+		const rawErr = toWellFormedText(String(evt.error || "Pack ZIP import failed."));
 		let cleanErr = "";
 		for (let i = 0; i < rawErr.length; i += 1) {
 			const code = rawErr.charCodeAt(i);
@@ -490,26 +568,8 @@ EM_JS(int, manaclub_bridge_poll_pack_zip, (char* out_buf, int out_cap), {
 		}
 		body = (evt.announced === true ? "A" : "E") + cleanErr;
 	}
-	const maxBytes = out_cap - 1;
-	if (lengthBytesUTF8(body) > maxBytes) {
-		let acc = 0;
-		let cut = 0;
-		while (cut < body.length) {
-			const cp = body.codePointAt(cut);
-			const step = cp > 0xFFFF ? 2 : 1;
-			const charBytes = cp <= 0x7F ? 1 : (cp <= 0x7FF ? 2 : (cp <= 0xFFFF ? 3 : 4));
-			if (acc + charBytes > maxBytes) {
-				break;
-			}
-			acc += charBytes;
-			cut += step;
-		}
-		body = body.slice(0, cut);
-	}
 	// Write directly into caller-owned memory so heap OOM cannot drop dequeued events.
-	const written = lengthBytesUTF8(body);
-	stringToUTF8(body, out_buf, out_cap);
-	return written;
+	return stringToUTF8(body, out_buf, out_cap);
 });
 #else
 namespace
@@ -716,10 +776,16 @@ namespace
 	};
 
 	DirCheckStatus inspect_directory_nofollow(
-		const std::filesystem::path& dir,
+		const std::filesystem::path& raw_dir,
 		std::string_view label,
 		std::string& out_error)
 	{
+		const std::filesystem::path dir =
+			manaclub::game::codec::normalize_path_for_symlink_check(raw_dir);
+		if (dir.empty())
+		{
+			return DirCheckStatus::not_found;
+		}
 		std::error_code ec;
 		const std::filesystem::file_status st = std::filesystem::symlink_status(dir, ec);
 		if (ec)
@@ -775,10 +841,16 @@ namespace
 	};
 
 	TargetCheckStatus inspect_target_file_nofollow(
-		const std::filesystem::path& path,
+		const std::filesystem::path& raw_path,
 		std::string_view dir_label,
 		std::string& out_error)
 	{
+		const std::filesystem::path path =
+			manaclub::game::codec::normalize_path_for_symlink_check(raw_path);
+		if (path.empty())
+		{
+			return TargetCheckStatus::not_found;
+		}
 		std::error_code ec;
 		const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
 		if (ec)
@@ -1249,19 +1321,28 @@ namespace
 			set_status(out_status, std::string("Could not resolve save directory: ") + err.what());
 			return std::nullopt;
 		}
-		const std::optional<std::filesystem::path> save_dir = utf8_to_path(save_dir_utf8);
-		if (!save_dir.has_value())
+		const std::optional<std::filesystem::path> raw_save_dir =
+			utf8_to_path(manaclub::game::codec::trim_trailing_separators(save_dir_utf8));
+		if (!raw_save_dir.has_value() || raw_save_dir->empty())
+		{
+			set_status(out_status, "Could not convert save directory path.");
+			return std::nullopt;
+		}
+		const std::filesystem::path save_dir =
+			manaclub::game::codec::normalize_path_for_symlink_check(*raw_save_dir);
+		if (save_dir.empty())
 		{
 			set_status(out_status, "Could not convert save directory path.");
 			return std::nullopt;
 		}
 		std::string dir_err;
-		if (inspect_directory_nofollow(*save_dir, "Save", dir_err) == DirCheckStatus::error)
+		if (inspect_directory_nofollow(save_dir, "Save", dir_err) == DirCheckStatus::error)
 		{
 			set_status(out_status, dir_err);
 			return std::nullopt;
 		}
-		const std::filesystem::path target_dir = *save_dir / subdir_name;
+		const std::filesystem::path target_dir =
+			manaclub::game::codec::normalize_path_for_symlink_check(save_dir / subdir_name);
 		if (inspect_directory_nofollow(target_dir, label, dir_err) == DirCheckStatus::error)
 		{
 			set_status(out_status, dir_err);

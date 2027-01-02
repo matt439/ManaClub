@@ -211,13 +211,6 @@ namespace manaclub::game
 				 !npc.rematch_deck_id.empty());
 		}
 
-		bool effective_tap_released(
-			const PointerSnapshot& ptr,
-			bool tap_only_mode) noexcept
-		{
-			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
-		}
-
 		int effective_npc_reward(
 			int base_reward,
 			bool rematch_mode,

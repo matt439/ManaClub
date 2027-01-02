@@ -314,6 +314,69 @@ namespace manaclub::game
 			return path.lexically_normal();
 		}
 
+		bool has_dot_or_dotdot_component(const std::filesystem::path& path)
+		{
+			for (const std::filesystem::path& part : path)
+			{
+				if (part == "." || part == "..")
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool has_symlink_diverging_component(
+			const std::filesystem::path& reference_dir,
+			const std::filesystem::path& candidate_dir)
+		{
+			std::error_code ec;
+			const std::filesystem::path ref_abs = std::filesystem::absolute(reference_dir, ec);
+			if (ec)
+			{
+				return true;
+			}
+			const std::filesystem::path cand_abs = std::filesystem::absolute(candidate_dir, ec);
+			if (ec)
+			{
+				return true;
+			}
+
+			auto r_it = ref_abs.begin();
+			auto c_it = cand_abs.begin();
+			std::filesystem::path current;
+			while (r_it != ref_abs.end() && c_it != cand_abs.end() && *r_it == *c_it)
+			{
+				current /= *c_it;
+				++r_it;
+				++c_it;
+			}
+
+			const std::filesystem::path cand_root_name = cand_abs.root_name();
+			for (; c_it != cand_abs.end(); ++c_it)
+			{
+				if (c_it->empty())
+				{
+					continue;
+				}
+				current /= *c_it;
+				if (!cand_root_name.empty() && current == cand_root_name)
+				{
+					continue;
+				}
+				const std::filesystem::path check_path =
+					codec::normalize_path_for_symlink_check(current);
+				std::error_code st_ec;
+				const std::filesystem::file_status st =
+					std::filesystem::symlink_status(check_path, st_ec);
+				if (st_ec || is_symlink_or_junction(check_path, st))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		bool is_path_contained_in(
 			const std::filesystem::path& root,
 			const std::filesystem::path& candidate,
@@ -1100,9 +1163,57 @@ namespace manaclub::game
 				return fail_result("Packs root path is not a directory: " + packs_root);
 			}
 
+			if (has_dot_or_dotdot_component(stage_path))
+			{
+				return fail_result(
+					"Staged pack directory must be a dot-prefixed direct child of packs root.");
+			}
+			const std::filesystem::path stage_leaf = stage_path.filename();
+			const std::string stage_name = path_to_utf8_safe(stage_leaf);
+			if (stage_name.empty() || stage_name == "." || stage_name == ".." ||
+				stage_name.front() != '.')
+			{
+				return fail_result(
+					"Staged pack directory must be a dot-prefixed direct child of packs root.");
+			}
+
+			const std::filesystem::path stage_parent = stage_path.parent_path();
+			const std::filesystem::path stage_parent_check = stage_parent.empty()
+				? std::filesystem::path(".")
+				: codec::normalize_path_for_symlink_check(stage_parent);
+			ec.clear();
+			const std::filesystem::file_status stage_parent_st =
+				std::filesystem::symlink_status(stage_parent_check, ec);
+			if (ec && ec != std::errc::no_such_file_or_directory)
+			{
+				return fail_result(
+					"Failed to inspect staged pack parent directory '" + staging_dir +
+					"': " + ec.message());
+			}
+			if (is_not_found_error(ec, stage_parent_st) ||
+				stage_parent_st.type() != std::filesystem::file_type::directory)
+			{
+				return fail_result(
+					"Staged pack directory must be a dot-prefixed direct child of packs root.");
+			}
+			if (is_symlink_or_junction(stage_parent_check, stage_parent_st) ||
+				has_symlink_diverging_component(root_path, stage_parent_check))
+			{
+				return fail_result(
+					"Staged pack directory parent must not be or traverse a symlink or junction.");
+			}
+			const std::filesystem::path canon_root = resolve_canonical_like(root_path);
+			const std::filesystem::path canon_parent = resolve_canonical_like(stage_parent_check);
+			if (canon_parent != canon_root)
+			{
+				return fail_result(
+					"Staged pack directory must be a dot-prefixed direct child of packs root.");
+			}
+
+			const std::filesystem::path direct_stage_path = root_path / stage_leaf;
 			ec.clear();
 			const std::filesystem::file_status stage_st =
-				std::filesystem::symlink_status(stage_path, ec);
+				std::filesystem::symlink_status(direct_stage_path, ec);
 			if (ec && ec != std::errc::no_such_file_or_directory)
 			{
 				return fail_result(
@@ -1113,7 +1224,7 @@ namespace manaclub::game
 			{
 				return fail_result("Staged pack directory not found: " + staging_dir);
 			}
-			if (is_symlink_or_junction(stage_path, stage_st))
+			if (is_symlink_or_junction(direct_stage_path, stage_st))
 			{
 				return fail_result("Staged pack directory must not be a symlink or junction.");
 			}
@@ -1121,15 +1232,17 @@ namespace manaclub::game
 			{
 				return fail_result("Staged pack path is not a directory: " + staging_dir);
 			}
-			const std::string stage_name = path_to_utf8_safe(stage_path.filename());
-			if (stage_name.empty() || stage_name.front() != '.' ||
-				!is_path_contained_in(root_path, stage_path, true))
+			const std::filesystem::path canon_stage = resolve_canonical_like(direct_stage_path);
+			const std::string canon_stage_name = path_to_utf8_safe(canon_stage.filename());
+			if (canon_stage_name.empty() || canon_stage_name == "." ||
+				canon_stage_name == ".." || canon_stage_name.front() != '.' ||
+				!is_path_contained_in(root_path, direct_stage_path, true))
 			{
 				return fail_result(
 					"Staged pack directory must be a dot-prefixed direct child of packs root.");
 			}
 
-			DirCleanupGuard stage_guard{ stage_path, true };
+			DirCleanupGuard stage_guard{ direct_stage_path, true };
 			if (out_took_ownership != nullptr)
 			{
 				*out_took_ownership = true;
@@ -1142,7 +1255,7 @@ namespace manaclub::game
 
 			ec.clear();
 			std::filesystem::recursive_directory_iterator it(
-				stage_path, std::filesystem::directory_options::none, ec);
+				direct_stage_path, std::filesystem::directory_options::none, ec);
 			std::filesystem::recursive_directory_iterator end;
 			if (ec)
 			{
@@ -1169,7 +1282,7 @@ namespace manaclub::game
 
 				std::error_code rel_ec;
 				const std::filesystem::path rel_fs =
-					std::filesystem::relative(entry_path, stage_path, rel_ec);
+					std::filesystem::relative(entry_path, direct_stage_path, rel_ec);
 				if (rel_ec || rel_fs.empty())
 				{
 					return fail_result("Failed to resolve relative path in staged pack.");
@@ -1277,7 +1390,7 @@ namespace manaclub::game
 			world::PackData pack;
 			try
 			{
-				pack = load_pack_from_directory(path_to_utf8_safe(stage_path));
+				pack = load_pack_from_directory(path_to_utf8_safe(direct_stage_path));
 				world::validate_pack(pack);
 			}
 			catch (const std::exception& err)
@@ -1384,7 +1497,7 @@ namespace manaclub::game
 			}
 
 			ec.clear();
-			std::filesystem::rename(stage_path, target_dir, ec);
+			std::filesystem::rename(direct_stage_path, target_dir, ec);
 			if (ec)
 			{
 				const std::string rename_err = ec.message();

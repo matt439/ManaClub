@@ -1,16 +1,18 @@
 #include "game/session_model.h"
 
-#include "engine/core/file_path.h"
 #include "engine/input/keyboard.h"
+#include "game/json_codec.h"
 #include "game/save_io.h"
 #include "world/puzzle.h"
 
 #include <algorithm>
+#include <array>
 #include <exception>
-#include <filesystem>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -218,6 +220,34 @@ namespace manaclub::game
 			}
 			candidates.push_back(info);
 		}
+
+		std::optional<std::string> read_optional_persisted_active_pack_id()
+		{
+			const std::string persisted_path = persisted_active_pack_path();
+			const std::optional<labrador::JsonDocument> doc =
+				codec::read_optional_json_file_bounded(
+					persisted_path,
+					max_pack_json_bytes,
+					max_json_nesting_depth,
+					true);
+			if (!doc.has_value())
+			{
+				return std::nullopt;
+			}
+			const labrador::JsonValue root = doc->root();
+			constexpr std::array<std::string_view, 1> allowed = { "active_pack" };
+			root.reject_unknown_keys(allowed);
+
+			const std::string active_pack = root.identifier("active_pack");
+			if (!world::is_valid_slug(active_pack))
+			{
+				throw std::runtime_error(
+					root.where() + " field 'active_pack' value '" + active_pack +
+					"' must be a valid ASCII slug ([a-z0-9_-]+, 1.." +
+					std::to_string(world::max_slug_length) + " chars).");
+			}
+			return active_pack;
+		}
 	}
 
 	void SessionModel::init(
@@ -244,14 +274,12 @@ namespace manaclub::game
 		{
 			try
 			{
-				std::error_code ec;
-				const std::string persisted_path = persisted_active_pack_path();
-				const std::filesystem::file_status st =
-					std::filesystem::symlink_status(labrador::path_from_utf8(persisted_path), ec);
-				if (!ec && st.type() != std::filesystem::file_type::not_found)
+				std::optional<std::string> persisted_id =
+					read_optional_persisted_active_pack_id();
+				if (persisted_id.has_value())
 				{
 					read_persisted_attempted = true;
-					requested_pack_id = read_persisted_active_pack_id();
+					requested_pack_id = std::move(*persisted_id);
 				}
 			}
 			catch (const std::exception& err)
@@ -351,7 +379,14 @@ namespace manaclub::game
 		{
 			try
 			{
-				next_pack = load_pack_from_directory(candidate->dir);
+				world::PackData candidate_pack = load_pack_from_directory(candidate->dir);
+				if (candidate_pack.id != candidate->id)
+				{
+					throw std::runtime_error(
+						"pack manifest id '" + candidate_pack.id +
+						"' does not match expected id '" + candidate->id + "'");
+				}
+				next_pack = std::move(candidate_pack);
 				loaded_dir = candidate->dir;
 				loaded_ok = true;
 				break;
@@ -443,6 +478,16 @@ namespace manaclub::game
 			return false;
 		}
 
+		const std::string& expected_pack_id =
+			!this->active_pack_id.empty() ? this->active_pack_id : this->pack.id;
+		if (!expected_pack_id.empty() && next_pack.id != expected_pack_id)
+		{
+			this->set_warning(
+				"Reload failed: pack manifest id '" + next_pack.id +
+				"' does not match active pack '" + expected_pack_id + "'.");
+			return false;
+		}
+
 		world::CampaignSave next_save = this->save;
 		try
 		{
@@ -455,19 +500,7 @@ namespace manaclub::game
 		}
 
 		std::string warnings;
-		bool next_has_save = this->has_existing_save;
-		if (this->enable_saves)
-		{
-			try
-			{
-				next_has_save = campaign_save_exists(next_pack.id);
-			}
-			catch (const std::exception& err)
-			{
-				this->set_warning("Reload save check failed: " + std::string(err.what()));
-				return false;
-			}
-		}
+		const bool next_has_save = this->enable_saves ? this->has_existing_save : false;
 		const bool next_has_resume =
 			probe_resume_for_pack(next_pack, this->enable_saves, warnings);
 
@@ -575,6 +608,15 @@ namespace manaclub::game
 		{
 			const std::string msg =
 				"Failed to load pack '" + pack_id + "': " + err.what();
+			this->set_warning(msg);
+			throw std::runtime_error(msg);
+		}
+
+		if (next_pack.id != pack_id)
+		{
+			const std::string msg =
+				"Failed to load pack '" + pack_id + "': pack manifest id '" +
+				next_pack.id + "' does not match expected id '" + pack_id + "'.";
 			this->set_warning(msg);
 			throw std::runtime_error(msg);
 		}
@@ -761,11 +803,16 @@ namespace manaclub::game
 		this->has_existing_save = false;
 		this->victory_shown_this_session = false;
 		this->last_lost_npc_id.clear();
-		if (this->enable_saves)
+		try
 		{
-			clear_resume_snapshot(this->pack.id);
+			this->clear_resume();
 		}
-		this->has_resume_snapshot = false;
+		catch (const std::exception& err)
+		{
+			this->refresh_resume_availability();
+			this->append_warning(
+				"Failed to clear previous resume snapshot: " + std::string(err.what()));
+		}
 	}
 
 	UiInputSnapshot SessionModel::poll_ui_input(

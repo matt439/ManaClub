@@ -6611,7 +6611,25 @@ TEST_CASE("F022 resume_io v4 round-trips and validates source_card_id and is_spe
 
 	SUBCASE("PendingSacrifice round-trips emblem source_card_id with is_spell=false")
 	{
+		std::string creature_id;
+		for (const auto& c : pack.cards)
+		{
+			if (c.type == rules::CardType::creature)
+			{
+				creature_id = c.id;
+				break;
+			}
+		}
+		REQUIRE_FALSE(creature_id.empty());
+
 		game::ResumeSnapshot snap = make_base_snap();
+		rules::Permanent opp_creature;
+		opp_creature.instance_id = 1;
+		opp_creature.card_id = creature_id;
+		opp_creature.controller = 1;
+		snap.match_state->battlefield.push_back(std::move(opp_creature));
+		snap.match_state->next_instance_id = 2;
+
 		rules::PendingSacrifice sac;
 		sac.player = 1;
 		sac.remaining = 1;

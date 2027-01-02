@@ -872,10 +872,95 @@ namespace manaclub::game
 			}
 			return bank;
 		}
+
+		struct RecoveryRetryEntry
+		{
+			const AudioManager* owner = nullptr;
+			BgmTrack track = BgmTrack::none;
+			labrador::AudioResources::MusicHandle override_handle;
+			const labrador::MusicStream* stream = nullptr;
+		};
+
+		std::vector<RecoveryRetryEntry>& recovery_retries() noexcept
+		{
+			static std::vector<RecoveryRetryEntry> entries;
+			return entries;
+		}
+
+		void clear_recovery_retry(const AudioManager* owner) noexcept
+		{
+			std::vector<RecoveryRetryEntry>& entries = recovery_retries();
+			entries.erase(
+				std::remove_if(
+					entries.begin(),
+					entries.end(),
+					[owner](const RecoveryRetryEntry& entry) noexcept
+					{
+						return entry.owner == owner;
+					}),
+				entries.end());
+		}
+
+		bool has_recovery_retry(
+			const AudioManager* owner,
+			BgmTrack track,
+			labrador::AudioResources::MusicHandle override_handle,
+			const labrador::MusicStream* stream) noexcept
+		{
+			const std::vector<RecoveryRetryEntry>& entries = recovery_retries();
+			for (const RecoveryRetryEntry& entry : entries)
+			{
+				if (entry.owner == owner &&
+					entry.track == track &&
+					entry.override_handle == override_handle &&
+					entry.stream == stream)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		void mark_recovery_retry(
+			const AudioManager* owner,
+			BgmTrack track,
+			labrador::AudioResources::MusicHandle override_handle,
+			const labrador::MusicStream* stream)
+		{
+			std::vector<RecoveryRetryEntry>& entries = recovery_retries();
+			for (RecoveryRetryEntry& entry : entries)
+			{
+				if (entry.owner == owner)
+				{
+					entry.track = track;
+					entry.override_handle = override_handle;
+					entry.stream = stream;
+					return;
+				}
+			}
+			entries.push_back(RecoveryRetryEntry{ owner, track, override_handle, stream });
+		}
+
+		bool is_stream_playing(labrador::MusicStream* stream) noexcept
+		{
+			if (stream == nullptr || !stream->audible())
+			{
+				return false;
+			}
+			try
+			{
+				return stream->state() == labrador::SoundState::playing;
+			}
+			catch (...)
+			{
+				return false;
+			}
+		}
 	}
 
 	void AudioManager::init(labrador::AudioDevice* device, labrador::AudioResources* resources)
 	{
+		clear_recovery_retry(this);
 		this->device_ = nullptr;
 		this->resources_ = nullptr;
 		this->bank_handle_ = {};
@@ -1011,7 +1096,17 @@ namespace manaclub::game
 			{
 				this->fading_out_.override_handle = prev_fade_handle;
 			}
+			// Do not let a newly bound (stopped) handle retroactively attach to an
+			// in-flight fade-out slot that had no resolved stream before binding.
+			if (!this->fading_out_.is_empty() && !prev_fade_handle.valid())
+			{
+				this->fading_out_ = {};
+				this->fade_out_progress_ = 0.0f;
+				this->fade_out_gain_ = 0.0f;
+			}
 		}
+
+		clear_recovery_retry(this);
 
 		if (this->unlocked_ && !this->desired_.is_empty())
 		{
@@ -1276,15 +1371,64 @@ namespace manaclub::game
 			}
 		}
 
-		if (!this->active_.is_empty() && this->active_progress_ < 1.0f)
+		if (!this->active_.is_empty())
 		{
-			this->active_progress_ = std::min(1.0f, this->active_progress_ + step);
-			this->active_gain_ = equal_power_gain(this->active_progress_);
 			labrador::MusicStream* in_stream = this->selection_stream(this->active_);
+			bool restart_failed = false;
 			if (in_stream != nullptr && in_stream->audible())
 			{
+				labrador::SoundState stream_state = labrador::SoundState::paused;
+				try
+				{
+					stream_state = in_stream->state();
+				}
+				catch (...)
+				{
+					stream_state = labrador::SoundState::paused;
+				}
+				if (stream_state == labrador::SoundState::playing)
+				{
+					clear_recovery_retry(this);
+				}
+				else if (stream_state == labrador::SoundState::stopped &&
+					(this->device_ == nullptr || this->device_->unlocked()) &&
+					!has_recovery_retry(
+						this,
+						this->active_.track,
+						this->active_.override_handle,
+						in_stream))
+				{
+					// SDL3 audio device recovery stops active streams while keeping
+					// handles valid; restart looping playback once per selection.
+					mark_recovery_retry(
+						this,
+						this->active_.track,
+						this->active_.override_handle,
+						in_stream);
+					this->active_progress_ = 0.0f;
+					this->active_gain_ = 0.0f;
+					try
+					{
+						in_stream->play(true, 0.0f);
+					}
+					catch (...)
+					{
+						restart_failed = true;
+					}
+				}
+			}
+
+			if (!restart_failed && this->active_progress_ < 1.0f &&
+				in_stream != nullptr && in_stream->audible())
+			{
+				this->active_progress_ = std::min(1.0f, this->active_progress_ + step);
+				this->active_gain_ = equal_power_gain(this->active_progress_);
 				in_stream->set_volume(this->active_gain_);
 			}
+		}
+		else
+		{
+			clear_recovery_retry(this);
 		}
 	}
 
@@ -1461,6 +1605,7 @@ namespace manaclub::game
 		{
 			stop_selection(this->fading_out_);
 		}
+		clear_recovery_retry(this);
 		this->active_ = {};
 		this->fading_out_ = {};
 		this->active_progress_ = 0.0f;
@@ -1488,68 +1633,96 @@ namespace manaclub::game
 		const labrador::AudioResources::MusicHandle fade_out_handle =
 			this->resolve_selection_handle(this->fading_out_);
 
-		// Rapid switch back to the track that is still fading out: swap seamlessly.
-		if (!this->desired_.is_empty() && !this->fading_out_.is_empty() &&
-			next_handle.valid() && next_handle == fade_out_handle)
-		{
-			std::swap(this->active_, this->fading_out_);
-			this->active_ = this->desired_;
-			std::swap(this->active_progress_, this->fade_out_progress_);
-			std::swap(this->active_gain_, this->fade_out_gain_);
-			return;
-		}
-
 		labrador::MusicStream* next_stream = this->selection_stream(this->desired_);
 		labrador::MusicStream* current_stream = this->selection_stream(this->active_);
+		labrador::MusicStream* fade_stream = this->selection_stream(this->fading_out_);
+
+		const bool fade_stream_playing = is_stream_playing(fade_stream);
+		const bool current_stream_playing = is_stream_playing(current_stream);
+
+		// Rapid switch back to the track that is still fading out: swap seamlessly.
+		if (!this->desired_.is_empty() && !this->fading_out_.is_empty() &&
+			next_handle.valid() && next_handle == fade_out_handle &&
+			fade_stream_playing)
+		{
+			const bool has_active_to_swap =
+				!this->active_.is_empty() &&
+				current_stream != fade_stream &&
+				current_stream_playing;
+			clear_recovery_retry(this);
+			if (has_active_to_swap)
+			{
+				std::swap(this->active_, this->fading_out_);
+				this->active_ = this->desired_;
+				std::swap(this->active_progress_, this->fade_out_progress_);
+				std::swap(this->active_gain_, this->fade_out_gain_);
+			}
+			else
+			{
+				this->active_ = this->desired_;
+				this->active_progress_ = this->fade_out_progress_;
+				this->active_gain_ = this->fade_out_gain_;
+				this->fading_out_ = {};
+				this->fade_out_progress_ = 0.0f;
+				this->fade_out_gain_ = 0.0f;
+			}
+			return;
+		}
 
 		// If the desired track resolves to the exact same fallback stream already playing,
 		// avoid restarting or crossfading it against itself.
-		if (next_stream != nullptr && next_handle.valid() && next_handle == current_handle)
+		if (next_stream != nullptr && next_handle.valid() && next_handle == current_handle &&
+			current_stream_playing)
 		{
+			clear_recovery_retry(this);
 			this->active_ = this->desired_;
 			return;
 		}
 
-		// If a third track is already fading out, stop it immediately before recycling the slot.
-		if (!this->fading_out_.is_empty())
+		// Only stop/recycle fading_out_ when active_ has an audible playing stream
+		// to displace it; otherwise let the existing fade-out tail finish cleanly.
+		const bool has_outgoing_active =
+			!this->active_.is_empty() &&
+			current_stream != nullptr &&
+			current_stream != next_stream &&
+			current_stream->audible() &&
+			current_stream_playing;
+		if (has_outgoing_active)
 		{
-			labrador::MusicStream* old_fade = this->selection_stream(this->fading_out_);
-			if (old_fade != nullptr && old_fade != current_stream &&
-				old_fade != next_stream)
+			if (!this->fading_out_.is_empty())
 			{
-				try
+				if (fade_stream != nullptr && fade_stream != current_stream &&
+					fade_stream != next_stream)
 				{
-					if (old_fade->audible())
+					try
 					{
-						old_fade->stop();
+						if (fade_stream->audible())
+						{
+							fade_stream->stop();
+						}
+					}
+					catch (...)
+					{
 					}
 				}
-				catch (...)
-				{
-				}
+				this->fading_out_ = {};
+				this->fade_out_progress_ = 0.0f;
+				this->fade_out_gain_ = 0.0f;
 			}
-			this->fading_out_ = {};
-			this->fade_out_progress_ = 0.0f;
-			this->fade_out_gain_ = 0.0f;
-		}
 
-		try
-		{
-			if (!this->active_.is_empty() &&
-				current_stream != nullptr && current_stream->audible())
-			{
-				this->fading_out_ = this->active_;
-				this->fade_out_progress_ = this->active_progress_;
-				this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
-			}
+			this->fading_out_ = this->active_;
+			this->fade_out_progress_ = this->active_progress_;
+			this->fade_out_gain_ = equal_power_gain(this->fade_out_progress_);
 		}
-		catch (...)
+		else if (!this->fading_out_.is_empty() &&
+			(!fade_stream_playing || fade_stream == next_stream))
 		{
 			this->fading_out_ = {};
 			this->fade_out_progress_ = 0.0f;
 			this->fade_out_gain_ = 0.0f;
 		}
 
+		clear_recovery_retry(this);
 		this->active_ = this->desired_;
 		this->active_progress_ = 0.0f;
 		this->active_gain_ = 0.0f;

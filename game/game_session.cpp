@@ -2,6 +2,7 @@
 
 #include "engine/app/content_root.h"
 #include "engine/app/motion_preference.h"
+#include "engine/input/gamepads.h"
 #include "engine/input/keyboard.h"
 #include "engine/input/mouse.h"
 #include "engine/input/touch.h"
@@ -22,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_js.h>
@@ -78,12 +80,179 @@ namespace manaclub::game
 	namespace
 	{
 		std::string g_startup_extra_packs_dir;
+		const PostFxController* g_active_pointer_unwarp_owner = nullptr;
+
+		struct SaveSyncReportEntry
+		{
+			const GameSession* session = nullptr;
+			labrador::SaveSyncState state = labrador::SaveSyncState::idle;
+			std::string error;
+		};
+
+		std::vector<SaveSyncReportEntry>& save_sync_reports()
+		{
+			static std::vector<SaveSyncReportEntry> entries;
+			return entries;
+		}
+
+		SaveSyncReportEntry& find_or_create_save_sync_entry(const GameSession* session)
+		{
+			auto& entries = save_sync_reports();
+			for (SaveSyncReportEntry& entry : entries)
+			{
+				if (entry.session == session)
+				{
+					return entry;
+				}
+			}
+			entries.push_back(SaveSyncReportEntry{ session, labrador::SaveSyncState::idle, {} });
+			return entries.back();
+		}
+
+		void erase_save_sync_entry(const GameSession* session) noexcept
+		{
+			try
+			{
+				auto& entries = save_sync_reports();
+				for (std::size_t i = 0u; i < entries.size(); ++i)
+				{
+					if (entries[i].session == session)
+					{
+						if (i + 1u < entries.size())
+						{
+							entries[i] = std::move(entries.back());
+						}
+						entries.pop_back();
+						return;
+					}
+				}
+			}
+			catch (...)
+			{
+			}
+		}
+
+		void report_persistence_failure(
+			GameSession& session,
+			std::string_view context,
+			std::string_view detail,
+			std::string_view banner_msg) noexcept
+		{
+			try
+			{
+				const std::string diag = std::string(context) + ": " +
+					(detail.empty() ? std::string("unknown error") : std::string(detail));
+				record_diagnostics_line(diag);
+				session.model.append_warning(diag);
+				session.show_status_banner(std::string(banner_msg), 6.0f, true);
+				session.announce_accessibility(banner_msg, true);
+			}
+			catch (...)
+			{
+			}
+		}
+
+		std::string truncate_banner_lines(
+			const labrador::RenderResources& resources,
+			labrador::FontHandle font,
+			const std::string& wrapped,
+			float max_text_w,
+			float max_text_h,
+			float cam_scale)
+		{
+			if (wrapped.empty() ||
+				!std::isfinite(max_text_h) ||
+				max_text_h <= 0.0f)
+			{
+				return wrapped;
+			}
+			const labrador::Vector2F full_measured =
+				measure_ui_text(resources, font, wrapped, cam_scale);
+			if (full_measured.y <= 0.0f || full_measured.y <= max_text_h)
+			{
+				return wrapped;
+			}
+
+			std::vector<std::string_view> lines;
+			std::size_t start = 0u;
+			while (start <= wrapped.size())
+			{
+				const std::size_t nl = wrapped.find('\n', start);
+				if (nl == std::string::npos)
+				{
+					lines.push_back(std::string_view(wrapped).substr(start));
+					break;
+				}
+				lines.push_back(std::string_view(wrapped).substr(start, nl - start));
+				start = nl + 1u;
+			}
+			if (lines.empty())
+			{
+				return wrapped;
+			}
+
+			std::string display;
+			std::size_t kept = 0u;
+			for (std::size_t i = 0u; i < lines.size(); ++i)
+			{
+				std::string candidate = display;
+				if (i > 0u)
+				{
+					candidate.push_back('\n');
+				}
+				candidate.append(lines[i].data(), lines[i].size());
+				if (i > 0u &&
+					measure_ui_text(resources, font, candidate, cam_scale).y > max_text_h)
+				{
+					break;
+				}
+				display = std::move(candidate);
+				kept = i + 1u;
+			}
+
+			if (kept < lines.size() && kept > 0u)
+			{
+				const std::size_t last_nl = display.rfind('\n');
+				const std::size_t line_start = (last_nl == std::string::npos) ? 0u : (last_nl + 1u);
+				std::string last_line = display.substr(line_start);
+				while (!last_line.empty() && last_line.back() == ' ')
+				{
+					last_line.pop_back();
+				}
+				constexpr std::string_view ellipsis = "...";
+				while (!last_line.empty() &&
+					measure_ui_text(
+						resources,
+						font,
+						last_line + std::string(ellipsis),
+						cam_scale).x > max_text_w)
+				{
+					pop_utf8_code_point(last_line);
+					while (!last_line.empty() && last_line.back() == ' ')
+					{
+						last_line.pop_back();
+					}
+				}
+				last_line = truncate_text(
+					resources,
+					font,
+					last_line.empty()
+						? std::string(ellipsis)
+						: (last_line + std::string(ellipsis)),
+					max_text_w,
+					cam_scale);
+				display.resize(line_start);
+				display += last_line;
+			}
+			return display;
+		}
 
 #if !defined(__EMSCRIPTEN__)
 		constexpr float desktop_prefs_flush_delay_sec = 0.30f;
 #endif
 		constexpr auto aria_polite_throttle = std::chrono::milliseconds(180);
 		constexpr auto aria_assertive_throttle = std::chrono::milliseconds(120);
+		constexpr auto aria_repeat_suppress_window = std::chrono::milliseconds(250);
 		constexpr std::size_t max_aria_announcement_bytes = 1024u;
 
 		bool is_stripped_accessibility_cp(std::uint32_t cp) noexcept
@@ -498,6 +667,61 @@ namespace manaclub::game
 				}
 			}
 
+			if (const labrador::Gamepads* gamepads = app.gamepads(); gamepads != nullptr)
+			{
+				constexpr std::array<labrador::GamepadButton, 14> pad_buttons = {
+					labrador::GamepadButton::a,
+					labrador::GamepadButton::b,
+					labrador::GamepadButton::x,
+					labrador::GamepadButton::y,
+					labrador::GamepadButton::left_shoulder,
+					labrador::GamepadButton::right_shoulder,
+					labrador::GamepadButton::left_stick,
+					labrador::GamepadButton::right_stick,
+					labrador::GamepadButton::back,
+					labrador::GamepadButton::start,
+					labrador::GamepadButton::dpad_up,
+					labrador::GamepadButton::dpad_down,
+					labrador::GamepadButton::dpad_left,
+					labrador::GamepadButton::dpad_right,
+				};
+				const float stick_sq = ui_input_stick_deadzone * ui_input_stick_deadzone;
+				for (int slot = 0; slot < labrador::Gamepads::max_count; ++slot)
+				{
+					if (!gamepads->connected(slot))
+					{
+						continue;
+					}
+					for (const labrador::GamepadButton btn : pad_buttons)
+					{
+						if (gamepads->pressed(slot, btn))
+						{
+							return true;
+						}
+					}
+					if (gamepads->trigger_pressed(
+							slot, labrador::GamepadTrigger::left, ui_input_trigger_threshold) ||
+						gamepads->trigger_pressed(
+							slot, labrador::GamepadTrigger::right, ui_input_trigger_threshold))
+					{
+						return true;
+					}
+					const labrador::GamepadState& pad = gamepads->state(slot);
+					if (std::isfinite(pad.left_stick.x) && std::isfinite(pad.left_stick.y) &&
+						(pad.left_stick.x * pad.left_stick.x +
+							pad.left_stick.y * pad.left_stick.y) > stick_sq)
+					{
+						return true;
+					}
+					if (std::isfinite(pad.right_stick.x) && std::isfinite(pad.right_stick.y) &&
+						(pad.right_stick.x * pad.right_stick.x +
+							pad.right_stick.y * pad.right_stick.y) > stick_sq)
+					{
+						return true;
+					}
+				}
+			}
+
 			return false;
 		}
 #endif
@@ -515,6 +739,7 @@ namespace manaclub::game
 
 	GameSession::~GameSession()
 	{
+		erase_save_sync_entry(this);
 		if (this->desktop_prefs_dirty_ && this->enable_saves)
 		{
 			this->flush_desktop_prefs();
@@ -524,9 +749,10 @@ namespace manaclub::game
 		{
 			set_card_visual_hooks(CardVisualHooks{});
 		}
-		if (this->initialized)
+		if (g_active_pointer_unwarp_owner == &this->post_fx)
 		{
 			set_pointer_unwarp(nullptr, nullptr);
+			g_active_pointer_unwarp_owner = nullptr;
 		}
 	}
 
@@ -561,7 +787,6 @@ namespace manaclub::game
 		});
 
 		std::string prefs_warning;
-#if !defined(__EMSCRIPTEN__)
 		if (saves_enabled)
 		{
 			this->desktop_prefs_ = load_desktop_prefs(&prefs_warning);
@@ -570,9 +795,6 @@ namespace manaclub::game
 		{
 			this->desktop_prefs_ = DesktopPrefs{};
 		}
-#else
-		this->desktop_prefs_ = DesktopPrefs{};
-#endif
 		this->desktop_prefs_dirty_ = false;
 		this->desktop_prefs_flush_timer_ = 0.0f;
 
@@ -596,14 +818,170 @@ namespace manaclub::game
 		}
 
 		this->apply_accessibility_settings();
-		this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+		try
+		{
+			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+		}
+		catch (const std::exception& asset_err)
+		{
+			const std::string orig_pack_id = this->model.active_pack_id;
+			const std::string orig_pack_dir = this->model.pack_dir;
+			const world::PackData orig_pack = this->model.pack;
+			const world::CampaignSave orig_save = this->model.save;
+			const bool orig_has_save = this->model.has_existing_save;
+			const bool orig_has_resume = this->model.has_resume_snapshot;
+			const bool orig_victory_shown = this->model.victory_shown_this_session;
+			const std::string orig_last_lost_npc_id = this->model.last_lost_npc_id;
+			const bool orig_persist_active = this->model.persist_active_pack;
+
+			std::string combined_warnings = this->model.last_warning();
+			const std::string initial_msg =
+				"Failed to load assets for pack '" + orig_pack_id + "': " + asset_err.what();
+			record_diagnostics_line(initial_msg);
+			if (!combined_warnings.empty())
+			{
+				combined_warnings += " | ";
+			}
+			combined_warnings += initial_msg;
+
+			std::vector<std::string> candidate_ids;
+			auto enqueue_candidate = [&](const StagedPackInfo& info)
+			{
+				if (!info.valid || info.id == orig_pack_id)
+				{
+					return;
+				}
+				if (std::find(candidate_ids.begin(), candidate_ids.end(), info.id) ==
+					candidate_ids.end())
+				{
+					candidate_ids.push_back(info.id);
+				}
+			};
+			for (const StagedPackInfo& info : this->model.available_packs)
+			{
+				if (info.id == "demo")
+				{
+					enqueue_candidate(info);
+				}
+			}
+			for (const StagedPackInfo& info : this->model.available_packs)
+			{
+				enqueue_candidate(info);
+			}
+
+			// Never overwrite persisted active_pack.json during startup asset fallback.
+			this->model.persist_active_pack = false;
+			bool fallback_loaded = false;
+			const bool default_reduce_motion = labrador::prefers_reduced_motion();
+			for (const std::string& candidate_id : candidate_ids)
+			{
+				try
+				{
+					this->model.switch_pack(candidate_id, default_reduce_motion);
+				}
+				catch (const std::exception& switch_err)
+				{
+					const std::string msg =
+						"Fallback pack '" + candidate_id + "' failed to load: " +
+						switch_err.what();
+					record_diagnostics_line(msg);
+					combined_warnings += " | " + msg;
+					continue;
+				}
+				catch (...)
+				{
+					const std::string msg =
+						"Fallback pack '" + candidate_id + "' failed to load: unknown error";
+					record_diagnostics_line(msg);
+					combined_warnings += " | " + msg;
+					continue;
+				}
+
+				try
+				{
+					this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+					fallback_loaded = true;
+					break;
+				}
+				catch (const std::exception& fallback_err)
+				{
+					const std::string msg =
+						"Failed to load assets for fallback pack '" + candidate_id + "': " +
+						fallback_err.what();
+					record_diagnostics_line(msg);
+					combined_warnings += " | " + msg;
+				}
+				catch (...)
+				{
+					const std::string msg =
+						"Failed to load assets for fallback pack '" + candidate_id +
+						"': unknown error";
+					record_diagnostics_line(msg);
+					combined_warnings += " | " + msg;
+				}
+			}
+
+			this->model.persist_active_pack = orig_persist_active;
+			if (fallback_loaded)
+			{
+				const std::string fallback_note =
+					"Fell back to pack '" + this->model.active_pack_id + "'.";
+				combined_warnings += " | " + fallback_note;
+				if (!this->model.last_warning().empty())
+				{
+					combined_warnings += " | " + this->model.last_warning();
+				}
+				this->model.set_warning(std::move(combined_warnings));
+				set_diagnostics_active_pack(this->model.active_pack_id);
+				this->apply_accessibility_settings();
+				this->show_status_banner(
+					"Pack '" + orig_pack_id + "' assets failed; fell back to '" +
+						this->model.active_pack_id + "'.",
+					6.0f,
+					true);
+			}
+			else
+			{
+				this->model.active_pack_id = orig_pack_id;
+				this->model.pack_dir = orig_pack_dir;
+				this->model.pack = orig_pack;
+				this->model.save = orig_save;
+				this->model.has_existing_save = orig_has_save;
+				this->model.has_resume_snapshot = orig_has_resume;
+				this->model.victory_shown_this_session = orig_victory_shown;
+				this->model.last_lost_npc_id = orig_last_lost_npc_id;
+				this->assets.release_all();
+				combined_warnings += " | Using procedural art and silent music.";
+				this->model.set_warning(std::move(combined_warnings));
+				set_diagnostics_active_pack(this->model.active_pack_id);
+				this->apply_accessibility_settings();
+				this->show_status_banner(
+					"Pack assets failed to load; using procedural art.",
+					6.0f,
+					true);
+			}
+		}
+		catch (...)
+		{
+			const std::string msg =
+				"Failed to load assets for pack '" + this->model.active_pack_id +
+				"': unknown error";
+			record_diagnostics_line(msg);
+			this->assets.release_all();
+			this->model.append_warning(msg + " | Using procedural art and silent music.");
+			this->show_status_banner(
+				"Pack assets failed to load; using procedural art.",
+				6.0f,
+				true);
+		}
 		this->register_card_visual_hooks();
 		this->audio.init(this->app->audio_device(), this->app->audio_resources());
 		this->bind_pack_audio();
 		this->apply_audio_settings();
 		this->post_fx.reset();
-		set_pointer_unwarp(&unwarp_post_fx_pointer, &this->post_fx);
 		this->sync_post_fx();
+		set_pointer_unwarp(&unwarp_post_fx_pointer, &this->post_fx);
+		g_active_pointer_unwarp_owner = &this->post_fx;
 
 		this->initialized = true;
 	}
@@ -648,7 +1026,8 @@ namespace manaclub::game
 		const bool prev_colorblind = colorblind_mode();
 		const bool prev_high_contrast = high_contrast_mode();
 		const bool prev_large_text = large_text_mode();
-		const std::string prev_warning = this->model.last_warning();
+		const bool prev_pointer_mode =
+			this->model.last_ui_input().visual_mode == InputVisualMode::pointer;
 
 		// Defer active_pack.json persistence until GPU/audio assets succeed.
 		this->model.persist_active_pack = false;
@@ -662,11 +1041,16 @@ namespace manaclub::game
 			throw;
 		}
 
-		try
-		{
-			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
-		}
-		catch (...)
+		// SessionModel::switch_pack() calls reset_ui_input(), clearing prev_held_.
+		// Resync immediately against live held keyboard/gamepad state so held
+		// Confirm/direction inputs cannot fire phantom edges or retry loops.
+		this->model.poll_ui_input(
+			0.0f,
+			this->app->keyboard(),
+			this->app->gamepads(),
+			prev_pointer_mode);
+
+		auto rollback_failed_pack = [&](const std::string& msg)
 		{
 			this->model.persist_active_pack = prev_persist_active;
 			this->model.active_pack_id = prev_pack_id;
@@ -684,14 +1068,25 @@ namespace manaclub::game
 			sync_clear_colour(*this->app, this->palette);
 			// PackAssets::load() stages into the inactive ping-pong slot and commits
 			// atomically, so outgoing assets and active BGM remain intact on failure.
-			if (prev_warning.empty())
-			{
-				this->model.clear_warning();
-			}
-			else
-			{
-				this->model.set_warning(prev_warning);
-			}
+			record_diagnostics_line(msg);
+			this->model.set_warning(msg);
+			this->app->reset_elapsed_time();
+		};
+
+		try
+		{
+			this->assets.load(*this->app, this->model.pack_dir, this->model.pack);
+		}
+		catch (const std::exception& err)
+		{
+			rollback_failed_pack(
+				"Failed to load assets for pack '" + pack_id + "': " + err.what());
+			throw;
+		}
+		catch (...)
+		{
+			rollback_failed_pack(
+				"Failed to load assets for pack '" + pack_id + "': unknown error");
 			throw;
 		}
 
@@ -829,19 +1224,76 @@ namespace manaclub::game
 
 	void GameSession::persist_save()
 	{
-		this->model.persist_save();
+		try
+		{
+			this->model.persist_save();
+		}
+		catch (const std::exception& err)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to save progress",
+				err.what(),
+				"Save failed (storage full?): export backup in Settings.");
+		}
+		catch (...)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to save progress",
+				"unknown error",
+				"Save failed (storage full?): export backup in Settings.");
+		}
 	}
 
 	void GameSession::start_new_game_with_starter(const std::string& starter_deck_id)
 	{
-		this->model.start_new_game_with_starter(starter_deck_id);
+		try
+		{
+			this->model.start_new_game_with_starter(starter_deck_id);
+		}
+		catch (const std::exception& err)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to save new game",
+				err.what(),
+				"New game save failed (storage full?): export backup in Settings.");
+		}
+		catch (...)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to save new game",
+				"unknown error",
+				"New game save failed (storage full?): export backup in Settings.");
+		}
 		this->apply_accessibility_settings();
 		this->apply_audio_settings();
 	}
 
 	void GameSession::reset_save()
 	{
-		this->model.reset_save();
+		try
+		{
+			this->model.reset_save();
+		}
+		catch (const std::exception& err)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to reset save",
+				err.what(),
+				"Save reset failed: check storage permissions.");
+		}
+		catch (...)
+		{
+			report_persistence_failure(
+				*this,
+				"Failed to reset save",
+				"unknown error",
+				"Save reset failed: check storage permissions.");
+		}
 		this->apply_accessibility_settings();
 		this->stop_rumble();
 		this->apply_audio_settings();
@@ -929,17 +1381,18 @@ namespace manaclub::game
 			}
 			AriaChannelState& channel =
 				assertive ? this->aria_assertive_ : this->aria_polite_;
+			const auto now = std::chrono::steady_clock::now();
 			if (!channel.pending_text.empty() && normalized == channel.pending_text)
 			{
 				return;
 			}
 			if (channel.pending_text.empty() &&
 				channel.has_sent &&
-				normalized == channel.last_text)
+				normalized == channel.last_text &&
+				(now - channel.last_sent_at) < aria_repeat_suppress_window)
 			{
 				return;
 			}
-			const auto now = std::chrono::steady_clock::now();
 			const auto throttle =
 				assertive ? aria_assertive_throttle : aria_polite_throttle;
 			if (!channel.has_sent || (now - channel.last_sent_at) >= throttle)
@@ -1044,10 +1497,8 @@ namespace manaclub::game
 		}
 		this->desktop_prefs_.scaling_mode = mode;
 		this->sync_post_fx();
-#if !defined(__EMSCRIPTEN__)
 		this->desktop_prefs_dirty_ = true;
 		this->flush_desktop_prefs();
-#endif
 	}
 
 	void GameSession::set_window_scale_preset(int scale)
@@ -1155,7 +1606,6 @@ namespace manaclub::game
 
 	void GameSession::flush_desktop_prefs() noexcept
 	{
-#if !defined(__EMSCRIPTEN__)
 		if (!this->desktop_prefs_dirty_)
 		{
 			return;
@@ -1172,13 +1622,14 @@ namespace manaclub::game
 		}
 		catch (const std::exception& err)
 		{
-			this->model.append_warning(
-				"Failed to save desktop prefs.json: " + std::string(err.what()));
+			const std::string msg =
+				"Failed to save desktop prefs.json: " + std::string(err.what());
+			record_diagnostics_line(msg);
+			this->model.append_warning(msg);
 		}
 		catch (...)
 		{
 		}
-#endif
 	}
 
 	void GameSession::poll_audio(float dt)
@@ -1187,19 +1638,51 @@ namespace manaclub::game
 		{
 			this->status_banner_timer_ = std::max(0.0f, this->status_banner_timer_ - dt);
 		}
+		if (this->enable_saves)
+		{
+			const labrador::SaveSyncStatus sync = labrador::save_sync_status();
+			SaveSyncReportEntry& reported = find_or_create_save_sync_entry(this);
+			if (sync.state == labrador::SaveSyncState::succeeded)
+			{
+				reported.state = labrador::SaveSyncState::idle;
+				reported.error.clear();
+			}
+			else if (sync.state == labrador::SaveSyncState::failed ||
+				sync.state == labrador::SaveSyncState::unavailable)
+			{
+				if (reported.state != sync.state || reported.error != sync.error)
+				{
+					reported.state = sync.state;
+					reported.error = sync.error;
+					const bool is_failed = sync.state == labrador::SaveSyncState::failed;
+					const std::string diag = is_failed
+						? ("Save sync failed: " +
+							(sync.error.empty() ? std::string("unknown error") : sync.error))
+						: ("Save storage unavailable: " +
+							(sync.error.empty()
+								? std::string("IDBFS mount unavailable")
+								: sync.error));
+					const std::string banner = is_failed
+						? std::string("Save sync failed (storage full?): export backup in Settings.")
+						: std::string("Save storage unavailable: export backup in Settings.");
+					record_diagnostics_line(diag);
+					this->show_status_banner(banner, 6.0f, true);
+					this->announce_accessibility(banner, true);
+				}
+			}
+		}
 #if defined(__EMSCRIPTEN__)
 		this->set_focus_muted(g_web_focus_muted.load(std::memory_order_relaxed));
 #endif
 		if (this->app != nullptr && !this->audio.unlocked())
 		{
-#if defined(__EMSCRIPTEN__)
 			const labrador::AudioDevice* device = this->app->audio_device();
 			if (device != nullptr && device->unlocked())
 			{
 				this->audio.notify_user_gesture();
 			}
-#else
-			if (detect_user_gesture(*this->app))
+#if !defined(__EMSCRIPTEN__)
+			else if (detect_user_gesture(*this->app))
 			{
 				this->audio.notify_user_gesture();
 			}
@@ -1289,21 +1772,53 @@ namespace manaclub::game
 		const PaletteColours pal = this->effective_palette();
 		const labrador::FontHandle font = route_accessible_font(this->small_font);
 		const float cam_scale = list.camera().scale;
+		const float max_text_w = logical_width - 28.0f;
+		const float max_banner_h = std::clamp(view_height - 16.0f, 20.0f, 88.0f);
+		const float max_text_h = std::max(0.0f, max_banner_h - 10.0f);
 		const std::string wrapped = wrap_utf8_text(
-			resources, font, this->status_banner_, logical_width - 28.0f, cam_scale);
+			resources, font, this->status_banner_, max_text_w, cam_scale);
+		const std::string display_text = truncate_banner_lines(
+			resources, font, wrapped, max_text_w, max_text_h, cam_scale);
 		const labrador::Vector2F measured =
-			measure_ui_text(resources, font, wrapped, cam_scale);
-		const float h = std::clamp(measured.y + 10.0f, 20.0f, 88.0f);
+			measure_ui_text(resources, font, display_text, cam_scale);
+		const float h = std::clamp(measured.y + 10.0f, 20.0f, max_banner_h);
 		const float y = std::max(6.0f, view_height - h - 10.0f);
 		const labrador::RectangleF rect(8.0f, y, logical_width - 16.0f, h);
 		const labrador::Colour border = this->status_banner_is_error_ ? pal.danger : pal.accent;
 		draw_panel(list, rect, border, pal.panel, 2.0f);
+
+		const labrador::RectangleF inner_clip(
+			rect.x + 2.0f,
+			rect.y + 2.0f,
+			std::max(0.0f, rect.width - 4.0f),
+			std::max(0.0f, rect.height - 4.0f));
+		const std::optional<labrador::RectangleI> prev_clip = list.clip_rect();
+		labrador::RectangleI next_clip =
+			world_rect_to_clip(inner_clip, list.camera(), list.viewport());
+		if (prev_clip.has_value())
+		{
+			const int cx0 = std::max(prev_clip->x, next_clip.x);
+			const int cy0 = std::max(prev_clip->y, next_clip.y);
+			const int cx1 = std::min(prev_clip->x + prev_clip->width, next_clip.x + next_clip.width);
+			const int cy1 = std::min(prev_clip->y + prev_clip->height, next_clip.y + next_clip.height);
+			next_clip = labrador::RectangleI(
+				cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0));
+		}
+		list.set_clip_rect(next_clip);
 		draw_ui_text(
 			list,
 			font,
-			wrapped,
+			display_text,
 			labrador::Vector2F(rect.x + 6.0f, rect.y + 5.0f),
 			this->status_banner_is_error_ ? pal.danger : pal.text);
+		if (prev_clip.has_value())
+		{
+			list.set_clip_rect(*prev_clip);
+		}
+		else
+		{
+			list.clear_clip_rect();
+		}
 	}
 
 	void GameSession::bind_pack_audio()

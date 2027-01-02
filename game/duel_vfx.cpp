@@ -6,6 +6,68 @@
 
 namespace manaclub::game
 {
+	namespace
+	{
+		constexpr std::size_t max_lunges = 48u;
+		constexpr std::size_t max_projectiles = 64u;
+		constexpr std::size_t max_floating_texts = 24u;
+		constexpr std::size_t max_particles = 256u;
+		constexpr std::size_t max_card_flights = 16u;
+		constexpr std::size_t max_clash_rings = 16u;
+		constexpr std::size_t max_saga_flips = 12u;
+		constexpr std::size_t max_exile_implosions = 16u;
+		constexpr std::size_t max_counter_shatters = 8u;
+
+		template <typename T>
+		void push_capped(std::vector<T>& vec, std::size_t cap, T item)
+		{
+			if (cap == 0u)
+			{
+				return;
+			}
+			if (vec.size() < cap)
+			{
+				vec.push_back(std::move(item));
+				return;
+			}
+			auto oldest = std::min_element(
+				vec.begin(),
+				vec.end(),
+				[](const T& a, const T& b) noexcept { return a.timer < b.timer; });
+			*oldest = std::move(item);
+		}
+
+		struct FloatingTextPlacement
+		{
+			labrador::RectangleF bg{};
+			float alpha = 1.0f;
+		};
+
+		FloatingTextPlacement compute_floating_text_placement(
+			const FloatingTextPop& ft,
+			const labrador::RenderResources& resources,
+			labrador::FontHandle small_font,
+			float cam_scale,
+			bool reduce_motion)
+		{
+			constexpr float edge_pad = 2.0f;
+			constexpr float box_h = 13.0f;
+			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
+			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
+			const labrador::Vector2F sz = measure_ui_text(resources, small_font, ft.text, cam_scale);
+			const float box_w = sz.x + 6.0f;
+			const float offset = reduce_motion ? 8.0f : (progress * ft.rise_px);
+			// Flip drift downward when spawned near the top edge (e.g. opponent life bar)
+			// so the popup visibly animates without clipping off-screen.
+			const bool flip_down = (ft.pos.y - ft.rise_px - 2.0f < edge_pad);
+			const float raw_y = flip_down ? (ft.pos.y + offset) : (ft.pos.y - offset);
+			const float max_x = std::max(edge_pad, logical_width - box_w - edge_pad);
+			const float bg_x = std::clamp(std::floor(ft.pos.x - sz.x * 0.5f - 3.0f), edge_pad, max_x);
+			const float bg_y = std::max(edge_pad, std::floor(raw_y - 2.0f));
+			return FloatingTextPlacement{ labrador::RectangleF(bg_x, bg_y, box_w, box_h), alpha };
+		}
+	}
+
 	void DuelVfxState::reset() noexcept
 	{
 		this->lunges_.clear();
@@ -47,14 +109,11 @@ namespace manaclub::game
 
 		auto decay_vec = [dt](auto& vec)
 		{
-			for (std::size_t i = vec.size(); i > 0; --i)
+			std::erase_if(vec, [dt](auto& item) noexcept
 			{
-				vec[i - 1].timer -= dt;
-				if (vec[i - 1].timer <= 0.0f)
-				{
-					vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i - 1));
-				}
-			}
+				item.timer -= dt;
+				return item.timer <= 0.0f;
+			});
 		};
 
 		decay_vec(this->floating_texts_);
@@ -72,7 +131,8 @@ namespace manaclub::game
 				pr.timer -= dt;
 				if (pr.timer <= 0.0f)
 				{
-					this->projectiles_.erase(this->projectiles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					pr = std::move(this->projectiles_.back());
+					this->projectiles_.pop_back();
 				}
 			}
 			decay_vec(this->card_flights_);
@@ -85,7 +145,8 @@ namespace manaclub::game
 				sf.timer -= dt;
 				if (sf.timer <= 0.0f)
 				{
-					this->saga_flips_.erase(this->saga_flips_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					sf = std::move(this->saga_flips_.back());
+					this->saga_flips_.pop_back();
 					continue;
 				}
 				const float progress = 1.0f - std::clamp(sf.timer / std::max(0.01f, sf.duration), 0.0f, 1.0f);
@@ -102,7 +163,8 @@ namespace manaclub::game
 				p.timer -= dt;
 				if (p.timer <= 0.0f)
 				{
-					this->particles_.erase(this->particles_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+					p = std::move(this->particles_.back());
+					this->particles_.pop_back();
 					continue;
 				}
 				p.pos.x += p.vel.x * dt;
@@ -159,7 +221,7 @@ namespace manaclub::game
 				return;
 			}
 		}
-		this->lunges_.push_back(PermLunge{ instance_id, offset, duration, duration });
+		push_capped(this->lunges_, max_lunges, PermLunge{ instance_id, offset, duration, duration });
 	}
 
 	void DuelVfxState::spawn_projectile(
@@ -174,7 +236,7 @@ namespace manaclub::game
 		{
 			return;
 		}
-		this->projectiles_.push_back(DuelProjectile{ from, to, colour, duration, duration, size });
+		push_capped(this->projectiles_, max_projectiles, DuelProjectile{ from, to, colour, duration, duration, size });
 	}
 
 	void DuelVfxState::spawn_floating_text(
@@ -187,7 +249,9 @@ namespace manaclub::game
 		{
 			return;
 		}
-		this->floating_texts_.push_back(
+		push_capped(
+			this->floating_texts_,
+			max_floating_texts,
 			FloatingTextPop{ pos, colour, std::move(text), duration, duration, 24.0f });
 	}
 
@@ -198,12 +262,13 @@ namespace manaclub::game
 		float speed,
 		bool reduce_motion)
 	{
-		if (reduce_motion)
+		if (reduce_motion || this->particles_.size() >= max_particles)
 		{
 			return;
 		}
 		constexpr float two_pi = 6.2831853f;
-		const int safe_count = std::clamp(count, 1, 24);
+		const int remaining = static_cast<int>(max_particles - this->particles_.size());
+		const int safe_count = std::clamp(count, 1, std::min(24, remaining));
 		for (int i = 0; i < safe_count; ++i)
 		{
 			const float angle = two_pi * (static_cast<float>(i) / static_cast<float>(safe_count)) +
@@ -237,7 +302,7 @@ namespace manaclub::game
 		{
 			label.resize(3);
 		}
-		this->card_flights_.push_back(CardFlight{
+		push_capped(this->card_flights_, max_card_flights, CardFlight{
 			from,
 			to,
 			colour,
@@ -262,7 +327,7 @@ namespace manaclub::game
 			return;
 		}
 		const float start_r = std::min(4.0f, end_radius);
-		this->clash_rings_.push_back(ClashRing{
+		push_capped(this->clash_rings_, max_clash_rings, ClashRing{
 			center,
 			colour,
 			duration,
@@ -320,7 +385,7 @@ namespace manaclub::game
 		for (int i = 0; i < safe_count; ++i)
 		{
 			const float orb_size = (i == 0) ? size : std::max(3.0f, size - 0.8f);
-			this->projectiles_.push_back(DuelProjectile{
+			push_capped(this->projectiles_, max_projectiles, DuelProjectile{
 				from,
 				to,
 				colour,
@@ -377,7 +442,7 @@ namespace manaclub::game
 		{
 			chapter_label.resize(4);
 		}
-		this->saga_flips_.push_back(SagaFlipFx{
+		push_capped(this->saga_flips_, max_saga_flips, SagaFlipFx{
 			center,
 			std::move(chapter_label),
 			parchment_colour,
@@ -397,7 +462,7 @@ namespace manaclub::game
 		{
 			return;
 		}
-		this->exile_implosions_.push_back(ExileImplosionFx{
+		push_capped(this->exile_implosions_, max_exile_implosions, ExileImplosionFx{
 			center,
 			labrador::Colour(176, 98, 240),
 			labrador::Colour(248, 208, 96),
@@ -434,7 +499,7 @@ namespace manaclub::game
 		{
 			return;
 		}
-		this->counter_shatters_.push_back(CounterShatterFx{
+		push_capped(this->counter_shatters_, max_counter_shatters, CounterShatterFx{
 			center,
 			labrador::Colour(236, 72, 82),
 			labrador::Colour(72, 224, 240),
@@ -807,16 +872,9 @@ namespace manaclub::game
 
 		for (const FloatingTextPop& ft : this->floating_texts_)
 		{
-			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
-			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
-			const float y = ft.pos.y - (reduce_motion ? 8.0f : progress * ft.rise_px);
-			const labrador::Vector2F sz = measure_ui_text(resources, small_font, ft.text, cam_scale);
-			const labrador::RectangleF bg(
-				std::floor(ft.pos.x - sz.x * 0.5f - 3.0f),
-				std::floor(y - 2.0f),
-				sz.x + 6.0f,
-				13.0f);
-			list.draw_rect(bg, palette.bg.premultiplied(0.85f * alpha));
+			const FloatingTextPlacement pl = compute_floating_text_placement(
+				ft, resources, small_font, cam_scale, reduce_motion);
+			list.draw_rect(pl.bg, palette.bg.premultiplied(0.85f * pl.alpha));
 		}
 
 		float banner_alpha = 0.0f;
@@ -885,17 +943,10 @@ namespace manaclub::game
 
 		for (const FloatingTextPop& ft : this->floating_texts_)
 		{
-			const float progress = 1.0f - std::clamp(ft.timer / std::max(0.01f, ft.duration), 0.0f, 1.0f);
-			const float alpha = progress < 0.7f ? 1.0f : (1.0f - (progress - 0.7f) / 0.3f);
-			const float y = ft.pos.y - (reduce_motion ? 8.0f : progress * ft.rise_px);
-			const labrador::Vector2F sz = measure_ui_text(resources, small_font, ft.text, cam_scale);
-			const labrador::RectangleF bg(
-				std::floor(ft.pos.x - sz.x * 0.5f - 3.0f),
-				std::floor(y - 2.0f),
-				sz.x + 6.0f,
-				13.0f);
-			draw_centered_text(list, resources, small_font, bg, ft.text,
-				ft.colour.premultiplied(alpha));
+			const FloatingTextPlacement pl = compute_floating_text_placement(
+				ft, resources, small_font, cam_scale, reduce_motion);
+			draw_centered_text(list, resources, small_font, pl.bg, ft.text,
+				ft.colour.premultiplied(pl.alpha));
 		}
 
 		// Pass 3: phase banner text (mono_font atlas batch).

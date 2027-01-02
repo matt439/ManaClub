@@ -495,7 +495,8 @@ namespace manaclub::game
 		QuarantineResult quarantine_corrupt_file(const std::string& path)
 		{
 			QuarantineResult result;
-			const std::filesystem::path native = labrador::path_from_utf8(path);
+			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
 			std::error_code st_ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(native, st_ec);
@@ -508,18 +509,21 @@ namespace manaclub::game
 				}
 				return result;
 			}
-			if (st.type() == std::filesystem::file_type::not_found)
+			if (st.type() == std::filesystem::file_type::not_found &&
+				!codec::is_symlink_entry(native))
 			{
 				return result;
 			}
-			if (st.type() != std::filesystem::file_type::regular)
+			if (codec::is_symlink_entry(native) ||
+				st.type() != std::filesystem::file_type::regular)
 			{
 				result.error = "'" + path + "' is not a regular file";
 				return result;
 			}
 
 			const std::string dst_path = corrupt_path_for(path);
-			const std::filesystem::path dst_native = labrador::path_from_utf8(dst_path);
+			const std::filesystem::path dst_native = codec::normalize_path_for_symlink_check(
+				labrador::path_from_utf8(codec::trim_trailing_separators(dst_path)));
 			std::error_code dst_ec;
 			const std::filesystem::file_status dst_st =
 				std::filesystem::symlink_status(dst_native, dst_ec);
@@ -529,9 +533,10 @@ namespace manaclub::game
 					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
 				return result;
 			}
-			if (!dst_ec &&
-				dst_st.type() != std::filesystem::file_type::not_found &&
-				dst_st.type() != std::filesystem::file_type::regular)
+			if (codec::is_symlink_entry(dst_native) ||
+				(!dst_ec &&
+					dst_st.type() != std::filesystem::file_type::not_found &&
+					dst_st.type() != std::filesystem::file_type::regular))
 			{
 				result.error =
 					"quarantine path '" + dst_path + "' is not a regular file";

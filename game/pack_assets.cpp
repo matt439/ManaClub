@@ -24,6 +24,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -53,6 +54,16 @@ EM_JS(void, manaclub_fetch_lazy_bgm, (const char* url_c, const char* memfs_path_
 			if (!resp || !resp.ok) {
 				throw new Error("HTTP " + (resp ? resp.status : 0));
 			}
+			const contentType = (resp.headers && typeof resp.headers.get === "function")
+				? String(resp.headers.get("content-type") || "").toLowerCase()
+				: "";
+			if (contentType.indexOf("text/") !== -1 ||
+				contentType.indexOf("application/xhtml") !== -1 ||
+				contentType.indexOf("application/xml") !== -1 ||
+				contentType.indexOf("application/json") !== -1 ||
+				contentType.indexOf("image/") !== -1) {
+				throw new Error("Unexpected non-audio content-type: " + contentType);
+			}
 			return resp.arrayBuffer();
 		})
 		.then((buf) => {
@@ -60,6 +71,11 @@ EM_JS(void, manaclub_fetch_lazy_bgm, (const char* url_c, const char* memfs_path_
 				return;
 			}
 			const bytes = new Uint8Array(buf);
+			if (bytes.length < 4 ||
+				bytes[0] !== 0x4f || bytes[1] !== 0x67 ||
+				bytes[2] !== 0x67 || bytes[3] !== 0x53) {
+				throw new Error("Invalid Ogg capture header");
+			}
 			const slash = memfsPath.lastIndexOf("/");
 			if (slash > 0) {
 				const dir = memfsPath.slice(0, slash);
@@ -405,11 +421,23 @@ namespace manaclub::game
 			constexpr std::array<std::string_view, 5> frame_keys = {
 				"name", "position", "size", "origin", "rotated"
 			};
+			constexpr std::array<std::string_view, 2> size_keys = { "w", "h" };
 			for (std::size_t i = 0; i < frames.size(); ++i)
 			{
 				const labrador::JsonValue frame = frames.at(i);
 				frame.reject_unknown_keys(frame_keys);
 				const std::string name = frame.identifier("name");
+				const labrador::JsonValue size = frame.object("size");
+				size.reject_unknown_keys(size_keys);
+				const std::int64_t width = size.integer("w");
+				const std::int64_t height = size.integer("h");
+				if (width <= 0 || height <= 0)
+				{
+					throw std::runtime_error(
+						"Invalid sprite frame '" + name + "' in '" + json_path +
+						"': field 'size' must have positive dimensions (got " +
+						std::to_string(width) + "x" + std::to_string(height) + ").");
+				}
 				if (!name.empty())
 				{
 					names.push_back(name);
@@ -830,9 +858,20 @@ namespace manaclub::game
 				this->failed_lazy_stems_.insert(stem);
 				continue;
 			}
+			const std::string ogg_path = join_path(this->audio_dir_, stem + ".ogg");
+			const auto remove_corrupt_ogg = [&ogg_path]() noexcept
+			{
+				try
+				{
+					std::error_code rm_ec;
+					std::filesystem::remove(labrador::path_from_utf8(ogg_path), rm_ec);
+				}
+				catch (...)
+				{
+				}
+			};
 			try
 			{
-				const std::string ogg_path = join_path(this->audio_dir_, stem + ".ogg");
 				const std::string reg_name =
 					make_slot_name(this->instance_id_, this->active_slot_parity_, stem);
 				const labrador::AudioResources::MusicHandle handle = load_music_direct(
@@ -844,11 +883,13 @@ namespace manaclub::game
 				}
 				else
 				{
+					remove_corrupt_ogg();
 					this->failed_lazy_stems_.insert(stem);
 				}
 			}
 			catch (...)
 			{
+				remove_corrupt_ogg();
 				this->failed_lazy_stems_.insert(stem);
 			}
 		}
@@ -1016,7 +1057,20 @@ namespace manaclub::game
 			queued_music.insert(stem);
 		};
 
-		maybe_add_music(pack.audio.club_bgm, false);
+		const auto is_stripped_lazy_bgm_stem = [](std::string_view stem) noexcept -> bool
+		{
+			return stem == "duel_bgm" ||
+				stem == "boss_bgm" ||
+				stem == "cup_bgm" ||
+				stem == "puzzle_bgm" ||
+				stem == "victory_bgm";
+		};
+		const auto allow_lazy_for_override = [&](const std::string& stem) noexcept -> bool
+		{
+			return next_allow_lazy_http_fetch && is_stripped_lazy_bgm_stem(stem);
+		};
+
+		maybe_add_music(pack.audio.club_bgm, allow_lazy_for_override(pack.audio.club_bgm));
 		maybe_add_music(pack.audio.duel_bgm, next_allow_lazy_http_fetch);
 		maybe_add_music(pack.audio.boss_bgm, next_allow_lazy_http_fetch);
 		maybe_add_music(pack.audio.cup_bgm, next_allow_lazy_http_fetch);
@@ -1025,23 +1079,25 @@ namespace manaclub::game
 
 		for (const world::ClubDef& club : pack.clubs)
 		{
-			maybe_add_music(club.room_bgm, false);
-			maybe_add_music(club.duel_bgm, false);
+			maybe_add_music(club.room_bgm, allow_lazy_for_override(club.room_bgm));
+			maybe_add_music(club.duel_bgm, allow_lazy_for_override(club.duel_bgm));
 			for (const world::NpcDef& npc : club.npcs)
 			{
-				maybe_add_music(npc.duel_bgm, false);
+				maybe_add_music(npc.duel_bgm, allow_lazy_for_override(npc.duel_bgm));
 			}
 		}
 		for (const world::RivalArcDef& arc : pack.rival_arcs)
 		{
 			for (const world::RivalStageDef& stage : arc.stages)
 			{
-				maybe_add_music(stage.duel_bgm, false);
+				maybe_add_music(stage.duel_bgm, allow_lazy_for_override(stage.duel_bgm));
 			}
 		}
 		if (pack.has_tutorial)
 		{
-			maybe_add_music(pack.tutorial.tutor_npc.duel_bgm, false);
+			maybe_add_music(
+				pack.tutorial.tutor_npc.duel_bgm,
+				allow_lazy_for_override(pack.tutorial.tutor_npc.duel_bgm));
 		}
 
 		labrador::Renderer* renderer = app.renderer();

@@ -39,6 +39,8 @@ namespace manaclub::game
 		rules::AiDifficulty ai_tier = rules::AiDifficulty::veteran;
 		bool boss_bgm = false;
 		bool rematch_mode = false;
+		// Optional additive v4 flag (defaults false when omitted in older v4 snapshots).
+		bool is_title_defense = false;
 		int round_index = 0;
 		std::string player_deck_name;
 		std::vector<std::string> player_deck_cards;

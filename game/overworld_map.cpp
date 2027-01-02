@@ -184,8 +184,14 @@ namespace manaclub::game
 			{
 				return true;
 			}
-			// Keep the immediate entryways in front of doors unobstructed.
-			if (pos == GridPos{ 1, 4 } || pos == GridPos{ 7, 4 })
+			// Keep the immediate entryways in front of side doors unobstructed.
+			if (in_room_bounds(room.door_left) &&
+				pos == GridPos{ room.door_left.x + 1, room.door_left.y })
+			{
+				return true;
+			}
+			if (in_room_bounds(room.door_right) &&
+				pos == GridPos{ room.door_right.x - 1, room.door_right.y })
 			{
 				return true;
 			}
@@ -368,10 +374,6 @@ namespace manaclub::game
 				parsed.door_bottom = closest;
 			}
 
-			auto tile_open = [&parsed](GridPos p) noexcept -> bool
-			{
-				return in_room_bounds(p) && is_tile_walkable(parsed.tiles[cell_index(p)]);
-			};
 			auto tile_open_nondoor = [&parsed](GridPos p) noexcept -> bool
 			{
 				if (!in_room_bounds(p))
@@ -382,20 +384,62 @@ namespace manaclub::game
 				return t == RoomTile::floor || t == RoomTile::carpet;
 			};
 
+			// Compute non-door walkable tiles reachable from any door without crossing
+			// non-walkable cells or other door tiles, so spawn never lands in an enclosed pocket.
+			std::array<bool, tile_count> door_reachable{};
+			{
+				std::queue<GridPos> frontier;
+				for (const GridPos d : parsed.doors)
+				{
+					for (const GridPos delta : bfs_dirs)
+					{
+						const GridPos adj{ d.x + delta.x, d.y + delta.y };
+						if (!tile_open_nondoor(adj))
+						{
+							continue;
+						}
+						const std::size_t idx = cell_index(adj);
+						if (!door_reachable[idx])
+						{
+							door_reachable[idx] = true;
+							frontier.push(adj);
+						}
+					}
+				}
+				while (!frontier.empty())
+				{
+					const GridPos cur = frontier.front();
+					frontier.pop();
+					for (const GridPos delta : bfs_dirs)
+					{
+						const GridPos next{ cur.x + delta.x, cur.y + delta.y };
+						if (!tile_open_nondoor(next))
+						{
+							continue;
+						}
+						const std::size_t idx = cell_index(next);
+						if (!door_reachable[idx])
+						{
+							door_reachable[idx] = true;
+							frontier.push(next);
+						}
+					}
+				}
+			}
+			auto is_spawn_candidate = [&](GridPos p) noexcept -> bool
+			{
+				return tile_open_nondoor(p) && door_reachable[cell_index(p)];
+			};
+
 			bool spawn_set = false;
 			if (parsed.door_bottom.x >= 0)
 			{
 				const GridPos above{ parsed.door_bottom.x, parsed.door_bottom.y - 1 };
-				if (tile_open_nondoor(above))
+				if (is_spawn_candidate(above))
 				{
 					parsed.spawn = above;
 					spawn_set = true;
 				}
-			}
-			if (!spawn_set && tile_open_nondoor(GridPos{ 4, 6 }))
-			{
-				parsed.spawn = GridPos{ 4, 6 };
-				spawn_set = true;
 			}
 			if (!spawn_set)
 			{
@@ -413,7 +457,7 @@ namespace manaclub::game
 					for (const GridPos delta : bfs_dirs)
 					{
 						const GridPos adj{ d.x + delta.x, d.y + delta.y };
-						if (tile_open_nondoor(adj))
+						if (is_spawn_candidate(adj))
 						{
 							parsed.spawn = adj;
 							spawn_set = true;
@@ -433,7 +477,7 @@ namespace manaclub::game
 					for (const GridPos delta : bfs_dirs)
 					{
 						const GridPos adj{ d.x + delta.x, d.y + delta.y };
-						if (tile_open_nondoor(adj))
+						if (is_spawn_candidate(adj))
 						{
 							parsed.spawn = adj;
 							spawn_set = true;
@@ -446,6 +490,11 @@ namespace manaclub::game
 					}
 				}
 			}
+			if (!spawn_set && is_spawn_candidate(GridPos{ 4, 6 }))
+			{
+				parsed.spawn = GridPos{ 4, 6 };
+				spawn_set = true;
+			}
 			if (!spawn_set)
 			{
 				for (int y = 0; y < overworld_room_height && !spawn_set; ++y)
@@ -453,7 +502,8 @@ namespace manaclub::game
 					for (int x = 0; x < overworld_room_width && !spawn_set; ++x)
 					{
 						const GridPos p{ x, y };
-						if (parsed.tiles[cell_index(p)] == RoomTile::carpet)
+						if (parsed.tiles[cell_index(p)] == RoomTile::carpet &&
+							is_spawn_candidate(p))
 						{
 							parsed.spawn = p;
 							spawn_set = true;
@@ -468,7 +518,7 @@ namespace manaclub::game
 					for (int x = 0; x < overworld_room_width && !spawn_set; ++x)
 					{
 						const GridPos p{ x, y };
-						if (tile_open(p))
+						if (is_spawn_candidate(p))
 						{
 							parsed.spawn = p;
 							spawn_set = true;
@@ -499,25 +549,16 @@ namespace manaclub::game
 			return false;
 		}
 
-		bool can_place_blocking_prop(const ClubRoom& room, GridPos pos) noexcept
+		std::array<bool, tile_count> flood_fill_room(
+			const ClubRoom& room,
+			GridPos blocked) noexcept
 		{
-			if (!in_room_bounds(pos) || is_slot_reserved(room, pos))
-			{
-				return false;
-			}
-			if (!is_walkable(room, pos) || prop_at(room, pos) != nullptr)
-			{
-				return false;
-			}
-
-			// Verify via BFS from spawn that placing a blocker at `pos` keeps
-			// all NPCs, doors, plinth, and the prop itself reachable.
 			std::array<bool, tile_count> visited{};
-			std::queue<GridPos> frontier;
-			if (!in_room_bounds(room.spawn) || room.spawn == pos)
+			if (!in_room_bounds(room.spawn) || room.spawn == blocked)
 			{
-				return false;
+				return visited;
 			}
+			std::queue<GridPos> frontier;
 			visited[cell_index(room.spawn)] = true;
 			frontier.push(room.spawn);
 
@@ -528,12 +569,15 @@ namespace manaclub::game
 				for (const GridPos delta : bfs_dirs)
 				{
 					const GridPos next{ cur.x + delta.x, cur.y + delta.y };
-					if (!in_room_bounds(next) || next == pos)
+					if (!in_room_bounds(next) || next == blocked)
 					{
 						continue;
 					}
 					const std::size_t idx = cell_index(next);
-					if (visited[idx] || !is_walkable(room, next))
+					// Never traverse through door tiles or treat them as standing tiles.
+					if (visited[idx] ||
+						room.tiles[idx] == RoomTile::door ||
+						!is_walkable(room, next))
 					{
 						continue;
 					}
@@ -541,6 +585,19 @@ namespace manaclub::game
 					frontier.push(next);
 				}
 			}
+			return visited;
+		}
+
+		bool preserves_room_reachability(const ClubRoom& room, GridPos pos) noexcept
+		{
+			// Verify via BFS from spawn that blocking `pos` keeps all NPCs, visitors,
+			// stations, already-reachable inspectable props, doors, plinth, and `pos`
+			// itself reachable without traversing through door tiles.
+			if (!in_room_bounds(room.spawn) || room.spawn == pos)
+			{
+				return false;
+			}
+			const std::array<bool, tile_count> visited = flood_fill_room(room, pos);
 
 			if (!has_visited_neighbor(visited, pos))
 			{
@@ -565,6 +622,25 @@ namespace manaclub::game
 				if (!has_visited_neighbor(visited, station.pos))
 				{
 					return false;
+				}
+			}
+			if (!room.props.empty())
+			{
+				std::optional<std::array<bool, tile_count>> baseline;
+				for (const RoomProp& existing : room.props)
+				{
+					if (!existing.inspectable || has_visited_neighbor(visited, existing.pos))
+					{
+						continue;
+					}
+					if (!baseline.has_value())
+					{
+						baseline = flood_fill_room(room, GridPos{ -1, -1 });
+					}
+					if (has_visited_neighbor(*baseline, existing.pos))
+					{
+						return false;
+					}
 				}
 			}
 			if (in_room_bounds(room.plinth_pos) &&
@@ -588,6 +664,19 @@ namespace manaclub::game
 			return true;
 		}
 
+		bool can_place_blocking_prop(const ClubRoom& room, GridPos pos) noexcept
+		{
+			if (!in_room_bounds(pos) || is_slot_reserved(room, pos))
+			{
+				return false;
+			}
+			if (!is_walkable(room, pos) || prop_at(room, pos) != nullptr)
+			{
+				return false;
+			}
+			return preserves_room_reachability(room, pos);
+		}
+
 		bool can_place_actor_preserving_reachability(const ClubRoom& room, GridPos pos) noexcept
 		{
 			if (!in_room_bounds(pos) || is_core_reserved(room, pos))
@@ -598,81 +687,7 @@ namespace manaclub::game
 			{
 				return false;
 			}
-			if (!in_room_bounds(room.spawn) || room.spawn == pos)
-			{
-				return false;
-			}
-
-			std::array<bool, tile_count> visited{};
-			std::queue<GridPos> frontier;
-			visited[cell_index(room.spawn)] = true;
-			frontier.push(room.spawn);
-
-			while (!frontier.empty())
-			{
-				const GridPos cur = frontier.front();
-				frontier.pop();
-				for (const GridPos delta : bfs_dirs)
-				{
-					const GridPos next{ cur.x + delta.x, cur.y + delta.y };
-					if (!in_room_bounds(next) || next == pos)
-					{
-						continue;
-					}
-					const std::size_t idx = cell_index(next);
-					if (visited[idx] || !is_walkable(room, next))
-					{
-						continue;
-					}
-					visited[idx] = true;
-					frontier.push(next);
-				}
-			}
-
-			if (!has_visited_neighbor(visited, pos))
-			{
-				return false;
-			}
-			for (const RoomNpcPlacement& npc : room.npcs)
-			{
-				if (!has_visited_neighbor(visited, npc.pos))
-				{
-					return false;
-				}
-			}
-			for (const RoomVisitorPlacement& visitor : room.visitors)
-			{
-				if (!has_visited_neighbor(visited, visitor.pos))
-				{
-					return false;
-				}
-			}
-			for (const RoomStation& station : room.stations)
-			{
-				if (!has_visited_neighbor(visited, station.pos))
-				{
-					return false;
-				}
-			}
-			if (in_room_bounds(room.plinth_pos) &&
-				!has_visited_neighbor(visited, room.plinth_pos))
-			{
-				return false;
-			}
-			for (int y = 0; y < overworld_room_height; ++y)
-			{
-				for (int x = 0; x < overworld_room_width; ++x)
-				{
-					const GridPos p{ x, y };
-					if (room.tiles[cell_index(p)] == RoomTile::door &&
-						!visited[cell_index(p)] &&
-						!has_visited_neighbor(visited, p))
-					{
-						return false;
-					}
-				}
-			}
-			return true;
+			return preserves_room_reachability(room, pos);
 		}
 
 		bool npc_has_secret_gate(const world::NpcDef& npc) noexcept
@@ -730,7 +745,9 @@ namespace manaclub::game
 					continue;
 				}
 				const RoomTile tile = tile_at(room, pos);
-				if (tile == RoomTile::door ||
+				if (is_core_reserved(room, pos) ||
+					tile == RoomTile::plinth ||
+					tile == RoomTile::station ||
 					npc_at(room, pos) != nullptr ||
 					visitor_at(room, pos) != nullptr ||
 					prop_at(room, pos) != nullptr)
@@ -761,7 +778,8 @@ namespace manaclub::game
 				{
 					out_has_sign = true;
 				}
-				else if (prop.kind == world::ClubPropKind::bookshelf)
+				else if (prop.kind == world::ClubPropKind::bookshelf ||
+					prop.kind == world::ClubPropKind::trophy_case)
 				{
 					out_has_bookshelf = true;
 				}
@@ -833,9 +851,13 @@ namespace manaclub::game
 			}};
 			for (const GridPos pos : spots)
 			{
+				const GridPos below{ pos.x, pos.y + 1 };
 				if (in_room_bounds(pos) &&
 					room.tiles[cell_index(pos)] == RoomTile::wall &&
-					!has_prop_at(room, pos))
+					!has_prop_at(room, pos) &&
+					is_walkable(room, below) &&
+					room.tiles[cell_index(below)] != RoomTile::door &&
+					!has_prop_at(room, below))
 				{
 					room.props.push_back(RoomProp{
 						RoomPropKind::banner,
@@ -1102,6 +1124,11 @@ namespace manaclub::game
 				{
 					continue;
 				}
+				// Never route through intermediate door tiles (stepping on a door exits the room).
+				if (next != goal && room.tiles[next_idx] == RoomTile::door)
+				{
+					continue;
+				}
 				visited[next_idx] = true;
 				parent[next_idx] = cur_idx;
 				frontier.push(next);
@@ -1135,10 +1162,11 @@ namespace manaclub::game
 		{
 			return std::nullopt;
 		}
-		// Already orthogonally adjacent on a valid walkable tile?
+		// Already orthogonally adjacent on a valid non-door walkable tile?
 		if (manhattan_dist(target, from) == 1 &&
 			in_room_bounds(from) &&
-			is_walkable(room, from))
+			is_walkable(room, from) &&
+			room.tiles[cell_index(from)] != RoomTile::door)
 		{
 			return from;
 		}
@@ -1149,7 +1177,8 @@ namespace manaclub::game
 		for (const GridPos delta : adjacent_dirs)
 		{
 			const GridPos candidate{ target.x + delta.x, target.y + delta.y };
-			if (!is_walkable(room, candidate))
+			if (!is_walkable(room, candidate) ||
+				room.tiles[cell_index(candidate)] == RoomTile::door)
 			{
 				continue;
 			}
@@ -1306,84 +1335,165 @@ namespace manaclub::game
 			return p;
 		};
 
-		std::size_t explicit_cursor = 0;
-		std::size_t member_cursor = 0;
+		// 1. Regulation duel tables overlay every RoomTile::table cell.
+		add_duel_table_props(room);
+
+		// 2. Place pack-authored ClubDef::props before dynamic NPC assignment so
+		// fixed authored props are never silently dropped on member_slots collisions.
+		bool has_authored_sign = false;
+		bool has_authored_bookshelf = false;
+		add_authored_club_props(room, club, has_authored_sign, has_authored_bookshelf);
+
+		// Pre-collect authored secret_slot coordinates for all secret challengers so
+		// non-secret members and rivals keep stable positions and never steal them.
+		std::vector<GridPos> reserved_secret_slots;
+		for (const world::NpcDef& npc : club.npcs)
+		{
+			if (npc_has_secret_gate(npc) && npc.secret_slot.has_value())
+			{
+				const GridPos pos{ npc.secret_slot->x, npc.secret_slot->y };
+				if (in_room_bounds(pos))
+				{
+					reserved_secret_slots.push_back(pos);
+				}
+			}
+		}
+		auto is_reserved_secret_slot = [&](GridPos pos) noexcept -> bool
+		{
+			return std::find(
+				reserved_secret_slots.begin(),
+				reserved_secret_slots.end(),
+				pos) != reserved_secret_slots.end();
+		};
 
 		auto claim_next_slot = [&](bool prefer_dais) -> std::optional<CandidateSlot>
 		{
-			while (explicit_cursor < explicit_slots.size())
+			auto find_open_slot = [&](bool allow_props, bool allow_reserved, bool allow_secret)
+				-> std::optional<CandidateSlot>
 			{
-				const CandidateSlot slot = explicit_slots[explicit_cursor++];
-				if (can_place_actor_preserving_reachability(room, slot.pos))
+				auto slot_allowed = [&](GridPos pos) noexcept -> bool
 				{
-					return slot;
-				}
-			}
-			if (prefer_dais && !room.has_custom_layout)
-			{
-				const GridPos dais{ 4, 2 };
-				if (can_place_actor_preserving_reachability(room, dais))
+					if (!allow_reserved && is_slot_reserved(room, pos))
+					{
+						return false;
+					}
+					if (!allow_secret && is_reserved_secret_slot(pos))
+					{
+						return false;
+					}
+					if (!allow_props && has_prop_at(room, pos))
+					{
+						return false;
+					}
+					return can_place_actor_preserving_reachability(room, pos);
+				};
+
+				if (prefer_dais && !room.has_custom_layout)
 				{
-					return CandidateSlot{ dais, FacingDir::down };
+					const GridPos dais{ 4, 2 };
+					if (slot_allowed(dais))
+					{
+						return CandidateSlot{ dais, FacingDir::down };
+					}
 				}
-			}
-			while (member_cursor < member_slots.size())
+				for (const CandidateSlot& slot : member_slots)
+				{
+					if (slot_allowed(slot.pos))
+					{
+						return slot;
+					}
+				}
+				for (int y = 1; y < overworld_room_height - 1; ++y)
+				{
+					for (int x = 1; x < overworld_room_width - 1; ++x)
+					{
+						const GridPos pos{ x, y };
+						if (slot_allowed(pos))
+						{
+							return CandidateSlot{ pos, FacingDir::down };
+						}
+					}
+				}
+				for (int y = 0; y < overworld_room_height; ++y)
+				{
+					for (int x = 0; x < overworld_room_width; ++x)
+					{
+						if (y > 0 && y < overworld_room_height - 1 &&
+							x > 0 && x < overworld_room_width - 1)
+						{
+							continue;
+						}
+						const GridPos pos{ x, y };
+						if (slot_allowed(pos))
+						{
+							return CandidateSlot{ pos, FacingDir::down };
+						}
+					}
+				}
+				return std::nullopt;
+			};
+
+			// Pass 1: honor explicit slots (allowing non-solid props per pack contract)
+			// while avoiding reserved secret slots.
+			for (const CandidateSlot& slot : explicit_slots)
 			{
-				const CandidateSlot slot = member_slots[member_cursor++];
-				if (!is_slot_reserved(room, slot.pos) &&
+				if (!is_reserved_secret_slot(slot.pos) &&
 					can_place_actor_preserving_reachability(room, slot.pos))
 				{
 					return slot;
 				}
 			}
-			for (int y = 1; y < overworld_room_height - 1; ++y)
+			// Pass 2: clean tiles avoiding entryways, props, and secret slots.
+			if (const auto slot = find_open_slot(false, false, false); slot.has_value())
 			{
-				for (int x = 1; x < overworld_room_width - 1; ++x)
+				return slot;
+			}
+			// Pass 3: allow standing on non-solid props before borrowing secret slots.
+			if (const auto slot = find_open_slot(true, false, false); slot.has_value())
+			{
+				return slot;
+			}
+			// Pass 4: borrow a secret slot only if no other non-entryway tile remains.
+			for (const CandidateSlot& slot : explicit_slots)
+			{
+				if (can_place_actor_preserving_reachability(room, slot.pos))
 				{
-					const GridPos pos{ x, y };
-					if (!is_slot_reserved(room, pos) &&
-						can_place_actor_preserving_reachability(room, pos))
-					{
-						return CandidateSlot{ pos, FacingDir::down };
-					}
+					return slot;
 				}
 			}
-			for (int y = 0; y < overworld_room_height; ++y)
+			if (const auto slot = find_open_slot(false, false, true); slot.has_value())
 			{
-				for (int x = 0; x < overworld_room_width; ++x)
-				{
-					if (y > 0 && y < overworld_room_height - 1 &&
-						x > 0 && x < overworld_room_width - 1)
-					{
-						continue;
-					}
-					const GridPos pos{ x, y };
-					if (!is_slot_reserved(room, pos) &&
-						can_place_actor_preserving_reachability(room, pos))
-					{
-						return CandidateSlot{ pos, FacingDir::down };
-					}
-				}
+				return slot;
 			}
-			for (int y = 0; y < overworld_room_height; ++y)
+			if (const auto slot = find_open_slot(true, false, true); slot.has_value())
 			{
-				for (int x = 0; x < overworld_room_width; ++x)
-				{
-					const GridPos pos{ x, y };
-					if (is_slot_reserved(room, pos) &&
-						can_place_actor_preserving_reachability(room, pos))
-					{
-						return CandidateSlot{ pos, FacingDir::down };
-					}
-				}
+				return slot;
 			}
-			return std::nullopt;
+			// Pass 5: last resort — allow reserved entryway slots so no NPC is dropped.
+			if (const auto slot = find_open_slot(false, true, true); slot.has_value())
+			{
+				return slot;
+			}
+			return find_open_slot(true, true, true);
 		};
 
 		if (boss_index.has_value())
 		{
-			if (const std::optional<CandidateSlot> slot = claim_next_slot(true);
-				slot.has_value())
+			std::optional<CandidateSlot> slot;
+			const world::NpcDef& boss = club.npcs[*boss_index];
+			if (npc_has_secret_gate(boss) && boss.secret_slot.has_value())
+			{
+				const GridPos candidate{ boss.secret_slot->x, boss.secret_slot->y };
+				if (can_place_actor_preserving_reachability(room, candidate))
+				{
+					slot = CandidateSlot{ candidate, to_game_facing(boss.secret_slot->facing) };
+				}
+			}
+			if (!slot.has_value())
+			{
+				slot = claim_next_slot(true);
+			}
+			if (slot.has_value())
 			{
 				room.npcs.push_back(make_placement(*boss_index, slot->pos, slot->facing));
 			}
@@ -1469,14 +1579,6 @@ namespace manaclub::game
 			}
 			room.npcs.push_back(std::move(rival));
 		}
-
-		// 1. Regulation duel tables overlay every RoomTile::table cell.
-		add_duel_table_props(room);
-
-		// 2. Additive pack-authored ClubDef::props lore props (take precedence over auto banners).
-		bool has_authored_sign = false;
-		bool has_authored_bookshelf = false;
-		add_authored_club_props(room, club, has_authored_sign, has_authored_bookshelf);
 
 		// 2b. Wall-mounted club banners flanking the badge plinth where unoccupied.
 		const std::string banner_title = club.badge_name.empty() ? club.name : club.badge_name;
@@ -1598,7 +1700,12 @@ namespace manaclub::game
 				const std::array<GridPos, 2> wall_shelves = {{ { 1, 0 }, { 7, 0 } }};
 				for (const GridPos pos : wall_shelves)
 				{
-					if (tile_at(room, pos) == RoomTile::wall && !has_prop_at(room, pos))
+					const GridPos below{ pos.x, pos.y + 1 };
+					if (tile_at(room, pos) == RoomTile::wall &&
+						!has_prop_at(room, pos) &&
+						is_walkable(room, below) &&
+						room.tiles[cell_index(below)] != RoomTile::door &&
+						!has_prop_at(room, below))
 					{
 						room.props.push_back(RoomProp{
 							RoomPropKind::bookshelf,
@@ -1613,6 +1720,15 @@ namespace manaclub::game
 				}
 			}
 		}
+
+		// Keep wall-row props ordered before lower-row props for overhang rendering.
+		std::stable_sort(
+			room.props.begin(),
+			room.props.end(),
+			[](const RoomProp& a, const RoomProp& b) noexcept
+			{
+				return a.pos.y < b.pos.y;
+			});
 
 		return room;
 	}

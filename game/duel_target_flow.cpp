@@ -92,6 +92,463 @@ namespace manaclub::game
 					pdef->type == rules::CardType::enchantment);
 		}
 
+		bool is_land_permanent(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int perm_id,
+			int expected_controller = -1) noexcept
+		{
+			const rules::Permanent* perm = rules::find_permanent(match, perm_id);
+			if (perm == nullptr ||
+				(expected_controller >= 0 && perm->controller != expected_controller))
+			{
+				return false;
+			}
+			const rules::CardDef* pdef = catalog.find(perm->card_id);
+			return pdef != nullptr && pdef->type == rules::CardType::land;
+		}
+
+		struct TargetComposition
+		{
+			bool has_support = false;
+			bool has_land = false;
+			bool has_creature = false;
+			bool has_non_support = false;
+			bool has_player_support = false;
+			bool has_opp_support = false;
+			bool support_only() const noexcept { return has_support && !has_non_support; }
+		};
+
+		TargetComposition classify_legal_targets(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player,
+			const std::vector<rules::Target>& legal) noexcept
+		{
+			TargetComposition comp;
+			const int opp = 1 - player;
+			for (const rules::Target& t : legal)
+			{
+				if (t.kind != rules::TargetKind::permanent)
+				{
+					comp.has_non_support = true;
+					continue;
+				}
+				const rules::Permanent* perm = rules::find_permanent(match, t.id);
+				const rules::CardDef* pdef = (perm != nullptr) ? catalog.find(perm->card_id) : nullptr;
+				if (perm == nullptr || pdef == nullptr)
+				{
+					comp.has_non_support = true;
+					continue;
+				}
+				if (pdef->type == rules::CardType::artifact ||
+					pdef->type == rules::CardType::enchantment)
+				{
+					comp.has_support = true;
+					if (perm->controller == player) comp.has_player_support = true;
+					else if (perm->controller == opp) comp.has_opp_support = true;
+				}
+				else if (pdef->type == rules::CardType::land)
+				{
+					comp.has_land = true;
+					comp.has_non_support = true;
+				}
+				else if (pdef->type == rules::CardType::creature)
+				{
+					comp.has_creature = true;
+					comp.has_non_support = true;
+				}
+				else
+				{
+					comp.has_non_support = true;
+				}
+			}
+			return comp;
+		}
+
+		int choose_preferred_support_tab(
+			const TargetComposition& comp,
+			rules::EffectKind kind) noexcept
+		{
+			const bool prefer_self =
+				kind == rules::EffectKind::add_charge_counters ||
+				kind == rules::EffectKind::create_token_copy ||
+				kind == rules::EffectKind::add_plus_counters ||
+				kind == rules::EffectKind::add_shield_counters ||
+				kind == rules::EffectKind::add_keyword_counter ||
+				kind == rules::EffectKind::buff_until_eot;
+			if (prefer_self)
+			{
+				if (comp.has_player_support) return 0;
+				if (comp.has_opp_support) return 1;
+				return 0;
+			}
+			if (comp.has_opp_support) return 1;
+			if (comp.has_player_support) return 0;
+			return 1;
+		}
+
+		bool effect_targets_non_creature_permanent(const rules::SpellEffect& eff) noexcept
+		{
+			if (eff.kind == rules::EffectKind::destroy_support)
+			{
+				return true;
+			}
+			if (eff.kind == rules::EffectKind::add_charge_counters &&
+				eff.target == rules::EffectTarget::default_target)
+			{
+				return true;
+			}
+			if (eff.kind == rules::EffectKind::create_token_copy &&
+				(eff.target == rules::EffectTarget::default_target ||
+					eff.target == rules::EffectTarget::any))
+			{
+				return true;
+			}
+			return false;
+		}
+
+		const char* spell_target_prompt(const rules::SpellEffect& eff) noexcept
+		{
+			if (eff.kind == rules::EffectKind::deal_damage &&
+				(eff.target == rules::EffectTarget::default_target ||
+					eff.target == rules::EffectTarget::any))
+			{
+				return "Tap creature or player";
+			}
+			if (eff.target == rules::EffectTarget::attacking_creature)
+			{
+				return "Tap attacking creature";
+			}
+			if (eff.target == rules::EffectTarget::blocking_creature)
+			{
+				return "Tap blocking creature";
+			}
+			if ((eff.kind == rules::EffectKind::add_charge_counters &&
+					eff.target == rules::EffectTarget::default_target) ||
+				(eff.kind == rules::EffectKind::create_token_copy &&
+					(eff.target == rules::EffectTarget::default_target ||
+						eff.target == rules::EffectTarget::any)))
+			{
+				return "Tap target permanent";
+			}
+			return "Tap target creature";
+		}
+
+		bool is_harmful_effect(const rules::SpellEffect& eff) noexcept
+		{
+			switch (eff.kind)
+			{
+			case rules::EffectKind::deal_damage:
+			case rules::EffectKind::destroy_creature:
+			case rules::EffectKind::exile_creature:
+			case rules::EffectKind::bounce_creature:
+			case rules::EffectKind::tap_creature:
+			case rules::EffectKind::destroy_support:
+			case rules::EffectKind::counter_spell:
+			case rules::EffectKind::add_minus_counters:
+			case rules::EffectKind::add_stun_counters:
+				return true;
+			case rules::EffectKind::buff_until_eot:
+				return eff.power_delta < 0 || eff.toughness_delta < 0;
+			default:
+				return false;
+			}
+		}
+
+		bool is_harmful_self_target(
+			const rules::MatchState& match,
+			int player,
+			const std::vector<rules::SpellEffect>& effs,
+			const rules::Target& target) noexcept
+		{
+			const bool harmful = std::any_of(
+				effs.begin(),
+				effs.end(),
+				[](const rules::SpellEffect& e) noexcept { return is_harmful_effect(e); });
+			if (!harmful)
+			{
+				return false;
+			}
+			if (target.kind == rules::TargetKind::player)
+			{
+				return target.id == player;
+			}
+			if (target.kind == rules::TargetKind::permanent)
+			{
+				const rules::Permanent* p = rules::find_permanent(match, target.id);
+				return p != nullptr && p->controller == player;
+			}
+			if (target.kind == rules::TargetKind::stack_item)
+			{
+				for (const rules::StackItem& item : match.stack)
+				{
+					if (item.stack_id == target.id)
+					{
+						return item.controller == player;
+					}
+				}
+			}
+			return false;
+		}
+
+		void exclude_self_graveyard_target(
+			std::vector<rules::Target>& targets,
+			const rules::MatchState& match,
+			int player,
+			const PendingCastState& state) noexcept
+		{
+			if (!state.active || !state.from_graveyard)
+			{
+				return;
+			}
+			targets.erase(
+				std::remove_if(targets.begin(), targets.end(),
+					[&match, player, self_idx = state.zone_index](const rules::Target& t) noexcept
+					{
+						if (t.kind != rules::TargetKind::graveyard_card)
+						{
+							return false;
+						}
+						const auto gy_idx = rules::find_graveyard_target_index(match, player, t.id);
+						return gy_idx.has_value() && *gy_idx == self_idx;
+					}),
+				targets.end());
+		}
+
+		bool land_matches_badge(
+			const rules::CardDef& def,
+			const DuelLandBadge& badge) noexcept
+		{
+			const rules::ManaColorList colors = rules::card_mana_colors(def);
+			if (!badge.is_colorless)
+			{
+				if (colors.contains(badge.color))
+				{
+					return true;
+				}
+			}
+			else if (colors.empty())
+			{
+				return true;
+			}
+			for (const rules::ActivatedAbilityDef& ab : def.activated_abilities)
+			{
+				if (!rules::is_pure_mana_ability(ab) || !ab.mana_cost.empty())
+				{
+					continue;
+				}
+				auto matches_eff = [&](const rules::SpellEffect& eff) noexcept
+				{
+					if (eff.kind != rules::EffectKind::add_mana || eff.amount <= 0)
+					{
+						return false;
+					}
+					if (badge.is_colorless)
+					{
+						return !eff.mana_color.has_value();
+					}
+					return eff.mana_color.has_value() && *eff.mana_color == badge.color;
+				};
+				if (!ab.effects.empty())
+				{
+					for (const rules::SpellEffect& eff : ab.effects)
+					{
+						if (matches_eff(eff)) return true;
+					}
+				}
+				else if (matches_eff(ab.effect))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::vector<int> matching_land_ids(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			const std::vector<rules::Target>& legal,
+			int controller,
+			const DuelLandBadge& badge)
+		{
+			std::vector<int> ids;
+			for (const rules::Target& t : legal)
+			{
+				if (t.kind != rules::TargetKind::permanent ||
+					!is_land_permanent(match, catalog, t.id, controller))
+				{
+					continue;
+				}
+				const rules::Permanent* perm = rules::find_permanent(match, t.id);
+				const rules::CardDef* def = (perm != nullptr) ? catalog.find(perm->card_id) : nullptr;
+				if (def != nullptr && land_matches_badge(*def, badge))
+				{
+					ids.push_back(t.id);
+				}
+			}
+			return ids;
+		}
+
+		std::optional<rules::Target> single_legal_support(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			const std::vector<rules::Target>& legal,
+			int controller) noexcept
+		{
+			std::optional<rules::Target> found;
+			for (const rules::Target& t : legal)
+			{
+				if (t.kind != rules::TargetKind::permanent ||
+					!is_support_permanent(match, catalog, t.id, controller))
+				{
+					continue;
+				}
+				if (found.has_value())
+				{
+					return std::nullopt;
+				}
+				found = t;
+			}
+			return found;
+		}
+
+		TargetingMode active_mode_with_catalog(
+			const DuelTargetFlow& flow,
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player) noexcept
+		{
+			if (rules::needs_trigger_target(match) &&
+				match.pending_triggers.front().controller == player)
+			{
+				return TargetingMode::trigger_target;
+			}
+			if (rules::needs_forced_sacrifice(match, catalog))
+			{
+				if (const rules::PendingSacrifice* sac = match.pending_sacrifice();
+					sac != nullptr && sac->player == player)
+				{
+					return TargetingMode::forced_sacrifice;
+				}
+			}
+			if (flow.state().active)
+			{
+				return flow.state().mode;
+			}
+			return TargetingMode::none;
+		}
+
+		int unaffordable_trigger_ward_tax(
+			const DuelTargetFlow& flow,
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player,
+			const rules::Target& candidate) noexcept
+		{
+			if (candidate.kind != rules::TargetKind::permanent ||
+				match.pending_triggers.empty())
+			{
+				return 0;
+			}
+			const rules::PendingTrigger& front = match.pending_triggers.front();
+			if (front.controller != player)
+			{
+				return 0;
+			}
+			const rules::SpellEffect* eff = pending_trigger_effect(front);
+			if (eff == nullptr)
+			{
+				return 0;
+			}
+			if (eff->kind == rules::EffectKind::fight && front.source_permanent_id > 0 &&
+				candidate.id == front.source_permanent_id)
+			{
+				return 0;
+			}
+			const rules::CardDef* source_def = catalog.find(front.source_card_id);
+			if (!rules::is_valid_effect_target(
+				match, catalog, front.controller, *eff, candidate, source_def))
+			{
+				return 0;
+			}
+			const int ward_tax = flow.ward_cost_for_target(match, catalog, player, candidate);
+			if (ward_tax <= 0)
+			{
+				return 0;
+			}
+			rules::ManaCost ward_cost;
+			ward_cost.generic = ward_tax;
+			try
+			{
+				if (!rules::plan_auto_tap(match, catalog, player, ward_cost).has_value())
+				{
+					return ward_tax;
+				}
+			}
+			catch (...)
+			{
+				return ward_tax;
+			}
+			return 0;
+		}
+
+		const char* support_target_toast(bool is_destroy_support) noexcept
+		{
+			return is_destroy_support ? "Tap a support to destroy" : "Tap a target support";
+		}
+
+		bool active_flow_is_destroy_support(
+			const DuelTargetFlow& flow,
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int player,
+			TargetingMode mode) noexcept
+		{
+			if (mode == TargetingMode::trigger_target && !match.pending_triggers.empty())
+			{
+				const rules::SpellEffect* eff = pending_trigger_effect(match.pending_triggers.front());
+				return eff != nullptr && eff->kind == rules::EffectKind::destroy_support;
+			}
+			if (mode == TargetingMode::activated_ability)
+			{
+				const PendingCastState& st = flow.state();
+				const rules::Permanent* src = rules::find_permanent(match, st.source_perm_id);
+				const rules::CardDef* def = (src != nullptr) ? catalog.find(src->card_id) : nullptr;
+				if (def == nullptr || st.ability_index >= def->activated_abilities.size())
+				{
+					return false;
+				}
+				const rules::ActivatedAbilityDef& ab = def->activated_abilities[st.ability_index];
+				if (!ab.effects.empty())
+				{
+					for (const rules::SpellEffect& e : ab.effects)
+					{
+						if (rules::effect_requires_target(e))
+						{
+							return e.kind == rules::EffectKind::destroy_support;
+						}
+					}
+					return false;
+				}
+				return ab.effect.kind == rules::EffectKind::destroy_support;
+			}
+			const rules::CardDef* def = flow.active_card_def(match, catalog, player);
+			if (def == nullptr)
+			{
+				return false;
+			}
+			const auto effs = flow.active_spell_effects(*def);
+			for (const rules::SpellEffect& e : effs)
+			{
+				if (rules::effect_requires_target(e))
+				{
+					return e.kind == rules::EffectKind::destroy_support;
+				}
+			}
+			return false;
+		}
+
 		bool match_has_modifier_badge(const rules::MatchState& match) noexcept
 		{
 			return !match.config.effective_modifiers().empty() ||
@@ -254,7 +711,7 @@ namespace manaclub::game
 		int player,
 		std::optional<std::size_t> drag_hand_index) const
 	{
-		const TargetingMode mode = this->active_mode(match, player);
+		const TargetingMode mode = active_mode_with_catalog(*this, match, catalog, player);
 		if (mode == TargetingMode::trigger_target)
 		{
 			return rules::legal_targets_for_pending_trigger(
@@ -311,24 +768,33 @@ namespace manaclub::game
 			const rules::CardDef* def = this->active_card_def(match, catalog, player);
 			if (def != nullptr)
 			{
+				std::vector<rules::Target> targets;
 				if (is_valid_modal_index(*def, this->state_.chosen_mode))
 				{
 					if (this->state_.primary_target.kind != rules::TargetKind::none &&
 						rules::mode_requires_secondary_target(*def, this->state_.chosen_mode))
 					{
-						return rules::legal_secondary_targets_for_mode(
+						targets = rules::legal_secondary_targets_for_mode(
 							match, catalog, player, *def, this->state_.chosen_mode, this->state_.primary_target);
 					}
-					return rules::legal_targets_for_mode(
-						match, catalog, player, *def, this->state_.chosen_mode);
+					else
+					{
+						targets = rules::legal_targets_for_mode(
+							match, catalog, player, *def, this->state_.chosen_mode);
+					}
 				}
-				if (this->state_.primary_target.kind != rules::TargetKind::none &&
+				else if (this->state_.primary_target.kind != rules::TargetKind::none &&
 					rules::spell_requires_secondary_target(*def))
 				{
-					return rules::legal_secondary_targets_for_card(
+					targets = rules::legal_secondary_targets_for_card(
 						match, catalog, player, *def, this->state_.primary_target);
 				}
-				return rules::legal_targets_for_card(match, catalog, player, *def);
+				else
+				{
+					targets = rules::legal_targets_for_card(match, catalog, player, *def);
+				}
+				exclude_self_graveyard_target(targets, match, player, this->state_);
+				return targets;
 			}
 		}
 		if (drag_hand_index.has_value())
@@ -351,7 +817,7 @@ namespace manaclub::game
 		const rules::CardCatalog& catalog,
 		int player) const
 	{
-		const TargetingMode mode = this->active_mode(match, player);
+		const TargetingMode mode = active_mode_with_catalog(*this, match, catalog, player);
 		if (mode == TargetingMode::trigger_target)
 		{
 			const auto& front = match.pending_triggers.front();
@@ -371,6 +837,10 @@ namespace manaclub::game
 				if (eff->kind == rules::EffectKind::destroy_support)
 				{
 					return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap support", false, true };
+				}
+				if (effect_targets_non_creature_permanent(*eff))
+				{
+					return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap permanent", false, true };
 				}
 			}
 			return TargetPromptInfo{ "TRIGGER: " + src_name + " - tap target", false, true };
@@ -412,9 +882,19 @@ namespace manaclub::game
 			{
 				return TargetPromptInfo{ "Tap card in graveyard", false, true };
 			}
-			if (this->state_.support_target_mode)
+			if (this->state_.support_only_target_mode)
 			{
-				return TargetPromptInfo{ "Tap support to destroy", false, true };
+				const bool is_destroy = active_flow_is_destroy_support(
+					*this, match, catalog, player, this->state_.mode);
+				return TargetPromptInfo{
+					is_destroy ? "Tap support to destroy" : "Tap target support",
+					false,
+					true,
+				};
+			}
+			if (this->state_.support_target_mode || this->state_.land_target_mode)
+			{
+				return TargetPromptInfo{ "Tap target permanent", false, true };
 			}
 			if (this->state_.mode == TargetingMode::activated_ability)
 			{
@@ -443,15 +923,7 @@ namespace manaclub::game
 				{
 					if (rules::effect_requires_target(e))
 					{
-						const bool can_hit_player =
-							e.kind == rules::EffectKind::deal_damage &&
-							e.target != rules::EffectTarget::creature &&
-							e.target != rules::EffectTarget::friendly_creature;
-						return TargetPromptInfo{
-							can_hit_player ? "Tap creature or player" : "Tap target creature",
-							false,
-							true,
-						};
+						return TargetPromptInfo{ spell_target_prompt(e), false, true };
 					}
 				}
 			}
@@ -631,20 +1103,85 @@ namespace manaclub::game
 		{
 			return false;
 		}
-		auto is_blocking = [&](int perm_id) noexcept
+		auto blocked_attacker_id = [&](int perm_id) noexcept -> int
 		{
 			for (const auto& b : match.combat.blocks)
 			{
-				if (b.blocker_id == perm_id) return true;
+				if (b.blocker_id == perm_id) return b.attacker_id;
 			}
 			for (const auto& b : pending_blocks)
 			{
-				if (b.blocker_id == perm_id) return true;
+				if (b.blocker_id == perm_id) return b.attacker_id;
+			}
+			return 0;
+		};
+		auto is_blocked_attacker = [&](int perm_id) noexcept -> bool
+		{
+			if (contains_id(match.combat.blocked_attackers, perm_id))
+			{
+				return true;
+			}
+			for (const auto& b : match.combat.blocks)
+			{
+				if (b.attacker_id == perm_id) return true;
+			}
+			for (const auto& b : pending_blocks)
+			{
+				if (b.attacker_id == perm_id) return true;
 			}
 			return false;
 		};
+		auto blockers_match = [&](int a_id, int b_id) noexcept -> bool
+		{
+			if (a_id == b_id)
+			{
+				return true;
+			}
+			int a_count = 0;
+			int b_count = 0;
+			for (const auto& b : match.combat.blocks)
+			{
+				if (b.attacker_id == a_id) ++a_count;
+				else if (b.attacker_id == b_id) ++b_count;
+			}
+			for (const auto& b : pending_blocks)
+			{
+				if (b.attacker_id == a_id) ++a_count;
+				else if (b.attacker_id == b_id) ++b_count;
+			}
+			if (a_count != b_count)
+			{
+				return false;
+			}
+			if (a_count == 0)
+			{
+				return true;
+			}
+			auto has_blocker = [&](int atk_id, int blk_id) noexcept -> bool
+			{
+				for (const auto& b : match.combat.blocks)
+				{
+					if (b.attacker_id == atk_id && b.blocker_id == blk_id) return true;
+				}
+				for (const auto& b : pending_blocks)
+				{
+					if (b.attacker_id == atk_id && b.blocker_id == blk_id) return true;
+				}
+				return false;
+			};
+			for (const auto& b : match.combat.blocks)
+			{
+				if (b.attacker_id == a_id && !has_blocker(b_id, b.blocker_id)) return false;
+			}
+			for (const auto& b : pending_blocks)
+			{
+				if (b.attacker_id == a_id && !has_blocker(b_id, b.blocker_id)) return false;
+			}
+			return true;
+		};
 		const bool first_atk = contains_id(match.combat.attackers, first->instance_id);
-		const bool first_blk = is_blocking(first->instance_id);
+		const bool first_blocked_atk = is_blocked_attacker(first->instance_id);
+		const int first_blk_target = blocked_attacker_id(first->instance_id);
 		auto count_attachments = [&](int perm_id) noexcept -> int
 		{
 			int count = 0;
@@ -716,9 +1253,12 @@ namespace manaclub::game
 				p->activated_mask_this_turn != first->activated_mask_this_turn ||
 				p->attached_to != first->attached_to ||
 				p->dealt_deathtouch_damage != first->dealt_deathtouch_damage ||
+				p->replacements != first->replacements ||
 				!attachments_match(p->instance_id, first->instance_id) ||
 				contains_id(match.combat.attackers, p->instance_id) != first_atk ||
-				is_blocking(p->instance_id) != first_blk)
+				is_blocked_attacker(p->instance_id) != first_blocked_atk ||
+				!blockers_match(p->instance_id, first->instance_id) ||
+				blocked_attacker_id(p->instance_id) != first_blk_target)
 			{
 				return true;
 			}
@@ -865,7 +1405,7 @@ namespace manaclub::game
 			return res;
 		}
 
-		if (targets.size() == 1)
+		if (targets.size() == 1 && !is_harmful_self_target(match, player, effs, targets.front()))
 		{
 			this->state_ = {};
 			this->state_.active = true;
@@ -911,15 +1451,25 @@ namespace manaclub::game
 			res.toast = "Tap a card in graveyard";
 			return res;
 		}
-		if (primary_eff->kind == rules::EffectKind::destroy_support)
+		const TargetComposition comp = classify_legal_targets(match, catalog, player, targets);
+		this->state_.support_target_mode = comp.has_support;
+		this->state_.support_only_target_mode = comp.support_only();
+		this->state_.land_target_mode = comp.has_land;
+		this->state_.preferred_support_tab = choose_preferred_support_tab(comp, primary_eff->kind);
+		res.support_picker_tab = this->state_.preferred_support_tab;
+		if (comp.support_only() ||
+			(primary_eff->kind == rules::EffectKind::add_charge_counters && comp.has_support))
 		{
-			this->state_.support_target_mode = true;
 			res.status = TargetFlowStatus::open_support_picker;
-			res.toast = "Tap a support to destroy";
+			res.toast = (primary_eff->kind == rules::EffectKind::destroy_support)
+				? "Tap a support to destroy"
+				: (comp.support_only() ? "Tap a target support" : "Tap a target permanent");
 			return res;
 		}
 		res.status = TargetFlowStatus::advanced;
-		res.toast = "Tap target for ability";
+		res.toast = (comp.has_support || comp.has_land)
+			? "Tap target permanent"
+			: "Tap target for ability";
 		return res;
 	}
 
@@ -942,6 +1492,9 @@ namespace manaclub::game
 		this->state_.counter_target_mode = false;
 		this->state_.graveyard_target_mode = false;
 		this->state_.support_target_mode = false;
+		this->state_.support_only_target_mode = false;
+		this->state_.land_target_mode = false;
+		this->state_.preferred_support_tab = 1;
 
 		// Step 1: Modal ("Choose One") picker.
 		if (!def->modal_options.empty() && this->state_.chosen_mode < 0)
@@ -1050,9 +1603,10 @@ namespace manaclub::game
 			if (primary_eff->kind == rules::EffectKind::reanimate_creature ||
 				primary_eff->kind == rules::EffectKind::return_from_graveyard)
 			{
-				const auto legal = (!def->modal_options.empty() && this->state_.chosen_mode >= 0)
+				std::vector<rules::Target> legal = (!def->modal_options.empty() && this->state_.chosen_mode >= 0)
 					? rules::legal_targets_for_mode(match, catalog, player, *def, this->state_.chosen_mode)
 					: rules::legal_targets_for_card(match, catalog, player, *def);
+				exclude_self_graveyard_target(legal, match, player, this->state_);
 				if (legal.empty())
 				{
 					return this->cancel("No legal card in graveyard");
@@ -1074,10 +1628,14 @@ namespace manaclub::game
 				{
 					return this->cancel("No target support");
 				}
+				const TargetComposition comp = classify_legal_targets(match, catalog, player, legal);
 				this->state_.awaiting_target = true;
 				this->state_.support_target_mode = true;
+				this->state_.support_only_target_mode = true;
+				this->state_.preferred_support_tab = choose_preferred_support_tab(comp, primary_eff->kind);
 				TargetFlowResult res;
 				res.status = TargetFlowStatus::open_support_picker;
+				res.support_picker_tab = this->state_.preferred_support_tab;
 				res.toast = "Tap a support to destroy";
 				res.toast_duration = 3.0f;
 				return res;
@@ -1093,14 +1651,23 @@ namespace manaclub::game
 			}
 			else if (rules::effect_requires_target(*primary_eff))
 			{
+				const auto legal = (!def->modal_options.empty() && this->state_.chosen_mode >= 0)
+					? rules::legal_targets_for_mode(match, catalog, player, *def, this->state_.chosen_mode)
+					: rules::legal_targets_for_card(match, catalog, player, *def);
+				const TargetComposition comp = classify_legal_targets(match, catalog, player, legal);
 				this->state_.awaiting_target = true;
-				const bool can_hit_player =
-					primary_eff->kind == rules::EffectKind::deal_damage &&
-					primary_eff->target != rules::EffectTarget::creature &&
-					primary_eff->target != rules::EffectTarget::friendly_creature;
+				this->state_.support_target_mode = comp.has_support;
+				this->state_.support_only_target_mode = comp.support_only();
+				this->state_.land_target_mode = comp.has_land;
+				this->state_.preferred_support_tab = choose_preferred_support_tab(comp, primary_eff->kind);
 				TargetFlowResult res;
-				res.status = TargetFlowStatus::advanced;
-				res.toast = can_hit_player ? "Tap creature or player" : "Tap target creature";
+				res.support_picker_tab = this->state_.preferred_support_tab;
+				res.status = (comp.support_only() ||
+					(primary_eff->kind == rules::EffectKind::add_charge_counters &&
+						!comp.has_creature && comp.has_support))
+					? TargetFlowStatus::open_support_picker
+					: TargetFlowStatus::advanced;
+				res.toast = spell_target_prompt(*primary_eff);
 				res.toast_duration = 3.0f;
 				return res;
 			}
@@ -1151,6 +1718,17 @@ namespace manaclub::game
 		}
 		const auto& opt = def->modal_options[static_cast<std::size_t>(mode_index)];
 		const auto effs = rules::resolved_effects(opt.effect, opt.effects);
+		for (const auto& e : effs)
+		{
+			if (e.kind == rules::EffectKind::create_tokens &&
+				!rules::has_slot_for_token(match, catalog, player, e.token_card_id))
+			{
+				TargetFlowResult res;
+				res.status = TargetFlowStatus::invalid_target;
+				res.toast = "No open slot for token";
+				return res;
+			}
+		}
 		bool needs_tgt = false;
 		for (const auto& e : effs)
 		{
@@ -1158,8 +1736,9 @@ namespace manaclub::game
 		}
 		if (needs_tgt)
 		{
-			const std::vector<rules::Target> legal =
+			std::vector<rules::Target> legal =
 				rules::legal_targets_for_mode(match, catalog, player, *def, mode_index);
+			exclude_self_graveyard_target(legal, match, player, this->state_);
 			bool has_legal_mode_target = !legal.empty();
 			if (has_legal_mode_target && rules::mode_requires_secondary_target(*def, mode_index))
 			{
@@ -1279,7 +1858,7 @@ namespace manaclub::game
 		const std::vector<BoardSlotHit>& plr_slots,
 		const std::vector<rules::BlockAssignment>& pending_blocks)
 	{
-		const TargetingMode mode = this->active_mode(match, player);
+		const TargetingMode mode = active_mode_with_catalog(*this, match, catalog, player);
 		if (mode == TargetingMode::none)
 		{
 			return TargetFlowResult{};
@@ -1339,6 +1918,22 @@ namespace manaclub::game
 				}
 				if (legal_ids.empty())
 				{
+					if (mode == TargetingMode::trigger_target)
+					{
+						for (const int id : hit_slot->instance_ids)
+						{
+							const int ward_tax = unaffordable_trigger_ward_tax(
+								*this, match, catalog, player, rules::Target{ rules::TargetKind::permanent, id });
+							if (ward_tax > 0)
+							{
+								TargetFlowResult res;
+								res.status = TargetFlowStatus::ward_mana_shortfall;
+								res.ward_tax = ward_tax;
+								res.toast = "Need +" + std::to_string(ward_tax) + " mana for Ward";
+								return res;
+							}
+						}
+					}
 					TargetFlowResult res;
 					res.status = TargetFlowStatus::invalid_target;
 					if (mode == TargetingMode::trigger_target)
@@ -1363,22 +1958,62 @@ namespace manaclub::game
 					}
 					return res;
 				}
-				if (hit_slot->is_token_stack &&
-					legal_ids.size() > 1 &&
-					tokens_have_mixed_state(match, legal_ids, pending_blocks))
+				if (hit_slot->is_token_stack && legal_ids.size() > 1)
 				{
-					TargetFlowResult res;
-					res.status = TargetFlowStatus::needs_stack_picker;
-					res.stack_picker_mode = picker_mode_for(mode);
-					res.stack_picker_card_id = hit_slot->card_id;
-					res.stack_picker_ids = std::move(legal_ids);
-					return res;
+					// Exclude a token already committed as the additional-cost sacrifice
+					// so targeting the same uniform stack picks a surviving copy (or opens
+					// the picker if the remaining tokens differ).
+					const int pending_sac_id =
+						(this->state_.active && this->state_.additional_cost_perm_id != 0)
+							? this->state_.additional_cost_perm_id
+							: 0;
+					if (pending_sac_id != 0)
+					{
+						std::vector<int> surviving_ids;
+						surviving_ids.reserve(legal_ids.size());
+						for (const int id : legal_ids)
+						{
+							if (id != pending_sac_id)
+							{
+								surviving_ids.push_back(id);
+							}
+						}
+						if (!surviving_ids.empty())
+						{
+							legal_ids = std::move(surviving_ids);
+						}
+					}
+					if (legal_ids.size() > 1 &&
+						tokens_have_mixed_state(match, legal_ids, pending_blocks))
+					{
+						TargetFlowResult res;
+						res.status = TargetFlowStatus::needs_stack_picker;
+						res.stack_picker_mode = picker_mode_for(mode);
+						res.stack_picker_card_id = hit_slot->card_id;
+						res.stack_picker_ids = std::move(legal_ids);
+						return res;
+					}
 				}
 				chosen = rules::Target{ rules::TargetKind::permanent, legal_ids.front() };
 			}
-			else if (mode == TargetingMode::trigger_target)
+			else if (mode == TargetingMode::trigger_target ||
+				this->state_.counter_target_mode ||
+				this->state_.graveyard_target_mode ||
+				this->state_.support_target_mode ||
+				this->state_.land_target_mode)
 			{
-				if (contains(layout.stack_badge_rect, pos))
+				const bool allow_stack =
+					mode == TargetingMode::trigger_target || this->state_.counter_target_mode;
+				const bool allow_gy =
+					mode == TargetingMode::trigger_target || this->state_.graveyard_target_mode;
+				const bool allow_sup =
+					mode == TargetingMode::trigger_target || this->state_.support_target_mode;
+				const bool allow_land =
+					mode == TargetingMode::trigger_target || this->state_.land_target_mode;
+				const bool is_destroy_sup =
+					active_flow_is_destroy_support(*this, match, catalog, player, mode);
+
+				if (allow_stack && contains(layout.stack_badge_rect, pos))
 				{
 					std::vector<rules::Target> stack_targets;
 					for (const rules::Target& t : legal)
@@ -1401,7 +2036,7 @@ namespace manaclub::game
 						return res;
 					}
 				}
-				else if (contains(layout.player_gy_btn_rect, pos))
+				else if (allow_gy && contains(layout.player_gy_btn_rect, pos))
 				{
 					std::vector<rules::Target> gy_targets;
 					for (const rules::Target& t : legal)
@@ -1424,7 +2059,7 @@ namespace manaclub::game
 						return res;
 					}
 				}
-				else if (contains(duel_opp_sup_rect(layout, match_has_modifier_badge(match)), pos))
+				else if (allow_sup && contains(duel_opp_sup_rect(layout, match_has_modifier_badge(match)), pos))
 				{
 					std::vector<rules::Target> opp_sup_targets;
 					for (const rules::Target& t : legal)
@@ -1443,12 +2078,13 @@ namespace manaclub::game
 					{
 						TargetFlowResult res;
 						res.status = TargetFlowStatus::open_support_picker;
-						res.toast = "Tap a support to destroy";
+						res.support_picker_tab = 1;
+						res.toast = support_target_toast(is_destroy_sup);
 						res.toast_duration = 3.0f;
 						return res;
 					}
 				}
-				else if (contains(layout.player_sup_btn_rect, pos))
+				else if (allow_sup && contains(layout.player_sup_btn_rect, pos))
 				{
 					std::vector<rules::Target> plr_sup_targets;
 					for (const rules::Target& t : legal)
@@ -1467,9 +2103,41 @@ namespace manaclub::game
 					{
 						TargetFlowResult res;
 						res.status = TargetFlowStatus::open_support_picker;
-						res.toast = "Tap a support to destroy";
+						res.support_picker_tab = 0;
+						res.toast = support_target_toast(is_destroy_sup);
 						res.toast_duration = 3.0f;
 						return res;
+					}
+				}
+				else if (allow_land &&
+					(contains(layout.player_land_bar, pos) || contains(layout.opp_bar, pos)))
+				{
+					const int land_owner = contains(layout.player_land_bar, pos) ? player : opp_player;
+					const std::vector<DuelLandBadge> badges =
+						compute_duel_land_badges(match, catalog, land_owner, player, layout);
+					for (const DuelLandBadge& badge : badges)
+					{
+						if (!contains(badge.rect, pos))
+						{
+							continue;
+						}
+						std::vector<int> land_ids =
+							matching_land_ids(match, catalog, legal, land_owner, badge);
+						if (land_ids.size() == 1)
+						{
+							return this->resolve_target_choice(
+								match, catalog, player, rules::Target{ rules::TargetKind::permanent, land_ids.front() });
+						}
+						if (land_ids.size() > 1)
+						{
+							const rules::Permanent* first_land = rules::find_permanent(match, land_ids.front());
+							TargetFlowResult res;
+							res.status = TargetFlowStatus::needs_stack_picker;
+							res.stack_picker_mode = picker_mode_for(mode);
+							res.stack_picker_card_id = (first_land != nullptr) ? first_land->card_id : std::string{};
+							res.stack_picker_ids = std::move(land_ids);
+							return res;
+						}
 					}
 				}
 			}
@@ -1508,7 +2176,7 @@ namespace manaclub::game
 		int player,
 		const rules::Target& target)
 	{
-		const TargetingMode mode = this->active_mode(match, player);
+		const TargetingMode mode = active_mode_with_catalog(*this, match, catalog, player);
 		if (mode == TargetingMode::none)
 		{
 			return TargetFlowResult{};
@@ -1545,6 +2213,15 @@ namespace manaclub::game
 				is_support_permanent(match, catalog, target.id);
 			if (!rules::choose_trigger_target(match, catalog, player, target))
 			{
+				const int ward_tax = unaffordable_trigger_ward_tax(*this, match, catalog, player, target);
+				if (ward_tax > 0)
+				{
+					TargetFlowResult res;
+					res.status = TargetFlowStatus::ward_mana_shortfall;
+					res.ward_tax = ward_tax;
+					res.toast = "Need +" + std::to_string(ward_tax) + " mana for Ward";
+					return res;
+				}
 				TargetFlowResult res;
 				res.status = TargetFlowStatus::invalid_target;
 				res.toast = "Invalid trigger target";
@@ -1765,7 +2442,7 @@ namespace manaclub::game
 		if (primary_eff->kind == rules::EffectKind::counter_spell ||
 			primary_eff->kind == rules::EffectKind::reanimate_creature ||
 			primary_eff->kind == rules::EffectKind::return_from_graveyard ||
-			primary_eff->kind == rules::EffectKind::destroy_support)
+			effect_targets_non_creature_permanent(*primary_eff))
 		{
 			return false;
 		}
@@ -1822,6 +2499,56 @@ namespace manaclub::game
 			if (const auto gy_tgt = single_target_of_kind(legal, rules::TargetKind::graveyard_card))
 			{
 				return gy_tgt;
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::optional<rules::Target> DuelTargetFlow::hit_test_legal_target(
+		const labrador::Vector2F& pos,
+		const DuelLayoutRects& layout,
+		const std::vector<BoardSlotHit>& opp_slots,
+		const std::vector<BoardSlotHit>& plr_slots,
+		const std::vector<rules::Target>& legal,
+		int player,
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog)
+	{
+		if (const auto base = hit_test_legal_target(pos, layout, opp_slots, plr_slots, legal, player))
+		{
+			return base;
+		}
+		const int opp = 1 - player;
+		if (contains(duel_opp_sup_rect(layout, match_has_modifier_badge(match)), pos))
+		{
+			if (const auto sup = single_legal_support(match, catalog, legal, opp))
+			{
+				return sup;
+			}
+		}
+		if (contains(layout.player_sup_btn_rect, pos))
+		{
+			if (const auto sup = single_legal_support(match, catalog, legal, player))
+			{
+				return sup;
+			}
+		}
+		if (contains(layout.player_land_bar, pos) || contains(layout.opp_bar, pos))
+		{
+			const int land_owner = contains(layout.player_land_bar, pos) ? player : opp;
+			const std::vector<DuelLandBadge> badges =
+				compute_duel_land_badges(match, catalog, land_owner, player, layout);
+			for (const DuelLandBadge& badge : badges)
+			{
+				if (!contains(badge.rect, pos))
+				{
+					continue;
+				}
+				const std::vector<int> ids = matching_land_ids(match, catalog, legal, land_owner, badge);
+				if (ids.size() == 1)
+				{
+					return rules::Target{ rules::TargetKind::permanent, ids.front() };
+				}
 			}
 		}
 		return std::nullopt;

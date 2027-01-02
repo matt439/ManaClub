@@ -78,6 +78,163 @@ namespace manaclub::game
 			"limited_cubes",
 		};
 
+		// Mirrors world/pack.cpp limits to reject oversized untrusted packs before allocation.
+		constexpr std::size_t k_max_booster_slots = 32u;
+		constexpr int k_max_booster_slot_count = 64;
+		constexpr int k_max_booster_total_cards = 64;
+		constexpr int k_max_cube_pack_count = 24;
+		constexpr int k_max_cube_pack_size = 64;
+		constexpr int k_max_cube_total_draft_cards = 512;
+		constexpr int k_max_cube_sealed_pool_size = 512;
+		constexpr std::size_t k_max_puzzle_zone_cards = 256u;
+
+		template <typename CharT>
+		bool is_path_sep(CharT ch) noexcept
+		{
+#if defined(_WIN32)
+			return ch == static_cast<CharT>('/') || ch == static_cast<CharT>('\\');
+#else
+			return ch == static_cast<CharT>('/');
+#endif
+		}
+
+#if defined(_WIN32)
+		template <typename CharT>
+		bool is_ascii_alpha_char(CharT ch) noexcept
+		{
+			return (ch >= static_cast<CharT>('a') && ch <= static_cast<CharT>('z')) ||
+				(ch >= static_cast<CharT>('A') && ch <= static_cast<CharT>('Z'));
+		}
+
+		template <typename CharT>
+		bool equals_ascii_ci(CharT ch, char lower_target) noexcept
+		{
+			if (ch >= static_cast<CharT>('A') && ch <= static_cast<CharT>('Z'))
+			{
+				ch = static_cast<CharT>(
+					ch + (static_cast<CharT>('a') - static_cast<CharT>('A')));
+			}
+			return ch == static_cast<CharT>(lower_target);
+		}
+
+		template <typename CharT>
+		std::size_t unc_root_prefix_length(
+			std::basic_string_view<CharT> raw,
+			std::size_t start) noexcept
+		{
+			std::size_t pos = start;
+			while (pos < raw.size() && is_path_sep(raw[pos]))
+			{
+				++pos;
+			}
+			const std::size_t server_start = pos;
+			while (pos < raw.size() && !is_path_sep(raw[pos]))
+			{
+				++pos;
+			}
+			if (pos > server_start && pos < raw.size())
+			{
+				while (pos < raw.size() && is_path_sep(raw[pos]))
+				{
+					++pos;
+				}
+				const std::size_t share_start = pos;
+				while (pos < raw.size() && !is_path_sep(raw[pos]))
+				{
+					++pos;
+				}
+				if (pos > share_start && pos < raw.size() && is_path_sep(raw[pos]))
+				{
+					return pos + 1u;
+				}
+				return pos;
+			}
+			return start;
+		}
+#endif
+
+		// Computes the protected root prefix length so trailing separator trimming
+		// preserves Windows roots including X:\, \\?\X:\, \\.\X:\, \\server\share\,
+		// and \\?\UNC\server\share\ (MSVC path::root_path() truncates some of these).
+		template <typename CharT>
+		std::size_t root_prefix_length(std::basic_string_view<CharT> raw) noexcept
+		{
+#if defined(_WIN32)
+			if (raw.size() >= 8u &&
+				is_path_sep(raw[0]) && is_path_sep(raw[1]) &&
+				(raw[2] == static_cast<CharT>('?') || raw[2] == static_cast<CharT>('.')) &&
+				is_path_sep(raw[3]) &&
+				equals_ascii_ci(raw[4], 'u') &&
+				equals_ascii_ci(raw[5], 'n') &&
+				equals_ascii_ci(raw[6], 'c') &&
+				is_path_sep(raw[7]))
+			{
+				return unc_root_prefix_length(raw, 8u);
+			}
+			if (raw.size() >= 7u &&
+				is_path_sep(raw[0]) && is_path_sep(raw[1]) &&
+				(raw[2] == static_cast<CharT>('?') || raw[2] == static_cast<CharT>('.')) &&
+				is_path_sep(raw[3]) &&
+				is_ascii_alpha_char(raw[4]) && raw[5] == static_cast<CharT>(':') &&
+				is_path_sep(raw[6]))
+			{
+				return 7u;
+			}
+			if (raw.size() >= 3u &&
+				is_ascii_alpha_char(raw[0]) && raw[1] == static_cast<CharT>(':') &&
+				is_path_sep(raw[2]))
+			{
+				return 3u;
+			}
+			if (raw.size() >= 2u && is_path_sep(raw[0]) && is_path_sep(raw[1]))
+			{
+				return unc_root_prefix_length(raw, 2u);
+			}
+			if (!raw.empty() && is_path_sep(raw[0]))
+			{
+				return 1u;
+			}
+			return 0u;
+#else
+			if (!raw.empty() && is_path_sep(raw[0]))
+			{
+				return 1u;
+			}
+			return 0u;
+#endif
+		}
+
+		template <typename CharT>
+		std::basic_string_view<CharT> trim_trailing_separators_view(
+			std::basic_string_view<CharT> raw) noexcept
+		{
+			const std::size_t min_len = root_prefix_length(raw);
+			for (;;)
+			{
+				while (raw.size() > min_len && is_path_sep(raw.back()))
+				{
+					raw.remove_suffix(1u);
+				}
+				if (raw.size() >= min_len + 2u &&
+					raw.back() == static_cast<CharT>('.') &&
+					is_path_sep(raw[raw.size() - 2u]))
+				{
+					raw.remove_suffix(1u);
+					continue;
+				}
+				if (min_len > 0u &&
+					raw.size() == min_len + 1u &&
+					raw.back() == static_cast<CharT>('.') &&
+					is_path_sep(raw[min_len - 1u]))
+				{
+					raw.remove_suffix(1u);
+					continue;
+				}
+				break;
+			}
+			return raw;
+		}
+
 		std::filesystem::path read_env_packs_dir()
 		{
 #if defined(_WIN32)
@@ -115,44 +272,15 @@ namespace manaclub::game
 			{
 				return path;
 			}
-			const auto is_sep = [](std::filesystem::path::value_type ch) noexcept
-			{
-#if defined(_WIN32)
-				return ch == L'/' || ch == L'\\';
-#else
-				return ch == '/';
-#endif
-			};
-			std::filesystem::path::string_type text = path.native();
-			const std::filesystem::path root = path.root_path();
-			const std::size_t min_len = root.empty() ? 0u : root.native().size();
-			for (;;)
-			{
-				while (text.size() > min_len && is_sep(text.back()))
-				{
-					text.pop_back();
-				}
-				if (text.size() >= min_len + 2u &&
-					text.back() == static_cast<std::filesystem::path::value_type>('.') &&
-					is_sep(text[text.size() - 2u]))
-				{
-					text.pop_back();
-					continue;
-				}
-				if (!root.empty() && text.size() == min_len + 1u &&
-					text.back() == static_cast<std::filesystem::path::value_type>('.') &&
-					min_len > 0u && is_sep(text[min_len - 1u]))
-				{
-					text.pop_back();
-					continue;
-				}
-				break;
-			}
-			if (text.empty())
+			const std::basic_string_view<std::filesystem::path::value_type> native_view(
+				path.native());
+			const std::basic_string_view<std::filesystem::path::value_type> trimmed =
+				trim_trailing_separators_view(native_view);
+			if (trimmed.empty() || trimmed.size() == native_view.size())
 			{
 				return path;
 			}
-			return std::filesystem::path(std::move(text));
+			return std::filesystem::path(std::filesystem::path::string_type(trimmed));
 		}
 
 		enum class EntryKind
@@ -272,11 +400,10 @@ namespace manaclub::game
 			HANDLE handle_ = INVALID_HANDLE_VALUE;
 		};
 
-		std::string read_handle_bounded(
+		void validate_regular_file_handle(
 			HANDLE handle,
 			const std::string& display_path,
-			std::size_t max_bytes,
-			bool reject_symlink = true)
+			bool reject_symlink)
 		{
 			BY_HANDLE_FILE_INFORMATION file_info{};
 			if (!GetFileInformationByHandle(handle, &file_info))
@@ -299,7 +426,13 @@ namespace manaclub::game
 				throw std::runtime_error(
 					"read_json_file - '" + display_path + "' is not a regular file");
 			}
+		}
 
+		std::string read_handle_bytes_bounded(
+			HANDLE handle,
+			const std::string& display_path,
+			std::size_t max_bytes)
+		{
 			std::string text;
 			std::vector<char> chunk(codec::k_read_chunk_size);
 			for (;;)
@@ -329,6 +462,107 @@ namespace manaclub::game
 				text.append(chunk.data(), got);
 			}
 			return text;
+		}
+
+		std::string read_handle_bounded(
+			HANDLE handle,
+			const std::string& display_path,
+			std::size_t max_bytes,
+			bool reject_symlink = true)
+		{
+			validate_regular_file_handle(handle, display_path, reject_symlink);
+			return read_handle_bytes_bounded(handle, display_path, max_bytes);
+		}
+
+		std::wstring get_final_path_by_handle(
+			HANDLE handle,
+			const std::string& display_path)
+		{
+			constexpr DWORD k_flags = FILE_NAME_NORMALIZED | VOLUME_NAME_NT;
+			constexpr DWORD k_max_chars = 32768u;
+			std::wstring buffer(260u, L'\0');
+			for (int attempt = 0; attempt < 4; ++attempt)
+			{
+				const DWORD needed = GetFinalPathNameByHandleW(
+					handle,
+					buffer.data(),
+					static_cast<DWORD>(buffer.size()),
+					k_flags);
+				if (needed == 0u)
+				{
+					const DWORD win_err = GetLastError();
+					throw std::runtime_error(
+						"read_json_file - unable to resolve handle path for '" +
+						display_path + "': " +
+						std::system_category().message(static_cast<int>(win_err)));
+				}
+				if (needed < buffer.size())
+				{
+					buffer.resize(static_cast<std::size_t>(needed));
+					return buffer;
+				}
+				if (needed >= k_max_chars)
+				{
+					throw std::runtime_error(
+						"read_json_file - resolved path too long for '" +
+						display_path + "'.");
+				}
+				buffer.resize(static_cast<std::size_t>(needed) + 1u);
+			}
+			throw std::runtime_error(
+				"read_json_file - resolved path changed repeatedly for '" +
+				display_path + "'.");
+		}
+
+		bool is_direct_child_final_path(
+			std::wstring_view dir_final_path,
+			std::wstring_view file_final_path,
+			std::wstring_view leaf) noexcept
+		{
+			constexpr std::size_t k_max_compare_chars = 32768u;
+			if (dir_final_path.empty() || file_final_path.empty() || leaf.empty() ||
+				dir_final_path.size() > k_max_compare_chars ||
+				file_final_path.size() > k_max_compare_chars ||
+				leaf.size() > k_max_compare_chars)
+			{
+				return false;
+			}
+			const std::size_t dir_len = dir_final_path.size();
+			if (file_final_path.size() <= dir_len)
+			{
+				return false;
+			}
+			if (CompareStringOrdinal(
+					file_final_path.data(),
+					static_cast<int>(dir_len),
+					dir_final_path.data(),
+					static_cast<int>(dir_len),
+					TRUE) != CSTR_EQUAL)
+			{
+				return false;
+			}
+			std::size_t leaf_start = dir_len;
+			if (!is_path_sep(dir_final_path.back()))
+			{
+				if (!is_path_sep(file_final_path[leaf_start]))
+				{
+					return false;
+				}
+				++leaf_start;
+			}
+			const std::wstring_view actual_leaf = file_final_path.substr(leaf_start);
+			if (actual_leaf.empty() ||
+				actual_leaf.find(L'\\') != std::wstring_view::npos ||
+				actual_leaf.find(L'/') != std::wstring_view::npos)
+			{
+				return false;
+			}
+			return CompareStringOrdinal(
+				actual_leaf.data(),
+				static_cast<int>(actual_leaf.size()),
+				leaf.data(),
+				static_cast<int>(leaf.size()),
+				TRUE) == CSTR_EQUAL;
 		}
 #elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
 		class FdGuard
@@ -467,8 +701,8 @@ namespace manaclub::game
 #if defined(_WIN32)
 				this->handle_.reset(CreateFileW(
 					this->dir_.c_str(),
-					FILE_LIST_DIRECTORY,
-					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+					FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+					FILE_SHARE_READ | FILE_SHARE_WRITE,
 					nullptr,
 					OPEN_EXISTING,
 					FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -547,7 +781,9 @@ namespace manaclub::game
 			PinnedDirectory& operator=(const PinnedDirectory&) = delete;
 
 			const std::filesystem::path& path() const noexcept { return this->dir_; }
-#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__))
+#if defined(_WIN32)
+			HANDLE handle() const noexcept { return this->handle_.get(); }
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
 			int fd() const noexcept { return this->fd_.get(); }
 #endif
 
@@ -738,10 +974,49 @@ namespace manaclub::game
 					display_path + ": invalid pack file leaf name.");
 			}
 #if defined(_WIN32)
+			if (leaf.find(':') != std::string_view::npos)
+			{
+				throw std::runtime_error(
+					display_path + ": invalid pack file leaf name.");
+			}
+			const std::filesystem::path leaf_path = labrador::path_from_utf8(leaf);
 			const std::filesystem::path full_path =
-				pinned_dir.path() / labrador::path_from_utf8(leaf);
-			return read_json_file_bounded_nofollow(
-				full_path, display_path, max_bytes, max_depth, required);
+				normalize_for_symlink_check(pinned_dir.path() / leaf_path);
+			const HandleGuard file_guard(CreateFileW(
+				full_path.c_str(),
+				GENERIC_READ,
+				FILE_SHARE_READ,
+				nullptr,
+				OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS |
+					FILE_FLAG_OPEN_REPARSE_POINT,
+				nullptr));
+			if (!file_guard.valid())
+			{
+				const DWORD win_err = GetLastError();
+				if (!required &&
+					(win_err == ERROR_FILE_NOT_FOUND || win_err == ERROR_PATH_NOT_FOUND))
+				{
+					return std::nullopt;
+				}
+				throw std::runtime_error(
+					"read_json_file - cannot open '" + display_path + "': " +
+					std::system_category().message(static_cast<int>(win_err)));
+			}
+			validate_regular_file_handle(file_guard.get(), display_path, true);
+			const std::wstring dir_final_path =
+				get_final_path_by_handle(pinned_dir.handle(), display_path);
+			const std::wstring file_final_path =
+				get_final_path_by_handle(file_guard.get(), display_path);
+			if (!is_direct_child_final_path(dir_final_path, file_final_path, leaf_path.native()))
+			{
+				throw std::runtime_error(
+					display_path + ": file path escapes pinned pack directory.");
+			}
+			const std::string text =
+				read_handle_bytes_bounded(file_guard.get(), display_path, max_bytes);
+			codec::check_json_depth_and_size(text, display_path, max_bytes, max_depth);
+			return labrador::parse_json(text, display_path);
 #elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
 			const std::string leaf_name(leaf);
 			int open_flags = O_RDONLY | O_NOFOLLOW;
@@ -1397,6 +1672,40 @@ namespace manaclub::game
 				cube.pack_count = node.integer_or("pack_count", cube.pack_count);
 				cube.pack_size = node.integer_or("pack_size", cube.pack_size);
 				cube.sealed_pool_size = node.integer_or("sealed_pool_size", cube.sealed_pool_size);
+				if (cube.pack_count > k_max_cube_pack_count)
+				{
+					throw std::runtime_error(
+						node.where() + ": limited cube '" + cube.id +
+						"' field 'pack_count' (" + std::to_string(cube.pack_count) +
+						") exceeds max (" + std::to_string(k_max_cube_pack_count) + ").");
+				}
+				if (cube.pack_size > k_max_cube_pack_size)
+				{
+					throw std::runtime_error(
+						node.where() + ": limited cube '" + cube.id +
+						"' field 'pack_size' (" + std::to_string(cube.pack_size) +
+						") exceeds max (" + std::to_string(k_max_cube_pack_size) + ").");
+				}
+				if (cube.pack_count > 0 && cube.pack_size > 0)
+				{
+					const std::int64_t draft_total_cards =
+						static_cast<std::int64_t>(cube.pack_count) *
+						static_cast<std::int64_t>(cube.pack_size);
+					if (draft_total_cards > static_cast<std::int64_t>(k_max_cube_total_draft_cards))
+					{
+						throw std::runtime_error(
+							node.where() + ": limited cube '" + cube.id +
+							"' total draft cards (" + std::to_string(draft_total_cards) +
+							") exceeds max (" + std::to_string(k_max_cube_total_draft_cards) + ").");
+					}
+				}
+				if (cube.sealed_pool_size > k_max_cube_sealed_pool_size)
+				{
+					throw std::runtime_error(
+						node.where() + ": limited cube '" + cube.id +
+						"' field 'sealed_pool_size' (" + std::to_string(cube.sealed_pool_size) +
+						") exceeds max (" + std::to_string(k_max_cube_sealed_pool_size) + ").");
+				}
 				const labrador::JsonValue cids = node.array("card_ids");
 				codec::require_element_limit(cids, cids.size(), codec::k_max_array_items, "card_ids");
 				cube.card_ids.reserve(cids.size());
@@ -1500,6 +1809,7 @@ namespace manaclub::game
 			if (node.has("effects"))
 			{
 				const labrador::JsonValue effs = node.array("effects");
+				codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
 				opt.effects.reserve(effs.size());
 				for (std::size_t i = 0; i < effs.size(); ++i)
 				{
@@ -1543,6 +1853,7 @@ namespace manaclub::game
 			if (node.has("effects"))
 			{
 				const labrador::JsonValue effs = node.array("effects");
+				codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
 				ch.effects.reserve(effs.size());
 				for (std::size_t i = 0; i < effs.size(); ++i)
 				{
@@ -1704,6 +2015,7 @@ namespace manaclub::game
 			if (node.has("effects"))
 			{
 				const labrador::JsonValue effs = node.array("effects");
+				codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
 				trigger.effects.reserve(effs.size());
 				for (std::size_t i = 0; i < effs.size(); ++i)
 				{
@@ -1766,6 +2078,7 @@ namespace manaclub::game
 				"purchasable_single",
 			};
 
+			codec::require_element_limit(cards_node, cards_node.size(), codec::k_max_array_items, "cards");
 			std::vector<rules::CardDef> cards;
 			cards.reserve(cards_node.size());
 			for (std::size_t i = 0; i < cards_node.size(); ++i)
@@ -1863,6 +2176,7 @@ namespace manaclub::game
 				if (node.has("effects"))
 				{
 					const labrador::JsonValue effs = node.array("effects");
+					codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
 					card.effects.reserve(effs.size());
 					for (std::size_t j = 0; j < effs.size(); ++j)
 					{
@@ -1908,6 +2222,7 @@ namespace manaclub::game
 				if (node.has("modal_options"))
 				{
 					const labrador::JsonValue opts = node.array("modal_options");
+					codec::require_element_limit(opts, opts.size(), codec::k_max_array_items, "modal_options");
 					card.modal_options.reserve(opts.size());
 					for (std::size_t j = 0; j < opts.size(); ++j)
 					{
@@ -1921,6 +2236,7 @@ namespace manaclub::game
 				if (node.has("saga_chapters"))
 				{
 					const labrador::JsonValue chs = node.array("saga_chapters");
+					codec::require_element_limit(chs, chs.size(), codec::k_max_array_items, "saga_chapters");
 					card.saga_chapters.reserve(chs.size());
 					for (std::size_t j = 0; j < chs.size(); ++j)
 					{
@@ -1931,6 +2247,7 @@ namespace manaclub::game
 				if (node.has("activated_abilities"))
 				{
 					const labrador::JsonValue abs = node.array("activated_abilities");
+					codec::require_element_limit(abs, abs.size(), codec::k_max_array_items, "activated_abilities");
 					card.activated_abilities.reserve(abs.size());
 					for (std::size_t j = 0; j < abs.size(); ++j)
 					{
@@ -1941,6 +2258,7 @@ namespace manaclub::game
 				if (node.has("static_buffs"))
 				{
 					const labrador::JsonValue buffs = node.array("static_buffs");
+					codec::require_element_limit(buffs, buffs.size(), codec::k_max_array_items, "static_buffs");
 					card.static_buffs.reserve(buffs.size());
 					for (std::size_t j = 0; j < buffs.size(); ++j)
 					{
@@ -1951,6 +2269,7 @@ namespace manaclub::game
 				if (node.has("cost_modifiers"))
 				{
 					const labrador::JsonValue mods = node.array("cost_modifiers");
+					codec::require_element_limit(mods, mods.size(), codec::k_max_array_items, "cost_modifiers");
 					card.cost_modifiers.reserve(mods.size());
 					for (std::size_t j = 0; j < mods.size(); ++j)
 					{
@@ -1961,6 +2280,7 @@ namespace manaclub::game
 				if (node.has("static_rules"))
 				{
 					const labrador::JsonValue srules = node.array("static_rules");
+					codec::require_element_limit(srules, srules.size(), codec::k_max_array_items, "static_rules");
 					card.static_rules.reserve(srules.size());
 					for (std::size_t j = 0; j < srules.size(); ++j)
 					{
@@ -1977,6 +2297,7 @@ namespace manaclub::game
 				if (node.has("triggers"))
 				{
 					const labrador::JsonValue triggers = node.array("triggers");
+					codec::require_element_limit(triggers, triggers.size(), codec::k_max_array_items, "triggers");
 					card.triggers.reserve(triggers.size());
 					for (std::size_t j = 0; j < triggers.size(); ++j)
 					{
@@ -2022,6 +2343,7 @@ namespace manaclub::game
 				"summary",
 			};
 
+			codec::require_element_limit(decks_node, decks_node.size(), codec::k_max_array_items, "decks");
 			std::vector<world::DeckDef> decks;
 			decks.reserve(decks_node.size());
 			for (std::size_t i = 0; i < decks_node.size(); ++i)
@@ -2063,6 +2385,7 @@ namespace manaclub::game
 				"allow_dual_lands",
 			};
 
+			codec::require_element_limit(boosters_node, boosters_node.size(), codec::k_max_array_items, "boosters");
 			std::vector<world::BoosterDef> boosters;
 			boosters.reserve(boosters_node.size());
 			for (std::size_t i = 0; i < boosters_node.size(); ++i)
@@ -2077,7 +2400,9 @@ namespace manaclub::game
 				booster.required_badges = node.integer_or("required_badges", 0);
 
 				const labrador::JsonValue slots_node = node.array("slots");
+				codec::require_element_limit(slots_node, slots_node.size(), k_max_booster_slots, "slots");
 				booster.slots.reserve(slots_node.size());
+				std::int64_t total_slot_cards = 0;
 				for (std::size_t j = 0; j < slots_node.size(); ++j)
 				{
 					const labrador::JsonValue slot_node = slots_node.at(j);
@@ -2087,6 +2412,18 @@ namespace manaclub::game
 					slot.rarity = codec::parse_enum_field(
 						slot_node, "rarity", rules::parse_card_rarity);
 					slot.count = slot_node.integer("count");
+					if (slot.count > k_max_booster_slot_count)
+					{
+						throw std::runtime_error(
+							slot_node.where() + ": booster '" + booster.id + "' slot " +
+							std::to_string(j) + " field 'count' (" +
+							std::to_string(slot.count) + ") exceeds max (" +
+							std::to_string(k_max_booster_slot_count) + ").");
+					}
+					if (slot.count > 0)
+					{
+						total_slot_cards += static_cast<std::int64_t>(slot.count);
+					}
 					if (slot_node.has("colors"))
 					{
 						slot.colors = codec::read_color_array(slot_node, "colors");
@@ -2094,6 +2431,13 @@ namespace manaclub::game
 					slot.allow_colorless = slot_node.boolean_or("allow_colorless", false);
 					slot.allow_dual_lands = slot_node.boolean_or("allow_dual_lands", false);
 					booster.slots.push_back(std::move(slot));
+				}
+				if (total_slot_cards > static_cast<std::int64_t>(k_max_booster_total_cards))
+				{
+					throw std::runtime_error(
+						node.where() + ": booster '" + booster.id +
+						"' total slot cards (" + std::to_string(total_slot_cards) +
+						") exceeds max (" + std::to_string(k_max_booster_total_cards) + ").");
 				}
 				boosters.push_back(std::move(booster));
 			}
@@ -2340,6 +2684,7 @@ namespace manaclub::game
 				"master_ai_tier",
 			};
 
+			codec::require_element_limit(clubs_node, clubs_node.size(), codec::k_max_array_items, "clubs");
 			std::vector<world::ClubDef> clubs;
 			clubs.reserve(clubs_node.size());
 			for (std::size_t i = 0; i < clubs_node.size(); ++i)
@@ -2392,6 +2737,7 @@ namespace manaclub::game
 				club.duel_bgm = node.string_or("duel_bgm", "");
 
 				const labrador::JsonValue npcs_node = node.array("npcs");
+				codec::require_element_limit(npcs_node, npcs_node.size(), codec::k_max_array_items, "npcs");
 				club.npcs.reserve(npcs_node.size());
 				for (std::size_t j = 0; j < npcs_node.size(); ++j)
 				{
@@ -2468,6 +2814,7 @@ namespace manaclub::game
 				return result;
 			}
 			const labrador::JsonValue arr = node.array(key_name);
+			codec::require_element_limit(arr, arr.size(), k_max_puzzle_zone_cards, key_name);
 			result.reserve(arr.size());
 			for (std::size_t i = 0; i < arr.size(); ++i)
 			{
@@ -2617,6 +2964,7 @@ namespace manaclub::game
 				"opponent",
 			};
 
+			codec::require_element_limit(puzzles_node, puzzles_node.size(), codec::k_max_array_items, "puzzles");
 			std::vector<world::PuzzleDef> puzzles;
 			puzzles.reserve(puzzles_node.size());
 			for (std::size_t i = 0; i < puzzles_node.size(); ++i)
@@ -2850,6 +3198,7 @@ namespace manaclub::game
 				arc.portrait = node.string_or("portrait", "");
 
 				const labrador::JsonValue stages_node = node.array("stages");
+				codec::require_element_limit(stages_node, stages_node.size(), codec::k_max_array_items, "stages");
 				arc.stages.reserve(stages_node.size());
 				for (std::size_t j = 0; j < stages_node.size(); ++j)
 				{
@@ -3402,103 +3751,7 @@ namespace manaclub::game
 	{
 		std::string trim_trailing_separators(std::string_view raw)
 		{
-			const auto is_sep = [](char ch) noexcept
-			{
-#if defined(_WIN32)
-				return ch == '/' || ch == '\\';
-#else
-				return ch == '/';
-#endif
-			};
-			std::size_t min_len = 0u;
-#if defined(_WIN32)
-			const auto is_ascii_alpha = [](char ch) noexcept
-			{
-				return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-			};
-			if (raw.size() >= 7u &&
-				is_sep(raw[0]) && is_sep(raw[1]) &&
-				(raw[2] == '?' || raw[2] == '.') && is_sep(raw[3]) &&
-				is_ascii_alpha(raw[4]) && raw[5] == ':' && is_sep(raw[6]))
-			{
-				min_len = 7u;
-			}
-			else if (raw.size() >= 3u &&
-				is_ascii_alpha(raw[0]) && raw[1] == ':' && is_sep(raw[2]))
-			{
-				min_len = 3u;
-			}
-			else if (raw.size() >= 2u && is_sep(raw[0]) && is_sep(raw[1]))
-			{
-				std::size_t pos = 2u;
-				while (pos < raw.size() && is_sep(raw[pos]))
-				{
-					++pos;
-				}
-				const std::size_t server_start = pos;
-				while (pos < raw.size() && !is_sep(raw[pos]))
-				{
-					++pos;
-				}
-				if (pos > server_start && pos < raw.size())
-				{
-					while (pos < raw.size() && is_sep(raw[pos]))
-					{
-						++pos;
-					}
-					const std::size_t share_start = pos;
-					while (pos < raw.size() && !is_sep(raw[pos]))
-					{
-						++pos;
-					}
-					if (pos > share_start && pos < raw.size() && is_sep(raw[pos]))
-					{
-						min_len = pos + 1u;
-					}
-					else
-					{
-						min_len = pos;
-					}
-				}
-				else
-				{
-					min_len = 2u;
-				}
-			}
-			else if (!raw.empty() && is_sep(raw[0]))
-			{
-				min_len = 1u;
-			}
-#else
-			if (!raw.empty() && is_sep(raw[0]))
-			{
-				min_len = 1u;
-			}
-#endif
-			for (;;)
-			{
-				while (raw.size() > min_len && is_sep(raw.back()))
-				{
-					raw.remove_suffix(1u);
-				}
-				if (raw.size() >= min_len + 2u &&
-					raw.back() == '.' &&
-					is_sep(raw[raw.size() - 2u]))
-				{
-					raw.remove_suffix(1u);
-					continue;
-				}
-				if (min_len > 0u &&
-					raw.size() == min_len + 1u &&
-					raw.back() == '.' &&
-					is_sep(raw[min_len - 1u]))
-				{
-					raw.remove_suffix(1u);
-					continue;
-				}
-				break;
-			}
-			return std::string(raw);
+			return std::string(trim_trailing_separators_view(raw));
 		}
 
 		std::filesystem::path normalize_path_for_symlink_check(const std::filesystem::path& path)
@@ -3600,6 +3853,7 @@ namespace manaclub::game
 		pack.icon = root.string_or("icon", "");
 
 		const labrador::JsonValue starters = root.array("starter_decks");
+		codec::require_element_limit(starters, starters.size(), codec::k_max_array_items, "starter_decks");
 		pack.starter_deck_ids.reserve(starters.size());
 		for (std::size_t i = 0; i < starters.size(); ++i)
 		{

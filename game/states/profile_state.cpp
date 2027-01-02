@@ -84,11 +84,6 @@ namespace manaclub::game
 				id) != save.unlocked_achievement_ids.end();
 		}
 
-		bool effective_tap_released(const PointerSnapshot& ptr, bool tap_only_mode) noexcept
-		{
-			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
-		}
-
 		labrador::Colour parse_optional_hex(
 			std::string_view hex,
 			const labrador::Colour& fallback) noexcept

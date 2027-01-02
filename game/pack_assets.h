@@ -35,7 +35,11 @@ namespace manaclub::game
 
 			bool valid() const noexcept
 			{
-				return this->texture.valid() && this->sheet.valid() && this->frame.valid();
+				return this->texture.valid() &&
+					this->sheet.valid() &&
+					this->frame.valid() &&
+					this->source.width > 0 &&
+					this->source.height > 0;
 			}
 		};
 

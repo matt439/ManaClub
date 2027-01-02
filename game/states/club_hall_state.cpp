@@ -275,11 +275,6 @@ namespace manaclub::game
 			return slots.empty() ? 0 : std::min(index, slots.size() - 1);
 		}
 
-		bool effective_tap_released(const PointerSnapshot& ptr, bool tap_only_mode) noexcept
-		{
-			return ptr.tap_released || (tap_only_mode && ptr.drag_released);
-		}
-
 		const char* nav_slot_label(std::size_t nav_i) noexcept
 		{
 			switch (nav_i)

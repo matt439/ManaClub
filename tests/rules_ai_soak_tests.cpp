@@ -3407,3 +3407,468 @@ TEST_CASE("M13 Zero-LLM Blunder Coach detects seeded missed-lethal blunders")
 		CHECK(blunders[0].swing >= 9000);
 	}
 }
+
+namespace
+{
+	CardCatalog make_v5_ai_test_catalog()
+	{
+		CardCatalog catalog = make_test_catalog();
+
+		// Delve creature (expensive generic cost, reduced by exiling graveyard cards)
+		CardDef delve_cr = make_creature("v5_delve_angler", "Grave Angler", "5B", 4, 4);
+		delve_cr.has_delve = true;
+		catalog.add(delve_cr);
+
+		// Escape creature
+		CardDef escape_cr = make_creature("v5_escape_hound", "Cinder Hound", "1R", 2, 1, {Keyword::haste});
+		escape_cr.escape_cost = parse_mana_cost("2R");
+		escape_cr.escape_exile_count = 2;
+		catalog.add(escape_cr);
+
+		// Convoke creature
+		CardDef convoke_cr = make_creature("v5_convoke_beater", "Banner Guard", "3W", 3, 4, {Keyword::vigilance});
+		convoke_cr.has_convoke = true;
+		catalog.add(convoke_cr);
+
+		// Kicker creature (+1/+1 counters and bonus damage when kicked)
+		CardDef kicker_cr = make_creature("v5_kicker_knight", "Storm Lancer", "1G", 2, 2);
+		kicker_cr.kicker_cost = parse_mana_cost("2G");
+		kicker_cr.kicked_plus_counters = 2;
+		kicker_cr.kicked_effects = {
+			SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
+		};
+		catalog.add(kicker_cr);
+
+		// Loyalty Ally with +1 draw/life, -2 bolt, and -5 emblem ultimate
+		CardDef ally;
+		ally.id = "v5_ally_sage";
+		ally.name = "Aether Sage";
+		ally.cost = parse_mana_cost("2U");
+		ally.type = CardType::ally;
+		ally.starting_loyalty = 3;
+		LoyaltyAbilityDef lab_plus;
+		lab_plus.label = "+1: Gain 2 life";
+		lab_plus.loyalty_delta = 1;
+		lab_plus.effects = {
+			SpellEffect{EffectKind::gain_life, 2, 0, 0, EffectTarget::default_target},
+		};
+		LoyaltyAbilityDef lab_minus;
+		lab_minus.label = "-2: Deal 2";
+		lab_minus.loyalty_delta = -2;
+		lab_minus.effects = {
+			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
+		};
+		LoyaltyAbilityDef lab_ult;
+		lab_ult.label = "-5: Emblem +1/+1";
+		lab_ult.loyalty_delta = -5;
+		EmblemDef emb;
+		emb.id = "v5_sage_emblem";
+		emb.label = "Sage Blessing";
+		StaticBuffDef sb;
+		sb.scope = StaticBuffScope::friendly_creatures;
+		sb.power_delta = 1;
+		sb.toughness_delta = 1;
+		emb.static_buffs.push_back(sb);
+		lab_ult.creates_emblem = emb;
+		ally.loyalty_abilities = {lab_plus, lab_minus, lab_ult};
+		catalog.add(ally);
+
+		// Adventure card (creature front face + instant burn back face)
+		CardDef adv = make_creature("v5_adv_rider", "Spark Rider", "2R", 2, 2, {Keyword::haste});
+		adv.multi_face_kind = MultiFaceKind::adventure;
+		CardFaceDef adv_face;
+		adv_face.name = "Flare Shot";
+		adv_face.cost = parse_mana_cost("R");
+		adv_face.type = CardType::instant;
+		adv_face.effects = {
+			SpellEffect{EffectKind::deal_damage, 2, 0, 0, EffectTarget::any},
+		};
+		adv.back_face = adv_face;
+		catalog.add(adv);
+
+		// Transform DFC (small creature that transforms into a strong flyer)
+		CardDef tdfc = make_creature("v5_tdfc_cub", "Dawn Cub", "1W", 1, 1);
+		tdfc.multi_face_kind = MultiFaceKind::transform_dfc;
+		ActivatedAbilityDef flip_ab;
+		flip_ab.label = "Transform";
+		flip_ab.mana_cost = parse_mana_cost("1W");
+		flip_ab.effects = {
+			SpellEffect{EffectKind::transform_permanent, 0, 0, 0, EffectTarget::self},
+		};
+		tdfc.activated_abilities.push_back(flip_ab);
+		CardFaceDef tdfc_back;
+		tdfc_back.name = "Sun Griffin";
+		tdfc_back.type = CardType::creature;
+		tdfc_back.power = 3;
+		tdfc_back.toughness = 3;
+		tdfc_back.keywords.add(Keyword::flying);
+		tdfc_back.keywords.add(Keyword::vigilance);
+		tdfc.back_face = tdfc_back;
+		catalog.add(tdfc);
+
+		// Modal DFC (spell front face / land back face)
+		CardDef mdfc_land =
+			make_spell("v5_mdfc_grove", "Grove Strike", "2G", CardType::sorcery,
+					   EffectKind::add_plus_counters, 2);
+		mdfc_land.effects[0].target = EffectTarget::friendly_creature;
+		mdfc_land.multi_face_kind = MultiFaceKind::modal_dfc;
+		CardFaceDef mdfc_back_land;
+		mdfc_back_land.name = "Hidden Grove";
+		mdfc_back_land.type = CardType::land;
+		mdfc_back_land.produces_colors = {ManaColor::green};
+		mdfc_back_land.enters_tapped = true;
+		mdfc_land.back_face = mdfc_back_land;
+		catalog.add(mdfc_land);
+
+		// Modal DFC (creature front face / spell back face)
+		CardDef mdfc_spell = make_creature("v5_mdfc_mage", "Tide Scholar", "2U", 2, 2);
+		mdfc_spell.multi_face_kind = MultiFaceKind::modal_dfc;
+		CardFaceDef mdfc_back_spell;
+		mdfc_back_spell.name = "Tide Study";
+		mdfc_back_spell.cost = parse_mana_cost("1U");
+		mdfc_back_spell.type = CardType::instant;
+		mdfc_back_spell.effects = {
+			SpellEffect{EffectKind::draw_cards, 1, 0, 0, EffectTarget::default_target},
+		};
+		mdfc_spell.back_face = mdfc_back_spell;
+		catalog.add(mdfc_spell);
+
+		return catalog;
+	}
+} // namespace
+
+TEST_CASE("M13 v5 AI awareness: loyalty allies, delve, escape, convoke, kicker, adventure, DFCs")
+{
+	const CardCatalog catalog = make_v5_ai_test_catalog();
+
+	SUBCASE("AI activates Ally emblem ultimate when affordable and ticks up otherwise")
+	{
+		MatchState m;
+		m.phase = Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].mulligan_kept = true;
+		m.players[1].mulligan_kept = true;
+		m.players[0].library = {"island", "island", "island"};
+		m.players[1].library = {"plains", "plains", "plains"};
+		const int ally_id = add_perm(m, 0, "v5_ally_sage");
+		find_permanent(m, ally_id)->loyalty_counters = 5;
+
+		const AiDecision ult_dec = choose_ai_action(m, catalog, 0, AiDifficulty::master);
+		CHECK(ult_dec.kind == AiActionKind::activate_ability);
+		CHECK(ult_dec.perm_id == ally_id);
+		CHECK(ult_dec.ability_index == 2u);
+		REQUIRE(apply_ai_decision(m, catalog, 0, ult_dec));
+		std::string err;
+		CHECK_MESSAGE(check_match_invariants(m, catalog, &err), err);
+
+		// Now test ticking up toward ultimate when loyalty < 5.
+		MatchState m2;
+		m2.phase = Phase::main_1;
+		m2.active_player = 0;
+		m2.priority_player = 0;
+		m2.players[0].life = 20;
+		m2.players[1].life = 20;
+		m2.players[0].mulligan_kept = true;
+		m2.players[1].mulligan_kept = true;
+		m2.players[0].library = {"island", "island", "island"};
+		m2.players[1].library = {"plains", "plains", "plains"};
+		const int ally2_id = add_perm(m2, 0, "v5_ally_sage");
+		find_permanent(m2, ally2_id)->loyalty_counters = 3;
+
+		const AiDecision up_dec = choose_ai_action(m2, catalog, 0, AiDifficulty::master);
+		CHECK(up_dec.kind == AiActionKind::activate_ability);
+		CHECK(up_dec.perm_id == ally2_id);
+		CHECK(up_dec.ability_index == 0u);
+		REQUIRE(apply_ai_decision(m2, catalog, 0, up_dec));
+		CHECK_MESSAGE(check_match_invariants(m2, catalog, &err), err);
+	}
+
+	SUBCASE("AI attacks opponent Loyalty Ally when lethal and targets Ally with EffectTarget::any burn")
+	{
+		MatchState m;
+		m.phase = Phase::combat_attackers;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].mulligan_kept = true;
+		m.players[1].mulligan_kept = true;
+		const int giant_id = add_perm(m, 0, "giant");
+		const int opp_ally_id = add_perm(m, 1, "v5_ally_sage");
+		find_permanent(m, opp_ally_id)->loyalty_counters = 3;
+
+		const AiDecision atk_dec = choose_ai_action(m, catalog, 0, AiDifficulty::master);
+		CHECK(atk_dec.kind == AiActionKind::declare_attackers);
+		REQUIRE(atk_dec.attackers.size() == 1u);
+		CHECK(atk_dec.attackers[0] == giant_id);
+		REQUIRE(apply_ai_decision(m, catalog, 0, atk_dec));
+		CHECK(attacker_target_ally(m.combat, giant_id) == opp_ally_id);
+
+		// Burn spell targets lethal opponent Loyalty Ally in Main 2.
+		MatchState m_burn;
+		m_burn.phase = Phase::main_2;
+		m_burn.active_player = 0;
+		m_burn.priority_player = 0;
+		m_burn.players[0].life = 20;
+		m_burn.players[1].life = 20;
+		m_burn.players[0].mulligan_kept = true;
+		m_burn.players[1].mulligan_kept = true;
+		m_burn.players[0].hand = {"bolt"};
+		add_perm(m_burn, 0, "mountain");
+		const int low_ally_id = add_perm(m_burn, 1, "v5_ally_sage");
+		find_permanent(m_burn, low_ally_id)->loyalty_counters = 2;
+
+		const AiDecision burn_dec = choose_ai_action(m_burn, catalog, 0, AiDifficulty::master);
+		CHECK(burn_dec.kind == AiActionKind::cast_spell);
+		CHECK(burn_dec.target == Target{TargetKind::permanent, low_ally_id});
+		REQUIRE(apply_ai_decision(m_burn, catalog, 0, burn_dec));
+	}
+
+	SUBCASE("AI uses Delve, Escape, Convoke, Kicker, Adventure exile, and MDFC land back face")
+	{
+		// Delve: 5B creature castable with 1 Swamp + 5 cards in graveyard
+		MatchState m_delve;
+		m_delve.phase = Phase::main_1;
+		m_delve.active_player = 0;
+		m_delve.priority_player = 0;
+		m_delve.players[0].life = 20;
+		m_delve.players[1].life = 20;
+		m_delve.players[0].mulligan_kept = true;
+		m_delve.players[1].mulligan_kept = true;
+		m_delve.players[0].hand = {"v5_delve_angler"};
+		m_delve.players[0].graveyard = {"plains", "plains", "plains", "plains", "plains"};
+		add_perm(m_delve, 0, "swamp");
+		const AiDecision d_delve = choose_ai_action(m_delve, catalog, 0, AiDifficulty::veteran);
+		CHECK(d_delve.kind == AiActionKind::cast_spell);
+		REQUIRE(apply_ai_decision(m_delve, catalog, 0, d_delve));
+		CHECK(m_delve.stack.size() == 1u);
+
+		// Convoke: 3W creature castable with 1 Plains + 3 summoning-sick tokens/creatures
+		MatchState m_convoke;
+		m_convoke.phase = Phase::main_2;
+		m_convoke.active_player = 0;
+		m_convoke.priority_player = 0;
+		m_convoke.players[0].life = 20;
+		m_convoke.players[1].life = 20;
+		m_convoke.players[0].mulligan_kept = true;
+		m_convoke.players[1].mulligan_kept = true;
+		m_convoke.players[0].hand = {"v5_convoke_beater"};
+		add_perm(m_convoke, 0, "plains");
+		const int c1_id = add_perm(m_convoke, 0, "guard");
+		find_permanent(m_convoke, c1_id)->summoning_sick = true;
+		const int c2_id = add_perm(m_convoke, 0, "guard");
+		find_permanent(m_convoke, c2_id)->summoning_sick = true;
+		const int c3_id = add_perm(m_convoke, 0, "guard");
+		find_permanent(m_convoke, c3_id)->summoning_sick = true;
+		const AiDecision d_conv = choose_ai_action(m_convoke, catalog, 0, AiDifficulty::veteran);
+		CHECK(d_conv.kind == AiActionKind::cast_spell);
+		REQUIRE(apply_ai_decision(m_convoke, catalog, 0, d_conv));
+		CHECK(m_convoke.stack.size() == 1u);
+
+		// Kicker: prefers kicking Storm Lancer when 5 mana is open
+		MatchState m_kick;
+		m_kick.phase = Phase::main_2;
+		m_kick.active_player = 0;
+		m_kick.priority_player = 0;
+		m_kick.players[0].life = 20;
+		m_kick.players[1].life = 20;
+		m_kick.players[0].mulligan_kept = true;
+		m_kick.players[1].mulligan_kept = true;
+		m_kick.players[0].hand = {"v5_kicker_knight"};
+		m_kick.players[0].library = {"forest", "forest", "forest"};
+		for (int i = 0; i < 5; ++i)
+			add_perm(m_kick, 0, "forest");
+		const AiDecision d_kick = choose_ai_action(m_kick, catalog, 0, AiDifficulty::master);
+		CHECK(d_kick.kind == AiActionKind::cast_spell);
+		CHECK(d_kick.scry_put_on_bottom);
+		REQUIRE(apply_ai_decision(m_kick, catalog, 0, d_kick));
+		REQUIRE(m_kick.stack.size() == 1u);
+		CHECK(m_kick.stack[0].was_kicked);
+
+		// Escape: casts Cinder Hound from graveyard when fuel is available
+		MatchState m_esc;
+		m_esc.phase = Phase::main_2;
+		m_esc.active_player = 0;
+		m_esc.priority_player = 0;
+		m_esc.players[0].life = 20;
+		m_esc.players[1].life = 20;
+		m_esc.players[0].mulligan_kept = true;
+		m_esc.players[1].mulligan_kept = true;
+		m_esc.players[0].graveyard = {"mountain", "mountain", "v5_escape_hound"};
+		for (int i = 0; i < 3; ++i)
+			add_perm(m_esc, 0, "mountain");
+		const AiDecision d_esc = choose_ai_action(m_esc, catalog, 0, AiDifficulty::veteran);
+		CHECK(d_esc.kind == AiActionKind::cast_flashback);
+		REQUIRE(apply_ai_decision(m_esc, catalog, 0, d_esc));
+		REQUIRE(m_esc.stack.size() == 1u);
+		CHECK(m_esc.stack[0].from_escape);
+
+		// Adventure exile: casts creature front face from adventure_exile
+		MatchState m_adv;
+		m_adv.phase = Phase::main_2;
+		m_adv.active_player = 0;
+		m_adv.priority_player = 0;
+		m_adv.players[0].life = 20;
+		m_adv.players[1].life = 20;
+		m_adv.players[0].mulligan_kept = true;
+		m_adv.players[1].mulligan_kept = true;
+		m_adv.players[0].adventure_exile = {"v5_adv_rider"};
+		for (int i = 0; i < 3; ++i)
+			add_perm(m_adv, 0, "mountain");
+		const AiDecision d_adv = choose_ai_action(m_adv, catalog, 0, AiDifficulty::veteran);
+		CHECK(d_adv.kind == AiActionKind::cast_spell);
+		REQUIRE(apply_ai_decision(m_adv, catalog, 0, d_adv));
+		CHECK(m_adv.stack.size() == 1u);
+
+		// Modal DFC land back face: plays land face when land-light
+		MatchState m_mdfc;
+		m_mdfc.phase = Phase::main_1;
+		m_mdfc.active_player = 0;
+		m_mdfc.priority_player = 0;
+		m_mdfc.players[0].life = 20;
+		m_mdfc.players[1].life = 20;
+		m_mdfc.players[0].mulligan_kept = true;
+		m_mdfc.players[1].mulligan_kept = true;
+		m_mdfc.players[0].hand = {"v5_mdfc_grove"};
+		add_perm(m_mdfc, 0, "mountain");
+		const AiDecision d_mdfc = choose_ai_action(m_mdfc, catalog, 0, AiDifficulty::veteran);
+		CHECK(d_mdfc.kind == AiActionKind::play_land);
+		CHECK(d_mdfc.scry_put_on_bottom);
+		REQUIRE(apply_ai_decision(m_mdfc, catalog, 0, d_mdfc));
+		int mdfc_lands = 0;
+		for (const Permanent& bp : m_mdfc.battlefield)
+		{
+			if (bp.controller == 0 && effective_card_def(bp, catalog).type == CardType::land)
+			{
+				++mdfc_lands;
+			}
+		}
+		CHECK(mdfc_lands == 2);
+
+		// Zero-leak invariance with v5 deck & ISMCTS beam
+		MatchState leak_a;
+		leak_a.phase = Phase::main_2;
+		leak_a.active_player = 0;
+		leak_a.priority_player = 0;
+		leak_a.players[0].life = 20;
+		leak_a.players[1].life = 15;
+		leak_a.players[0].mulligan_kept = true;
+		leak_a.players[1].mulligan_kept = true;
+		leak_a.players[0].hand = {"v5_kicker_knight", "v5_adv_rider", "v5_mdfc_mage"};
+		leak_a.players[0].adventure_exile = {"v5_adv_rider"};
+		leak_a.players[0].graveyard = {"mountain", "forest", "v5_escape_hound"};
+		leak_a.players[0].library = {"forest", "mountain", "island", "plains"};
+		leak_a.players[1].hand = {"destroy", "v5_delve_angler"};
+		leak_a.players[1].library = {"swamp", "forest", "bear", "viper"};
+		add_perm(leak_a, 0, "forest");
+		add_perm(leak_a, 0, "forest");
+		add_perm(leak_a, 0, "mountain");
+		add_perm(leak_a, 0, "island");
+		add_perm(leak_a, 1, "swamp");
+		const int leak_ally_id = add_perm(leak_a, 1, "v5_ally_sage");
+		find_permanent(leak_a, leak_ally_id)->loyalty_counters = 3;
+
+		MatchState leak_b = leak_a;
+		leak_b.players[1].hand = {"heal", "plains"};
+		leak_b.players[1].library = {"owl", "draw2", "guard", "v5_convoke_beater"};
+
+		AiProfile master = AiProfile::from_difficulty(AiDifficulty::master);
+		master.search_beam_width = 4;
+		master.ismcts_determinizations = 2;
+		const AiDecision dec_a = choose_ai_action(leak_a, catalog, 0, AiDifficulty::master, &master);
+		const AiDecision dec_b = choose_ai_action(leak_b, catalog, 0, AiDifficulty::master, &master);
+		CHECK(dec_a.kind == dec_b.kind);
+		CHECK(dec_a.hand_index == dec_b.hand_index);
+		CHECK(dec_a.graveyard_index == dec_b.graveyard_index);
+		CHECK(dec_a.perm_id == dec_b.perm_id);
+		CHECK(dec_a.ability_index == dec_b.ability_index);
+		CHECK(dec_a.scry_put_on_bottom == dec_b.scry_put_on_bottom);
+		CHECK(dec_a.target == dec_b.target);
+	}
+}
+
+TEST_CASE("deterministic 100-seed v5 AI-vs-AI soak test passes check_match_invariants every step")
+{
+	const CardCatalog catalog = make_v5_ai_test_catalog();
+
+	const std::vector<std::string> deck_v5_a = {
+		"plains",		  "plains",			 "plains",			"plains",
+		"plains",		  "plains",			 "island",			"island",
+		"island",		  "island",			 "island",			"island",
+		"forest",		  "forest",			 "forest",			"forest",
+		"v5_ally_sage",	  "v5_ally_sage",	 "v5_convoke_beater", "v5_convoke_beater",
+		"v5_kicker_knight", "v5_kicker_knight", "v5_tdfc_cub",		"v5_tdfc_cub",
+		"v5_tdfc_cub",	  "v5_mdfc_grove",	 "v5_mdfc_grove",	"v5_mdfc_mage",
+		"v5_mdfc_mage",	  "guard",			 "guard",			"guard",
+		"knight",		  "knight",			 "owl",				"owl",
+		"bear",			  "bear",			 "heal",			"heal",
+	};
+	const std::vector<std::string> deck_v5_b = {
+		"swamp",		   "swamp",			 "swamp",		   "swamp",
+		"swamp",		   "swamp",			 "mountain",	   "mountain",
+		"mountain",		   "mountain",		 "mountain",	   "mountain",
+		"mountain",		   "island",		 "island",		   "island",
+		"v5_delve_angler", "v5_delve_angler", "v5_delve_angler", "v5_escape_hound",
+		"v5_escape_hound", "v5_escape_hound", "v5_adv_rider",   "v5_adv_rider",
+		"v5_adv_rider",	   "v5_ally_sage",	 "v5_ally_sage",   "v5_mdfc_mage",
+		"v5_mdfc_mage",	   "bolt",			 "bolt",		   "bolt",
+		"destroy",		   "destroy",		 "runner",		   "runner",
+		"viper",		   "viper",			 "giant",		   "giant",
+	};
+
+	const std::array<AiDifficulty, 3> tiers = {AiDifficulty::rookie, AiDifficulty::veteran,
+											   AiDifficulty::master};
+
+	for (std::uint64_t seed = 1; seed <= 100; ++seed)
+	{
+		const AiDifficulty d0 = tiers[static_cast<std::size_t>(seed % 3)];
+		const AiDifficulty d1 = tiers[static_cast<std::size_t>((seed / 3) % 3)];
+		MatchState match = create_match_with_mulligan(deck_v5_a, deck_v5_b, seed * 6151,
+													  static_cast<int>(seed % 2), 4, 4);
+		int steps = 0;
+		while (!match_over(match) && steps < 5000 && match.turn_number <= 200)
+		{
+			int actor = -1;
+			if (match.phase == Phase::mulligan)
+			{
+				actor =
+					(!match.players[0].mulligan_kept || match.players[0].bottom_cards_needed > 0)
+						? 0
+						: 1;
+			}
+			else if (needs_scry_choice(match))
+				actor = match.pending_scry()->player;
+			else if (needs_forced_discard(match))
+				actor = match.pending_discard()->player;
+			else if (needs_forced_sacrifice(match, catalog))
+				actor = match.pending_sacrifice()->player;
+			else if (needs_land_fetch(match))
+				actor = match.pending_land_fetch()->player;
+			else if (needs_trigger_target(match))
+				actor = match.pending_triggers.front().controller;
+			else if (needs_attacker_declaration(match))
+				actor = match.active_player;
+			else if (needs_blocker_declaration(match))
+				actor = 1 - match.active_player;
+			else if (needs_blocker_order(match))
+				actor = match.active_player;
+			else if (needs_cleanup_discard(match))
+				actor = match.active_player;
+			else
+				actor = match.priority_player;
+
+			const AiDifficulty diff = (actor == 0) ? d0 : d1;
+			REQUIRE(step_ai(match, catalog, actor, nullptr, diff));
+			std::string inv_err;
+			REQUIRE_MESSAGE(check_match_invariants(match, catalog, &inv_err), inv_err);
+			CHECK(occupied_ally_slots(match, catalog, 0) <= match.config.max_ally_slots);
+			CHECK(occupied_ally_slots(match, catalog, 1) <= match.config.max_ally_slots);
+			++steps;
+		}
+		CHECK(match_over(match));
+		CHECK(match.turn_number <= 200);
+	}
+}

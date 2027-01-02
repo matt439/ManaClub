@@ -98,6 +98,69 @@ namespace
 		}
 		return false;
 	}
+
+	int entry_ward_bonus(int ward_cost) noexcept
+	{
+		return (ward_cost > 0) ? std::min(ward_cost, 4) * 2 : 0;
+	}
+
+	int ally_value_impl(const Permanent& perm, const CardDef& def,
+						const CardCatalog& catalog) noexcept
+	{
+		int score = 18 + def.cost.total() * 3 + std::min(perm.loyalty_counters, 12) * 5;
+		int best_ab = 0;
+		for (const LoyaltyAbilityDef& lab : def.loyalty_abilities)
+		{
+			int ab_val = 0;
+			for (const SpellEffect& eff : lab.effects)
+			{
+				ab_val += trigger_effect_score(eff, catalog);
+			}
+			if (lab.creates_emblem.has_value())
+			{
+				int emb_val = 28;
+				for (const TriggerDef& trig : lab.creates_emblem->triggers)
+				{
+					if (!is_supported_emblem_trigger_event(trig.event))
+					{
+						continue;
+					}
+					for (const SpellEffect& te : trig.effects)
+					{
+						emb_val += trigger_effect_score(te, catalog) / 2 + 4;
+					}
+				}
+				emb_val += static_cast<int>(lab.creates_emblem->static_buffs.size()) * 14;
+				ab_val += emb_val;
+				if (lab.loyalty_delta < 0)
+				{
+					const int ult_cost = -lab.loyalty_delta;
+					const int gap = ult_cost - perm.loyalty_counters;
+					if (gap <= 0)
+					{
+						score += 30;
+					}
+					else if (gap <= 2)
+					{
+						score += 16;
+					}
+					else if (gap <= 4)
+					{
+						score += 8;
+					}
+				}
+			}
+			if (lab.loyalty_delta > 0)
+			{
+				ab_val += lab.loyalty_delta * 3;
+			}
+			best_ab = std::max(best_ab, ab_val);
+		}
+		score += std::min(best_ab, 60);
+		score += entry_ward_bonus(def.ward_cost);
+		score += def.protection_colors.count() * 4;
+		return std::max(4, score);
+	}
 } // namespace
 
 namespace internal
@@ -290,7 +353,8 @@ namespace internal
 	int creature_value(const MatchState& state, const Permanent& perm,
 					   const CardCatalog& catalog) noexcept
 	{
-		const CardDef* def = catalog.find(perm.card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 		if (def == nullptr)
 		{
 			return 0;
@@ -305,7 +369,13 @@ namespace internal
 		entry.protection_colors = stats.protection_colors;
 		entry.ward_cost = effective_ward_cost(state, perm, catalog);
 		entry.is_creature = (def->type == CardType::creature);
+		entry.is_ally = (def->type == CardType::ally);
 		return creature_value(entry);
+	}
+
+	int ally_value(const Permanent& perm, const CardDef& def, const CardCatalog& catalog) noexcept
+	{
+		return ally_value_impl(perm, def, catalog);
 	}
 
 	bool creature_kills(const SnapshotEntry& source, const SnapshotEntry& target) noexcept
@@ -601,7 +671,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def != nullptr && def->type == CardType::land)
 			{
 				++count;
@@ -628,7 +699,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def != nullptr && def->type == CardType::land)
 			{
 				for (const ManaColor mc : card_mana_colors(*def))
@@ -1025,9 +1097,10 @@ namespace internal
 				{
 					drop_score += 20;
 				}
-				if (flashback_to_graveyard && def->flashback_cost.has_value())
+				if (flashback_to_graveyard &&
+					(def->flashback_cost.has_value() || def->escape_cost.has_value()))
 				{
-					drop_score += 14;
+					drop_score += def->flashback_cost.has_value() ? 14 : 10;
 				}
 				if (def->cost.total() >= total_lands + 2)
 				{
@@ -1100,37 +1173,77 @@ namespace internal
 		}
 
 		int best_idx = -1;
+		bool best_back_face = false;
 		int best_need = -1000000;
+		const int board_lands = count_lands_on_battlefield(state, catalog, ai_player);
+		const int hand_reg_lands = count_lands_in_hand(current, catalog);
+		auto score_land_candidate = [&](const CardDef& ldef, bool is_back_face) noexcept
+		{
+			const auto colors = card_mana_colors(ldef);
+			int need = 0;
+			bool fixes_missing = false;
+			for (const ManaColor mc : colors)
+			{
+				const std::size_t c = color_index(mc);
+				if (demand[c] > 0 && owned[c] == 0)
+				{
+					fixes_missing = true;
+				}
+				need += (demand[c] > owned[c]) ? (demand[c] - owned[c] + 10)
+											   : (demand[c] - owned[c]);
+			}
+			if (colors.size() > 1)
+			{
+				need += static_cast<int>(colors.size()) * 3;
+			}
+			if (ldef.enters_tapped || permanent_enters_tapped(state, catalog, ai_player, ldef))
+			{
+				need -= 2;
+			}
+			if (is_back_face)
+			{
+				// Prefer playing regular lands first; use modal DFC land back face
+				// when land-light, out of regular lands, or fixing a missing color.
+				if (!fixes_missing && hand_reg_lands > 0 && board_lands >= 3)
+				{
+					return -1000000;
+				}
+				if (!fixes_missing && board_lands >= 5)
+				{
+					return -1000000;
+				}
+				need -= fixes_missing ? 3 : 6;
+			}
+			return need;
+		};
 		for (std::size_t i = 0; i < current.hand.size(); ++i)
 		{
-			if (!can_play_land(state, catalog, ai_player, i))
+			const CardDef* base_def = catalog.find(current.hand[i]);
+			if (base_def == nullptr)
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(current.hand[i]);
-			int need = 0;
-			if (def != nullptr)
+			if (can_play_land(state, catalog, ai_player, i, false))
 			{
-				const auto colors = card_mana_colors(*def);
-				for (const ManaColor mc : colors)
+				const int need = score_land_candidate(*base_def, false);
+				if (best_idx < 0 || need > best_need)
 				{
-					const std::size_t c = color_index(mc);
-					need += (demand[c] > owned[c]) ? (demand[c] - owned[c] + 10)
-												   : (demand[c] - owned[c]);
-				}
-				if (colors.size() > 1)
-				{
-					need += static_cast<int>(colors.size()) * 3;
-				}
-				if (def->enters_tapped || permanent_enters_tapped(state, catalog, ai_player, *def))
-				{
-					need -= 2;
+					best_idx = static_cast<int>(i);
+					best_back_face = false;
+					best_need = need;
 				}
 			}
-			if (best_idx < 0 || need > best_need)
+			if (can_play_land(state, catalog, ai_player, i, true) &&
+				base_def->back_face.has_value())
 			{
-				best_idx = static_cast<int>(i);
-				best_need = need;
+				const CardDef back_def = make_face_card_def(*base_def, *base_def->back_face);
+				const int need = score_land_candidate(back_def, true);
+				if (need > -1000000 && (best_idx < 0 || need > best_need))
+				{
+					best_idx = static_cast<int>(i);
+					best_back_face = true;
+					best_need = need;
+				}
 			}
 		}
 
@@ -1140,7 +1253,9 @@ namespace internal
 			const CardDef* def = catalog.find(current.hand[static_cast<std::size_t>(best_idx)]);
 			decision.kind = AiActionKind::play_land;
 			decision.hand_index = static_cast<std::size_t>(best_idx);
-			decision.summary = "AI plays " + (def != nullptr ? def->name : std::string("land"));
+			decision.scry_put_on_bottom = best_back_face;
+			decision.summary = "AI plays " + (def != nullptr ? def->name : std::string("land")) +
+							   (best_back_face ? " (land face)" : "");
 		}
 		return decision;
 	}
@@ -1470,23 +1585,71 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 	score += (library_danger(op.library.size()) * 9) / 10;
 
 	int fb_score = 0;
+	bool me_has_escape_in_gy = false;
+	bool op_has_escape_in_gy = false;
 	for (const std::string& cid : me.graveyard)
 	{
-		if (const CardDef* gdef = catalog.find(cid);
-			gdef != nullptr && gdef->flashback_cost.has_value())
+		if (const CardDef* gdef = catalog.find(cid))
 		{
-			fb_score += 4;
+			if (gdef->flashback_cost.has_value())
+			{
+				fb_score += 4;
+			}
+			if (gdef->escape_cost.has_value())
+			{
+				me_has_escape_in_gy = true;
+				const int need = std::max(0, gdef->escape_exile_count);
+				fb_score += (static_cast<int>(me.graveyard.size()) > need) ? 5 : 2;
+			}
 		}
 	}
 	for (const std::string& cid : op.graveyard)
 	{
-		if (const CardDef* gdef = catalog.find(cid);
-			gdef != nullptr && gdef->flashback_cost.has_value())
+		if (const CardDef* gdef = catalog.find(cid))
 		{
-			fb_score -= 4;
+			if (gdef->flashback_cost.has_value())
+			{
+				fb_score -= 4;
+			}
+			if (gdef->escape_cost.has_value())
+			{
+				op_has_escape_in_gy = true;
+				const int need = std::max(0, gdef->escape_exile_count);
+				fb_score -= (static_cast<int>(op.graveyard.size()) > need) ? 5 : 2;
+			}
 		}
 	}
-	score += scale_ai_weight(hand_score + fb_score, prof.card_advantage);
+	if (me_has_escape_in_gy)
+	{
+		fb_score += std::min(static_cast<int>(me.graveyard.size()), 6);
+	}
+	if (op_has_escape_in_gy)
+	{
+		fb_score -= std::min(static_cast<int>(op.graveyard.size()), 6);
+	}
+	// Public adventure exile cards act as virtual card advantage.
+	const int adv_score =
+		(static_cast<int>(me.adventure_exile.size()) - static_cast<int>(op.adventure_exile.size())) *
+		10;
+	// Evaluate delve fuel & kicker flexibility strictly on viewer's own hand
+	// (never inspect op.hand to guarantee zero hidden-state leaks).
+	int hand_v5_bonus = 0;
+	for (const std::string& cid : me.hand)
+	{
+		if (const CardDef* hdef = catalog.find(cid))
+		{
+			if (hdef->has_delve && hdef->cost.generic > 0)
+			{
+				hand_v5_bonus +=
+					std::min(static_cast<int>(me.graveyard.size()), hdef->cost.generic) * 2;
+			}
+			if (hdef->kicker_cost.has_value())
+			{
+				hand_v5_bonus += 4;
+			}
+		}
+	}
+	score += scale_ai_weight(hand_score + fb_score + adv_score + hand_v5_bonus, prof.card_advantage);
 
 	const BattlefieldSnapshot snap = BattlefieldSnapshot::build(state, catalog);
 	for (const SnapshotEntry& entry : snap.entries())
@@ -1497,6 +1660,10 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 		if (entry.is_creature)
 		{
 			val = scale_ai_weight(creature_value(entry), prof.tempo);
+		}
+		else if (entry.is_ally)
+		{
+			val = scale_ai_weight(ally_value(perm, *def, catalog), prof.card_advantage);
 		}
 		else if (entry.is_land)
 		{
@@ -1531,6 +1698,28 @@ int evaluate_board(const MatchState& state, const CardCatalog& catalog, int play
 			 state.config.overrides.sides[static_cast<std::size_t>(side)].emblems)
 		{
 			int ev = 0;
+			for (const StaticBuffDef& sb : emblem.static_buffs)
+			{
+				if (sb.scope == StaticBuffScope::friendly_creatures ||
+					sb.scope == StaticBuffScope::other_friendly_creatures)
+				{
+					int kw_count = 0;
+					for (std::uint32_t bits = sb.keywords.bits; bits != 0; bits >>= 1)
+					{
+						kw_count += static_cast<int>(bits & std::uint32_t{1});
+					}
+					ev += 80 + std::max(0, sb.power_delta + sb.toughness_delta) * 15 +
+						  kw_count * 12;
+				}
+				else if (sb.scope == StaticBuffScope::opponent_creatures)
+				{
+					ev += 50 + std::max(0, -(sb.power_delta + sb.toughness_delta)) * 12;
+				}
+				else
+				{
+					ev += 40;
+				}
+			}
 			for (const TriggerDef& trig : emblem.triggers)
 			{
 				if (!is_supported_emblem_trigger_event(trig.event))

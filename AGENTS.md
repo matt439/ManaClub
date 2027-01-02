@@ -20,12 +20,22 @@ This repository is intended to be **public-safe**.
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
 - The only built-in content pack in this repo is the original `content/packs/demo/`
-  (192 cards [188 collectible, 4 tokens], 46 decks, 6 clubs / 18 NPCs [16
-  regular + 2 secret challengers, 8 NPCs with `ai_profile` + `ai_tells`, 13
-  `ClubProp` lore props, 1 Champion `EmblemDef`], 9 boosters, 32 verified
-  puzzles [29 lethal, 3 survive], 5 quests, 5 bounties, 5 achievements, 1 rival
-  arc / 3 stages [all 3 with `ai_profile` + `ai_tells`], optional
-  `tutorial.json` [12 hints], 13 cosmetics [2 `quest_only`], 1 singleton cube).
+  (version `"3.0.0"`: 208 cards [204 collectible, 4 tokens; 16 v5 cards: 2
+  Delve, 2 Escape, 2 Convoke, 2 Kicker, 2 Loyalty Allies with Emblem ultimates,
+  2 Adventures, 2 Transform DFCs, 2 Modal DFCs; 20/20 `v5_*` art keys, 212
+  `card_art` frames, 42 `overworld` frames incl. `station_spire`], 50 decks [4
+  new v5 showcase decks], 6 clubs / 18 NPCs [16 regular + 2 secret challengers,
+  8 NPCs with `ai_profile` + `ai_tells`, 13 `ClubProp` lore props, 1 Champion
+  `EmblemDef`, all 6 clubs with `mood_id`], 9 boosters, 35 verified puzzles [32
+  lethal, 3 survive; 10 easy, 14 medium, 11 hard], 7 quests [1 branching pair],
+  5 bounties, 5 achievements, 1 rival arc / 3 stages [all 3 with `ai_profile` +
+  `ai_tells`], optional `tutorial.json` [12 hints], 5 clubhouse beat sheets
+  [`beats.json`], 12 `EmblemDef`-powered Relic Spire relics + 9 encounters
+  [`spire.json`], 4 palette moods [`dusk_warm`, `crimson_tension`,
+  `astral_spire`, `pocket_green`], 3 locales [`en`, `es`, `ja`], 9 audio tracks
+  [incl. `spire_bgm.ogg`, phase-locked `duel_tension_stem.ogg`,
+  `duel_low_life_stem.ogg`], 13 cosmetics [2 `quest_only`], 1 singleton cube
+  [120 cards]).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
@@ -41,35 +51,47 @@ This repository is intended to be **public-safe**.
 ## Architecture and dependency walls
 
 ```text
-rules/ (ManaClubRules)         — zero engine deps; CardDefId, MatchEvent, PlayerMatchView,
-                                 compact_sort.h, AiProfile/AiTellKind; internals in rules/internal/
+rules/ (ManaClubRules)         — zero engine deps; MTG v5 (CardType::ally, Delve/Escape/Convoke/Kicker,
+                                 multi-face Adventure/Transform/Modal DFC), CardDefId, MatchEvent,
+                                 PlayerMatchView, compact_sort.h, AiProfile/AiTellKind,
+                                 ai_ismcts.* (determinized beam ISMCTS), coach.* (zero-LLM blunder coach);
+                                 internals in rules/internal/
   ▲
 world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps; closest_match() lint
-                                 suggestions, effective_npc_ai_profile(), quest_only cosmetics
+                                 suggestions, effective_npc_ai_profile(), quest_only cosmetics,
+                                 DraftSeatMemory (limited.*), narrative.* (beats/branching quests),
+                                 spire.* (Relic Spire), localization.* (LocaleTable)
   ▲
 game/  (ManaClubPackLoader)    — json_codec.h, hardened_fs, split pack_loader_{cards,world,campaign},
-                                 save_io v9, resume_io v4 (resume_io_internal.h, split TUs)
+                                 save_io v10, resume_io v5 (resume_io_internal.h, split TUs),
+                                 replay_io v1 (sidecar), spire_io v1 (sidecar)
   ▲
 game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), diagnostics_log,
-                                 zip_import, audio (PolyBLEP/combo/counter_shatter), assets,
-                                 card_filter_sheet, UI input/theme, card_renderer,
+                                 zip_import, audio (PolyBLEP/combo/counter_shatter/BgmTrack::spire/stems),
+                                 glyph_atlas (DynamicGlyphAtlas <=2048), assets, card_filter_sheet,
+                                 UI input/theme (UiThemeContext/ScopedUiThemeContext), card_renderer,
                                  duel_layout/hud/modals/target_flow/view_model/feedback_observer,
                                  overworld, VFX (hitstop/CardSlam), Bayer ScreenTransition
   ▲
-game/  (ManaClubStates)        — CTest-linkable 18 portrait UI states (incl. PackSelectState)
+game/  (ManaClubStates)        — CTest-linkable 20 portrait UI states (incl. PackSelectState,
+                                 ReplayState, SpireState)
   ▲
-game/  (ManaClub executable)   — thin shell, cross-platform platform_transfer, PostFxController,
-                                 golden_capture, strict-CSP flat ES-module WebGL2 shell
+game/  (ManaClub executable)   — thin shell, cross-platform platform_transfer, PostFxController
+                                 (single-pass Handheld LCD + Palette-LUT Mood shader), golden_capture,
+                                 strict-CSP flat ES-module WebGL2 shell
 ```
 
-Standalone headless CLIs (native builds, `if(NOT EMSCRIPTEN)`):
+Standalone headless CLIs & Web Studio core:
 - `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()` with Damerau-Levenshtein "did you mean" suggestions, `--init` starter scaffold, `--watch` live check, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
 - `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--mode constructed|limited|puzzles`, `--modifiers`, `--limited-format`, `--pods`, `--puzzle-max-nodes`, `--threads`, `--out`, `--html`, `--baseline`, calibrated CI gate flags returning exit code `2`).
+- `ManaClubStudioCore` (`tools/studio_core.{h,cpp}`, Emscripten target `ManaClubStudioCore.wasm` on isolated `/studio/` route, native tests via `ManaClubStudioCoreTests`) — zero-backend headless validation, puzzle solving, quick balance, and pack scaffolding for Browser Pack Studio (excluded from player PWA Brotli budgets).
 
 Milestone status: **19/19 P2 items are complete** across Milestones 11A and 11B
-(incl. upstream Labrador `(4,0)` at `8ec05a67`), and **M12.1–M12.4 are complete**
+(incl. upstream Labrador `(4,0)` at `8ec05a67`), **M12.1–M12.4 are complete**
 except the 8-point physical iOS Safari + Android Chrome QA checklist in
-[docs/deployment.md](docs/deployment.md).
+[docs/deployment.md](docs/deployment.md), and **Milestone 13 is complete**
+(all 6 items, Demo Pack 3.0, Save v10, Resume v5, sidecar Replay v1 & Spire v1,
+20 screens, isolated `/studio/` Web Studio).
 
 Build hygiene & regression guards:
 - `cmake/check_layer_includes.cmake` (`manaclub_check_layer_includes` / CTest `ManaClubLayerIncludeWall`) enforces one-way layer includes and forbids `rules/internal/` outside `rules/`.
@@ -115,7 +137,7 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
 - **Use 8-bit paletted PNG textures (`<= 256` unique RGBA colors, mode `'P'`
   with `tRNS` for transparency), not `.dds`/S3TC.** Generate/verify demo assets
   with `python -m tools.demo_assets` (`--verify-only`).
-- **Use `truetype_font` load-time baking** (`.ttf` + `.json`), not BC2 `.spritefont`.
+- **Use `truetype_font` load-time baking** (`.ttf` + `.json`), not BC2 `.spritefont`. `DynamicGlyphAtlas` (`game/glyph_atlas.*`, zero Labrador edits, up to `2048` glyphs) augments the 102-glyph base font for pack localization tables (`locales/*.json`) and CJK/Unicode strings via `UiThemeContext`/`ScopedUiThemeContext`.
 - **Strict CSP & ARIA accessibility in `game/web/`:** keep styles and scripts
   in external `shell.css` and flat ES modules (`shell.js` +
   `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`) with zero inline
@@ -133,7 +155,9 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   user gesture in browser builds, handle Safari `interrupted` recovery, and
   respect split `sfx_muted`/`music_muted` and transient `set_focus_muted(bool)`.
 - **Persistence files** in `<user_save_directory("ManaClub")>`: `save_<pack_id>.json`
-  (schema v9 + `.bak`), `resume_<pack_id>.json` (schema v4 + `.bak`),
+  (schema v10 + `.bak`), `resume_<pack_id>.json` (schema v5 + `.bak`),
+  `spire_run_<pack_id>.json` (schema v1 + `.bak`, `<= 256 KiB`),
+  `replays/<pack_id>/<replay_id>.json` (schema v1, rolling 10 cap, `<= 512 KiB`),
   `active_pack.json`, `prefs.json` + `.bak` (`game/desktop_prefs.*`),
   `logs/manaclub.log` + `.1` (`game/diagnostics_log.*`), and optional
   `imports/` for desktop `.zip` pack import (`game/zip_import.*`).
@@ -170,7 +194,8 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
 node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, zip-import UI & modal checks
-node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
+node tools/web_e2e_smoke.mjs --golden      # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
+node tools/web_e2e_smoke.mjs --studio-only # verify isolated /studio/ Browser Pack Studio & ManaClubStudioCore.wasm
 ```
 
 `ManaClubPackLoaderTests` validates `content/packs/demo` and, whenever

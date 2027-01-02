@@ -127,7 +127,7 @@ and [docs/pack-schema.md](docs/pack-schema.md) for details.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap (18/18 ManaClub-native P2 items complete across 11A+11B; upstream Labrador `(4,0)` tracked upstream)
+- [TODO.md](TODO.md) — milestone roadmap (19/19 P2 items complete across 11A+11B, including upstream Labrador `(4,0)`)
 - [docs/architecture.md](docs/architecture.md) — layering, include-wall check, diagnostics/ZIP/golden harness, 18 portrait screens, Save v9 / Resume v4, Web ARIA bridge, and MTG expansion ladder
 - [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to creating, validating, balancing (`limited`/`modifiers`/`puzzles`), and `.zip`-importing a pack
 - [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v4.0 cards/triggers/replacements/modifiers/emblems, props/secrets, survival puzzles, quests/rivals/cubes, optional `tutorial.json`)

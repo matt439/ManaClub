@@ -59,9 +59,9 @@ Standalone headless CLIs (native builds, `if(NOT EMSCRIPTEN)`):
 - `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
 - `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--mode constructed|limited|puzzles`, `--modifiers`, `--limited-format`, `--pods`, `--puzzle-max-nodes`, `--threads`, `--out`, `--html`, `--baseline`, CI gate flags returning exit code `2`).
 
-Milestone status: **18/18 ManaClub-native P2 items are complete** across Milestones
-11A and 11B (Tracks D+E). P2 item **`(4,0)` (Upstream Labrador seams)** remains
-tracked upstream outside `external/labrador`.
+Milestone status: **19/19 P2 items are complete** across Milestones 11A and 11B
+(18/18 ManaClub-native items + upstream Labrador P2 item `(4,0)` via submodule
+update to `8ec05a67`).
 
 Build hygiene & regression guards:
 - `cmake/check_layer_includes.cmake` (`manaclub_check_layer_includes` / CTest `ManaClubLayerIncludeWall`) enforces one-way layer includes and forbids `rules/internal/` outside `rules/`.
@@ -88,7 +88,8 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   trailing underscore for private members, bare-noun accessors, `SCREAMING_SNAKE`
   macros only.
 - Compile cleanly under `labrador_strict_warnings` (`/W4 /WX` on MSVC,
-  `-Wall -Wextra -Wpedantic -Werror` on Clang/Emscripten).
+  `-Wall -Wextra -Wpedantic -Werror -Wshadow` on Clang/AppleClang/Emscripten,
+  and `-Wshadow=local` on GCC).
 - `update()` mutates; `draw()` is `const` through all callees.
 - Validate all external JSON with `reject_unknown_keys(...)` (via
   `game/json_codec.h` where applicable) and fail loudly naming file, field, and

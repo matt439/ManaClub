@@ -2277,8 +2277,11 @@ async function runFullE2eChecks({
     }
     saveKey = savePoll.state.keys.find((k) => /\/save_[^/]+\.json$/.test(k)) || '';
 
-    // Wait out the 0.15s ClubOverworldState fade-in, then cycle from Hub into club 0.
+    // Wait out the 0.15s ClubOverworldState fade-in, dismiss any auto-triggered
+    // Clubhouse Beat Sheet (e.g. Demo Pack 3.0 beat_hub_welcome), then cycle to club 0.
     await delay(280);
+    await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
+    await delay(180);
     const preClubPng = await capturePng(cdp, remainingMs());
     const nextClubPt = metrics.logicalToCss(
       OVERWORLD_HUD_NEXT_BTN.x + OVERWORLD_HUD_NEXT_BTN.w * 0.5,
@@ -2294,8 +2297,11 @@ async function runFullE2eChecks({
       );
     }
 
-    // Wait out fade-in, tap member_slots[0] tile (2,3), and wait for walk + dialogue panel.
+    // Wait out fade-in, dismiss any auto-triggered club beat sheet (e.g.
+    // beat_founders_banner), tap member_slots[0] tile (2,3), and wait for dialogue.
     await delay(300);
+    await dispatchKeyTap(cdp, { key: 'Escape', code: 'Escape', vk: 27 }, remainingMs());
+    await delay(180);
     const preDialoguePng = await capturePng(cdp, remainingMs());
     const npcTilePt = metrics.logicalToCss(
       OVERWORLD_FIRST_MEMBER_TILE.x + OVERWORLD_FIRST_MEMBER_TILE.w * 0.5,

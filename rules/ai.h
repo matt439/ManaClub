@@ -50,6 +50,8 @@ struct AiProfile
 	bool use_lookahead = true;
 	bool hold_creatures_main2 = true;
 	int max_instant_lookahead_sims = 6;
+	int search_beam_width = 4;
+	int ismcts_determinizations = 3;
 
 	static AiProfile from_difficulty(AiDifficulty tier) noexcept;
 	bool operator==(const AiProfile&) const noexcept = default;
@@ -107,10 +109,17 @@ enum class AiThinkStage : std::uint8_t
 	graveyard_flashback,
 	equip,
 	activated_abilities,
+	ismcts_beam,
 	cycling,
 	mana_abilities,
 	mana_multi_producer,
 	done,
+};
+
+struct AiBeamCandidate
+{
+	AiDecision decision{};
+	int base_score = 0;
 };
 
 struct AiThinkJob
@@ -154,6 +163,12 @@ struct AiThinkJob
 	int sims_executed = 0;
 	int instant_sims_executed = 0;
 	std::size_t candidate_count = 0;
+	std::vector<AiBeamCandidate> top_candidates{};
+	std::vector<std::int64_t> beam_score_sums{};
+	std::vector<int> beam_eval_counts{};
+	std::vector<int> beam_win_counts{};
+	std::size_t beam_cursor = 0;
+	std::size_t beam_det_cursor = 0;
 	MatchState sim_scratch{};
 
 	void reset() noexcept
@@ -197,6 +212,12 @@ struct AiThinkJob
 		this->sims_executed = 0;
 		this->instant_sims_executed = 0;
 		this->candidate_count = 0;
+		this->top_candidates.clear();
+		this->beam_score_sums.clear();
+		this->beam_eval_counts.clear();
+		this->beam_win_counts.clear();
+		this->beam_cursor = 0;
+		this->beam_det_cursor = 0;
 		this->sim_scratch.record_log = false;
 		this->sim_scratch.record_commands = false;
 		this->sim_scratch.record_events = false;

@@ -314,6 +314,11 @@ namespace manaclub::world
 	CampaignSave make_new_game_save(const PackData& pack, std::string_view starter_deck_id);
 	CampaignSave make_default_save(const PackData& pack);
 
+	// Applies field-level schema upgrades (e.g., pre-v8 legacy mute split) for a
+	// save parsed from `from_version`. Idempotent and safe to call before or
+	// during sanitize_save().
+	void migrate_save_fields(CampaignSave& save, int from_version) noexcept;
+
 	// Transparently migrates v1..v8 saves to v9, normalizes schema/slot counts/volumes/
 	// mutes/pity/streak/shards/sideboards/v9 progression fields, strips unknown IDs,
 	// preserves claimable completed bounties, and ensures 3 active bounties.

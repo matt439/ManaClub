@@ -61,6 +61,19 @@ namespace manaclub::game
 		const std::string& extra_packs_dir = {},
 		bool include_default_roots = true);
 
+	struct PackLoadResult
+	{
+		world::PackData pack;
+		std::vector<world::PackDiagnostic> diagnostics;
+	};
+
+	// Loads pack JSON files (`pack.json`, `palette.json`, `cards.json`,
+	// `decks.json`, `clubs.json`, and optional `boosters.json`, `puzzles.json`,
+	// `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`,
+	// `tutorial.json`) from `pack_dir`, aggregating per-file and per-entity
+	// schema/parse error diagnostics rather than throwing on recoverable errors.
+	PackLoadResult load_pack_from_directory_diagnosed(const std::string& pack_dir);
+
 	// Loads pack JSON files (`pack.json`, `palette.json`, `cards.json`,
 	// `decks.json`, `clubs.json`, and optional `boosters.json`, `puzzles.json`,
 	// `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`,

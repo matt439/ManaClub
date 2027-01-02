@@ -1,6 +1,7 @@
 #include "game/zip_import.h"
 
 #include "engine/core/file_path.h"
+#include "game/hardened_fs.h"
 #include "game/json_codec.h"
 #include "game/pack_loader.h"
 #include "world/pack.h"
@@ -290,30 +291,6 @@ namespace manaclub::game
 				is_windows_reparse_link(path);
 		}
 
-		std::filesystem::path resolve_canonical_like(
-			const std::filesystem::path& path) noexcept
-		{
-			std::error_code ec;
-			const std::filesystem::path canon = std::filesystem::canonical(path, ec);
-			if (!ec && !canon.empty())
-			{
-				return canon;
-			}
-			ec.clear();
-			const std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
-			if (!ec && !weak.empty())
-			{
-				return weak;
-			}
-			ec.clear();
-			const std::filesystem::path abs = std::filesystem::absolute(path, ec);
-			if (!ec && !abs.empty())
-			{
-				return abs.lexically_normal();
-			}
-			return path.lexically_normal();
-		}
-
 		bool has_dot_or_dotdot_component(const std::filesystem::path& path)
 		{
 			for (const std::filesystem::path& part : path)
@@ -377,36 +354,18 @@ namespace manaclub::game
 			return false;
 		}
 
-		bool is_path_contained_in(
+		bool is_direct_child_contained(
 			const std::filesystem::path& root,
-			const std::filesystem::path& candidate,
-			bool require_direct_child)
+			const std::filesystem::path& candidate)
 		{
-			const std::filesystem::path root_norm = resolve_canonical_like(root);
-			const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
-			auto r_it = root_norm.begin();
-			auto c_it = cand_norm.begin();
-			for (; r_it != root_norm.end(); ++r_it)
-			{
-				if (r_it->empty())
-				{
-					continue;
-				}
-				if (c_it == cand_norm.end() || *c_it != *r_it)
-				{
-					return false;
-				}
-				++c_it;
-			}
-			std::size_t extra = 0u;
-			for (; c_it != cand_norm.end(); ++c_it)
-			{
-				if (!c_it->empty())
-				{
-					++extra;
-				}
-			}
-			return require_direct_child ? (extra == 1u) : (extra >= 1u);
+			const std::filesystem::path root_norm =
+				fs_hardening::normalize_for_symlink_check(
+					fs_hardening::resolve_canonical_like(root));
+			const std::filesystem::path cand_norm =
+				fs_hardening::normalize_for_symlink_check(
+					fs_hardening::resolve_canonical_like(candidate));
+			return fs_hardening::is_path_contained(root_norm, cand_norm) &&
+				cand_norm.parent_path() == root_norm;
 		}
 
 		bool is_windows_reserved_name(std::string_view segment)
@@ -532,11 +491,6 @@ namespace manaclub::game
 				return true;
 			}
 			return false;
-		}
-
-		std::string trim_trailing_separators(std::string_view raw)
-		{
-			return codec::trim_trailing_separators(raw);
 		}
 
 		ZipImportResult fail_result(std::string message)
@@ -1132,9 +1086,9 @@ namespace manaclub::game
 			try
 			{
 				root_path = codec::normalize_path_for_symlink_check(
-					labrador::path_from_utf8(trim_trailing_separators(packs_root)));
+					labrador::path_from_utf8(codec::trim_trailing_separators(packs_root)));
 				stage_path = codec::normalize_path_for_symlink_check(
-					labrador::path_from_utf8(trim_trailing_separators(staging_dir)));
+					labrador::path_from_utf8(codec::trim_trailing_separators(staging_dir)));
 			}
 			catch (const std::exception& err)
 			{
@@ -1202,8 +1156,10 @@ namespace manaclub::game
 				return fail_result(
 					"Staged pack directory parent must not be or traverse a symlink or junction.");
 			}
-			const std::filesystem::path canon_root = resolve_canonical_like(root_path);
-			const std::filesystem::path canon_parent = resolve_canonical_like(stage_parent_check);
+			const std::filesystem::path canon_root =
+				fs_hardening::resolve_canonical_like(root_path);
+			const std::filesystem::path canon_parent =
+				fs_hardening::resolve_canonical_like(stage_parent_check);
 			if (canon_parent != canon_root)
 			{
 				return fail_result(
@@ -1232,11 +1188,12 @@ namespace manaclub::game
 			{
 				return fail_result("Staged pack path is not a directory: " + staging_dir);
 			}
-			const std::filesystem::path canon_stage = resolve_canonical_like(direct_stage_path);
+			const std::filesystem::path canon_stage =
+				fs_hardening::resolve_canonical_like(direct_stage_path);
 			const std::string canon_stage_name = path_to_utf8_safe(canon_stage.filename());
 			if (canon_stage_name.empty() || canon_stage_name == "." ||
 				canon_stage_name == ".." || canon_stage_name.front() != '.' ||
-				!is_path_contained_in(root_path, direct_stage_path, true))
+				!is_direct_child_contained(root_path, direct_stage_path))
 			{
 				return fail_result(
 					"Staged pack directory must be a dot-prefixed direct child of packs root.");
@@ -1479,7 +1436,7 @@ namespace manaclub::game
 						path_to_utf8_safe(target_dir));
 				}
 			}
-			if (!is_path_contained_in(root_path, target_dir, true))
+			if (!is_direct_child_contained(root_path, target_dir))
 			{
 				return fail_result("Target pack directory escapes packs root.");
 			}
@@ -1923,7 +1880,7 @@ namespace manaclub::game
 		seen_paths_lower.clear();
 
 		// Create staging directory under packs_root.
-		const std::string trimmed_packs_root = trim_trailing_separators(packs_root);
+		const std::string trimmed_packs_root = codec::trim_trailing_separators(packs_root);
 		std::filesystem::path root_path;
 		try
 		{
@@ -2064,7 +2021,7 @@ namespace manaclub::game
 					"Symlink, junction, or non-regular file detected while writing entry '" +
 					entry.stripped_path + "'.");
 			}
-			if (!is_path_contained_in(staging_path, dst_path, false))
+			if (!fs_hardening::is_path_contained(staging_path, dst_path))
 			{
 				return fail_result(
 					"Staged entry escapes staging directory: '" + entry.stripped_path + "'.");
@@ -2125,7 +2082,7 @@ namespace manaclub::game
 		try
 		{
 			path = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(trim_trailing_separators(zip_path)));
+				labrador::path_from_utf8(codec::trim_trailing_separators(zip_path)));
 		}
 		catch (const std::exception& err)
 		{

@@ -1,5 +1,6 @@
 #include "game/json_codec.h"
 #include "game/resume_io.h"
+#include "game/resume_io_internal.h"
 #include "world/modifiers.h"
 
 #include <algorithm>
@@ -17,20 +18,6 @@
 
 namespace manaclub::game::codec
 {
-	void write_rule_overrides(
-		labrador::JsonWriter& w,
-		std::string_view k,
-		const rules::MatchRuleOverrides& ov);
-	void read_rule_overrides(
-		const labrador::JsonValue& n,
-		const char* k,
-		rules::MatchRuleOverrides& out,
-		int version);
-	void validate_rule_overrides(
-		const rules::MatchRuleOverrides& ov,
-		const world::PackData& pack,
-		std::string_view prefix);
-
 	namespace
 	{
 		void write_npc_role(labrador::JsonWriter& w, std::string_view k, const world::NpcRole& role)

@@ -8246,3 +8246,54 @@ TEST_CASE("F0044 F0046 F0125 F0126 resume_io v4 optional deferred spell, source_
 			[](const rules::MatchState& m) { return m.pending_land_fetch(); });
 	}
 }
+
+TEST_CASE("load_pack_from_directory_diagnosed aggregates multiple card errors without aborting")
+{
+	TempPackDir dir("multi_error_cards");
+	write_base_v1_pack(dir);
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "bad_card_one", "name": "Bad One", "cost": "1W", "type": "creature", "power": 1, "toughness": 1, "bogus_key": true },
+    { "id": "unit_w", "name": "Test Guard", "cost": "1W", "type": "creature", "power": 2, "toughness": 2 },
+    { "id": "bad_card_two", "name": "Bad Two", "cost": "2W", "type": "creature", "power": 2, "toughness": 2, "ward_cost": -2 }
+  ]
+})");
+
+	const game::PackLoadResult result =
+		game::load_pack_from_directory_diagnosed(dir.path().string());
+
+	CHECK(result.pack.id == "synth_v1");
+	CHECK(world::find_card(result.pack, "land_w") != nullptr);
+	CHECK(world::find_card(result.pack, "unit_w") != nullptr);
+	CHECK(world::find_card(result.pack, "bad_card_one") == nullptr);
+	CHECK(world::find_card(result.pack, "bad_card_two") == nullptr);
+
+	std::vector<world::PackDiagnostic> errors;
+	for (const world::PackDiagnostic& diag : result.diagnostics)
+	{
+		if (diag.severity == world::PackDiagnosticSeverity::error)
+		{
+			errors.push_back(diag);
+		}
+	}
+	REQUIRE(errors.size() >= 2);
+
+	bool saw_bad_one = false;
+	bool saw_bad_two = false;
+	for (const world::PackDiagnostic& diag : errors)
+	{
+		if (diag.file == "cards.json" && diag.entity_id == "bad_card_one")
+		{
+			saw_bad_one = true;
+			CHECK(diag.message.find("bogus_key") != std::string::npos);
+		}
+		else if (diag.file == "cards.json" && diag.entity_id == "bad_card_two")
+		{
+			saw_bad_two = true;
+			CHECK(diag.message.find("ward_cost") != std::string::npos);
+		}
+	}
+	CHECK(saw_bad_one);
+	CHECK(saw_bad_two);
+}

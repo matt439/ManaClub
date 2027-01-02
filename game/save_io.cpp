@@ -3,6 +3,7 @@
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/hardened_fs.h"
 #include "game/json_codec.h"
 
 #include <cstddef>
@@ -395,12 +396,9 @@ namespace manaclub::game
 			codec::read_fields<CampaignSaveSchema>(root, save, version);
 			save.schema_version = version;
 
-			// Migrate legacy combined mute flag for pre-v8 saves immediately on parse.
-			if (version < 8 && save.muted)
-			{
-				save.sfx_muted = true;
-				save.music_muted = true;
-			}
+			// Migrate field-level legacy schema upgrades immediately on parse while
+			// preserving save.schema_version so sanitize_save() still sees it.
+			world::migrate_save_fields(save, version);
 			return save;
 		}
 
@@ -427,18 +425,6 @@ namespace manaclub::game
 			std::string error;
 		};
 
-		struct QuarantineResult
-		{
-			bool quarantined = false;
-			std::string path;
-			std::string error;
-		};
-
-		std::string corrupt_path_for(const std::string& path)
-		{
-			return path + ".corrupt";
-		}
-
 		void append_warning_detail(std::string& out, std::string_view detail)
 		{
 			if (detail.empty())
@@ -452,11 +438,6 @@ namespace manaclub::game
 			out.append(detail);
 		}
 
-		bool is_not_found_error(const std::error_code& ec) noexcept
-		{
-			return ec == std::errc::no_such_file_or_directory;
-		}
-
 		PathProbeResult probe_save_path(const std::string& path)
 		{
 			PathProbeResult result;
@@ -467,7 +448,7 @@ namespace manaclub::game
 				std::filesystem::symlink_status(native, ec);
 			if (ec)
 			{
-				if (!is_not_found_error(ec))
+				if (!fs_hardening::is_not_found_error(ec))
 				{
 					result.error = ec.message();
 				}
@@ -500,98 +481,13 @@ namespace manaclub::game
 			return combined;
 		}
 
-		QuarantineResult quarantine_corrupt_file(const std::string& path)
-		{
-			QuarantineResult result;
-			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
-			std::error_code st_ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(native, st_ec);
-			if (st_ec)
-			{
-				if (!is_not_found_error(st_ec))
-				{
-					result.error =
-						"failed to inspect '" + path + "': " + st_ec.message();
-				}
-				return result;
-			}
-			if (st.type() == std::filesystem::file_type::not_found &&
-				!codec::is_symlink_entry(native))
-			{
-				return result;
-			}
-			if (codec::is_symlink_entry(native) ||
-				st.type() != std::filesystem::file_type::regular)
-			{
-				result.error = "'" + path + "' is not a regular file";
-				return result;
-			}
-
-			const std::string dst_path = corrupt_path_for(path);
-			const std::filesystem::path dst_native = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(codec::trim_trailing_separators(dst_path)));
-			std::error_code dst_ec;
-			const std::filesystem::file_status dst_st =
-				std::filesystem::symlink_status(dst_native, dst_ec);
-			if (dst_ec && !is_not_found_error(dst_ec))
-			{
-				result.error =
-					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
-				return result;
-			}
-			if (codec::is_symlink_entry(dst_native) ||
-				(!dst_ec &&
-					dst_st.type() != std::filesystem::file_type::not_found &&
-					dst_st.type() != std::filesystem::file_type::regular))
-			{
-				result.error =
-					"quarantine path '" + dst_path + "' is not a regular file";
-				return result;
-			}
-
-			std::error_code size_ec;
-			const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
-			std::error_code op_ec;
-			if (!size_ec && file_bytes <= static_cast<std::uintmax_t>(max_save_json_bytes))
-			{
-				std::filesystem::copy_file(
-					native,
-					dst_native,
-					std::filesystem::copy_options::overwrite_existing,
-					op_ec);
-				if (op_ec)
-				{
-					result.error =
-						"failed to copy '" + path + "' to '" + dst_path + "': " + op_ec.message();
-					return result;
-				}
-			}
-			else
-			{
-				// Avoid doubling disk usage when quarantining oversized or unsized corrupt files.
-				std::filesystem::rename(native, dst_native, op_ec);
-				if (op_ec)
-				{
-					result.error =
-						"failed to move '" + path + "' to '" + dst_path + "': " + op_ec.message();
-					return result;
-				}
-			}
-
-			result.quarantined = true;
-			result.path = dst_path;
-			return result;
-		}
-
 		std::string format_quarantine_clause(
-			const QuarantineResult& primary_q,
-			const QuarantineResult* backup_q = nullptr)
+			const fs_hardening::QuarantineResult& primary_q,
+			const fs_hardening::QuarantineResult* backup_q = nullptr)
 		{
 			std::string preserved;
 			std::string failed;
-			const auto record = [&](const QuarantineResult& q)
+			const auto record = [&](const fs_hardening::QuarantineResult& q)
 			{
 				if (q.quarantined)
 				{
@@ -704,7 +600,7 @@ namespace manaclub::game
 				std::filesystem::symlink_status(native, ec);
 			if (ec)
 			{
-				if (is_not_found_error(ec))
+				if (fs_hardening::is_not_found_error(ec))
 				{
 					return;
 				}
@@ -741,7 +637,8 @@ namespace manaclub::game
 			{
 				// Never overwrite a valid .bak with an unreadable, corrupt, or mismatched primary;
 				// preserve a quarantined copy before the primary file is overwritten.
-				const QuarantineResult quarantine = quarantine_corrupt_file(path);
+				const fs_hardening::QuarantineResult quarantine =
+					fs_hardening::quarantine_corrupt_file(path, max_save_json_bytes);
 				if (quarantine.quarantined)
 				{
 					labrador::sync_user_save_directory();
@@ -824,7 +721,7 @@ namespace manaclub::game
 		std::error_code bak_ec;
 		const bool bak_removed =
 			std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
-		if (bak_ec && !is_not_found_error(bak_ec))
+		if (bak_ec && !fs_hardening::is_not_found_error(bak_ec))
 		{
 			throw std::runtime_error(
 				"Failed to delete save backup '" + bak_path + "': " + bak_ec.message());
@@ -833,7 +730,7 @@ namespace manaclub::game
 		std::error_code ec;
 		const bool primary_removed =
 			std::filesystem::remove(labrador::path_from_utf8(path), ec);
-		if (ec && !is_not_found_error(ec))
+		if (ec && !fs_hardening::is_not_found_error(ec))
 		{
 			if (bak_removed)
 			{
@@ -898,8 +795,10 @@ namespace manaclub::game
 					}
 					catch (const std::exception& bak_err)
 					{
-						const QuarantineResult primary_q = quarantine_corrupt_file(path);
-						const QuarantineResult backup_q = quarantine_corrupt_file(bak_path);
+						const fs_hardening::QuarantineResult primary_q =
+							fs_hardening::quarantine_corrupt_file(path, max_save_json_bytes);
+						const fs_hardening::QuarantineResult backup_q =
+							fs_hardening::quarantine_corrupt_file(bak_path, max_save_json_bytes);
 						if (primary_q.quarantined || backup_q.quarantined)
 						{
 							labrador::sync_user_save_directory();
@@ -915,7 +814,8 @@ namespace manaclub::game
 						return world::make_default_save(pack);
 					}
 				}
-				const QuarantineResult primary_q = quarantine_corrupt_file(path);
+				const fs_hardening::QuarantineResult primary_q =
+					fs_hardening::quarantine_corrupt_file(path, max_save_json_bytes);
 				if (primary_q.quarantined)
 				{
 					labrador::sync_user_save_directory();
@@ -957,7 +857,8 @@ namespace manaclub::game
 			}
 			catch (const std::exception& bak_err)
 			{
-				const QuarantineResult backup_q = quarantine_corrupt_file(bak_path);
+				const fs_hardening::QuarantineResult backup_q =
+					fs_hardening::quarantine_corrupt_file(bak_path, max_save_json_bytes);
 				if (backup_q.quarantined)
 				{
 					labrador::sync_user_save_directory();

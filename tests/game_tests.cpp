@@ -9802,3 +9802,129 @@ TEST_CASE("post_duel_routing formats cosmetic refund toast and tracks legacy_4 m
 	CHECK(save.modifier_cups_won == 1);
 	CHECK(out.primary_toast.text.find("MOD CUP CHAMP!") != std::string::npos);
 }
+
+TEST_CASE("DesktopPrefs schema_version defaults legacy files, serializes v1, and rejects unsupported versions")
+{
+	SUBCASE("legacy file without schema_version loads as v1")
+	{
+		const game::DesktopPrefs legacy = game::parse_desktop_prefs(
+			R"({"client_width":576,"client_height":1024,"fullscreen":false,"vsync":true,"scaling_mode":"integer_pixel"})",
+			"legacy_prefs.json");
+		CHECK(legacy.schema_version == 1);
+		CHECK(legacy.client_width == 576);
+		CHECK(legacy.client_height == 1024);
+	}
+
+	SUBCASE("serialized prefs contain schema_version 1")
+	{
+		game::DesktopPrefs prefs;
+		const std::string json = game::serialize_desktop_prefs(prefs);
+		CHECK(json.find("\"schema_version\": 1") != std::string::npos);
+		const game::DesktopPrefs roundtrip = game::parse_desktop_prefs(json, "rt_schema.json");
+		CHECK(roundtrip.schema_version == game::current_desktop_prefs_schema_version);
+	}
+
+	SUBCASE("unsupported schema_version values 0 and 99 are rejected loudly")
+	{
+		bool rejected_zero = false;
+		try
+		{
+			(void)game::parse_desktop_prefs(R"({"schema_version":0})", "zero_prefs.json");
+		}
+		catch (const std::runtime_error& err)
+		{
+			rejected_zero = std::string(err.what()).find("schema_version") != std::string::npos;
+		}
+		CHECK(rejected_zero);
+
+		bool rejected_99 = false;
+		try
+		{
+			(void)game::parse_desktop_prefs(R"({"schema_version":99})", "future_prefs.json");
+		}
+		catch (const std::runtime_error& err)
+		{
+			rejected_99 = std::string(err.what()).find("schema_version") != std::string::npos;
+		}
+		CHECK(rejected_99);
+	}
+}
+
+TEST_CASE("Unified save migration upgrades v7 muted flag to split sfx_muted and music_muted")
+{
+	SUBCASE("world::migrate_save_fields splits pre-v8 muted flag and leaves v8+ intact")
+	{
+		world::CampaignSave v7;
+		v7.schema_version = 7;
+		v7.muted = true;
+		v7.sfx_muted = false;
+		v7.music_muted = false;
+		world::migrate_save_fields(v7, 7);
+		CHECK(v7.sfx_muted);
+		CHECK(v7.music_muted);
+
+		world::CampaignSave v8;
+		v8.schema_version = 8;
+		v8.muted = true;
+		v8.sfx_muted = false;
+		v8.music_muted = false;
+		world::migrate_save_fields(v8, 8);
+		CHECK_FALSE(v8.sfx_muted);
+		CHECK_FALSE(v8.music_muted);
+	}
+
+	SUBCASE("parse_campaign_save applies migration for v7 JSON immediately")
+	{
+		const std::string v7_muted_json = R"({
+  "schema_version": 7,
+  "pack_id": "demo",
+  "selected_deck_id": "ember_vanguard",
+  "currency": 50,
+  "wins": 1,
+  "losses": 0,
+  "draws": 0,
+  "defeated_npc_ids": [],
+  "earned_badge_club_ids": [],
+  "collection": {},
+  "custom_decks": [],
+  "active_deck_slot": 0,
+  "pending_bonus_boosters": [],
+  "champion_defeated": false,
+  "sfx_volume": 0.7,
+  "music_volume": 0.5,
+  "muted": true,
+  "display_filter": "off",
+  "reduce_motion": false,
+  "tournaments_won": 0,
+  "best_tournament_round": 0,
+  "current_win_streak": 0,
+  "best_win_streak": 0,
+  "total_damage_dealt": 0,
+  "total_spells_cast": 0,
+  "total_creatures_summoned": 0,
+  "rematch_defeated_npc_ids": [],
+  "ai_speed": "normal",
+  "solved_puzzle_ids": [],
+  "limited_runs_completed": 0,
+  "limited_trophies": 0,
+  "best_limited_wins": 0,
+  "unlocked_achievement_ids": [],
+  "active_bounties": [],
+  "bounty_rotation_seed": 42,
+  "bounty_reroll_available": true,
+  "bounties_completed": 0,
+  "skirmishes_played": 0,
+  "modifier_cups_won": 0,
+  "colorblind_mode": false,
+  "rumble_enabled": true,
+  "bounty_streak": 0,
+  "pity_uncommon": 0,
+  "pity_rare": 0
+})";
+		const world::CampaignSave parsed =
+			game::parse_campaign_save(v7_muted_json, "v7_muted.json");
+		CHECK(parsed.schema_version == 7);
+		CHECK(parsed.sfx_muted);
+		CHECK(parsed.music_muted);
+	}
+}

@@ -2,20 +2,18 @@
 
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/hardened_fs.h"
 #include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/mana.h"
 #include "rules/match.h"
 #include "world/achievements.h"
 #include "world/club.h"
-#include "world/limited.h"
 #include "world/pack.h"
-#include "world/tournament.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <limits>
 #include <map>
 #include <optional>
@@ -28,11 +26,6 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-
-namespace manaclub::game
-{
-	struct DuelResumeContext;
-}
 
 namespace manaclub::game::codec
 {
@@ -125,38 +118,6 @@ namespace manaclub::game::codec
 				std::to_string(limit) + ".");
 		}
 	}
-
-	// Strips trailing separators and "." components without collapsing "..",
-	// preventing POSIX lstat() / symlink_status() from dereferencing a
-	// symlink path ending in "/" or "/.".
-	std::string trim_trailing_separators(std::string_view raw);
-	std::filesystem::path normalize_path_for_symlink_check(const std::filesystem::path& path);
-
-	// Fail-closed directory check: returns true only when the normalized path
-	// exists as a real directory (not a symlink, NTFS junction, or reparse
-	// point). Returns false on not_found, non-directory, link/reparse, or any
-	// inspection error.
-	bool is_real_directory_nofollow(const std::filesystem::path& path) noexcept;
-
-	// Fail-closed symlink/reparse/junction check: returns true for symlinks,
-	// NTFS junctions/reparse points, and any inspection error other than
-	// not_found. Returns false only when the entry is absent or verified not
-	// to be a link/reparse point.
-	bool is_symlink_entry(const std::filesystem::path& path) noexcept;
-
-	std::optional<labrador::JsonDocument> read_optional_json_file_bounded(
-		const std::string& path,
-		std::size_t max_bytes,
-		std::size_t max_depth,
-		bool reject_symlink = true,
-		std::string* out_raw = nullptr);
-
-	labrador::JsonDocument read_json_file_bounded(
-		const std::string& path,
-		std::size_t max_bytes,
-		std::size_t max_depth,
-		bool reject_symlink = true,
-		std::string* out_raw = nullptr);
 
 	inline std::string backup_path_for(const std::string& path)
 	{
@@ -764,6 +725,16 @@ namespace manaclub::game::codec
 	template <typename Struct, auto MemberPtr, int MinVersion = 1>
 	struct Field
 	{
+		static_assert(
+			std::is_member_object_pointer_v<decltype(MemberPtr)>,
+			"codec::Field MemberPtr must be a pointer to a data member.");
+		static_assert(
+			std::is_same_v<typename MemberPointerTraits<decltype(MemberPtr)>::StructType, Struct>,
+			"codec::Field MemberPtr must belong to Struct.");
+		static_assert(
+			MinVersion >= 1,
+			"codec::Field MinVersion must be >= 1.");
+
 		using StructType = Struct;
 		using ValueType = typename MemberPointerTraits<decltype(MemberPtr)>::ValueType;
 		using WriteFn = void(*)(labrador::JsonWriter&, std::string_view, const ValueType&);
@@ -777,6 +748,57 @@ namespace manaclub::game::codec
 		WriteFn custom_write = nullptr;
 		ReadFn custom_read = nullptr;
 	};
+
+	template <std::size_t N>
+	constexpr bool has_no_duplicate_keys(const std::array<std::string_view, N>& keys) noexcept
+	{
+		for (std::size_t i = 0; i < N; ++i)
+		{
+			for (std::size_t j = i + 1; j < N; ++j)
+			{
+				if (keys[i] == keys[j])
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	template <typename FieldT>
+	constexpr bool is_field_codec_valid(const FieldT& field) noexcept
+	{
+		using ValueT = typename FieldT::ValueType;
+		if (field.key == nullptr || std::string_view(field.key).empty())
+		{
+			return false;
+		}
+		const bool can_write = HasDefaultJsonCodec<ValueT>::value || (field.custom_write != nullptr);
+		const bool can_read = HasDefaultJsonCodec<ValueT>::value || (field.custom_read != nullptr);
+		return can_write && can_read;
+	}
+
+	template <typename... Fields>
+	consteval int max_field_min_version() noexcept
+	{
+		if constexpr (sizeof...(Fields) == 0)
+		{
+			return 1;
+		}
+		else
+		{
+			int max_ver = 1;
+			const std::array<int, sizeof...(Fields)> versions{ Fields::min_version... };
+			for (const int ver : versions)
+			{
+				if (ver > max_ver)
+				{
+					max_ver = ver;
+				}
+			}
+			return max_ver;
+		}
+	}
 
 	template <int Version, typename... Fields>
 	consteval std::size_t count_keys_for_version() noexcept
@@ -816,14 +838,75 @@ namespace manaclub::game::codec
 		return keys;
 	}
 
+	template <typename ExpectedStruct, typename... Fields>
+	constexpr bool validate_schema_tuple(const std::tuple<Fields...>& table) noexcept
+	{
+		constexpr bool structs_match =
+			(std::is_same_v<typename Fields::StructType, ExpectedStruct> && ...);
+		if constexpr (!structs_match)
+		{
+			return false;
+		}
+		else
+		{
+			bool fields_ok = true;
+			std::apply([&](const auto&... f)
+			{
+				fields_ok = (is_field_codec_valid(f) && ...);
+			}, table);
+			if (!fields_ok)
+			{
+				return false;
+			}
+			constexpr int max_ver = max_field_min_version<Fields...>();
+			return has_no_duplicate_keys(allowed_keys_for_version<max_ver>(table));
+		}
+	}
+
+	template <typename Schema, typename ExpectedStruct>
+	consteval bool validate_schema() noexcept
+	{
+		return validate_schema_tuple<ExpectedStruct>(Schema::fields);
+	}
+
+	template <typename Tuple>
+	struct FirstFieldStruct;
+
+	template <typename First, typename... Rest>
+	struct FirstFieldStruct<std::tuple<First, Rest...>>
+	{
+		using type = typename First::StructType;
+	};
+
+	template <typename Schema>
+	consteval bool validate_schema_self_consistent() noexcept
+	{
+		using FieldsTuple = std::remove_cv_t<decltype(Schema::fields)>;
+		if constexpr (std::tuple_size_v<FieldsTuple> == 0)
+		{
+			return true;
+		}
+		else
+		{
+			using FirstStruct = typename FirstFieldStruct<FieldsTuple>::type;
+			return validate_schema<Schema, FirstStruct>();
+		}
+	}
+
 	template <int MinVer, int MaxVer, typename Schema>
 	void reject_unknown_keys_for_version(
 		const labrador::JsonValue& node,
 		int version)
 	{
+		static_assert(
+			validate_schema_self_consistent<Schema>(),
+			"JSON codec schema failed compile-time validation (struct mismatch, missing codec, empty key, or duplicate key).");
 		if (version == MinVer)
 		{
 			static constexpr auto keys = allowed_keys_for_version<MinVer>(Schema::fields);
+			static_assert(
+				has_no_duplicate_keys(keys),
+				"JSON codec schema contains duplicate keys for this version.");
 			node.reject_unknown_keys(keys);
 			return;
 		}
@@ -966,8 +1049,9 @@ namespace manaclub::game::codec
 		}
 		else
 		{
-			throw std::logic_error(
-				"No default JSON writer for field '" + std::string(key) + "'.");
+			static_assert(
+				HasDefaultJsonCodec<V>::value,
+				"No default JSON writer for this field type; supply custom_write.");
 		}
 	}
 
@@ -1061,8 +1145,9 @@ namespace manaclub::game::codec
 		}
 		else
 		{
-			throw std::logic_error(
-				"No default JSON reader for field '" + std::string(key) + "'.");
+			static_assert(
+				HasDefaultJsonCodec<V>::value,
+				"No default JSON reader for this field type; supply custom_read.");
 		}
 	}
 
@@ -1143,6 +1228,9 @@ namespace manaclub::game::codec
 		int write_version,
 		int schema_version_override = -1)
 	{
+		static_assert(
+			validate_schema<Schema, std::decay_t<Struct>>(),
+			"JSON codec schema failed compile-time validation (struct mismatch, missing codec, empty key, or duplicate key).");
 		std::apply([&](const auto&... f)
 		{
 			(write_field(writer, obj, f, write_version, schema_version_override), ...);
@@ -1155,6 +1243,9 @@ namespace manaclub::game::codec
 		Struct& obj,
 		int version)
 	{
+		static_assert(
+			validate_schema<Schema, std::decay_t<Struct>>(),
+			"JSON codec schema failed compile-time validation (struct mismatch, missing codec, empty key, or duplicate key).");
 		std::apply([&](const auto&... f)
 		{
 			(read_field(node, obj, f, version), ...);
@@ -1280,72 +1371,4 @@ namespace manaclub::game::codec
 		}
 		return variants;
 	}
-
-	// -------------------------------------------------------------------------
-	// Internal resume_io split TU declarations (match vs. context/limited/cup)
-	// -------------------------------------------------------------------------
-
-	void require_card(
-		const world::PackData& pack,
-		std::string_view card_id,
-		const std::string& field_path);
-	void require_optional_card(
-		const world::PackData& pack,
-		std::string_view card_id,
-		const std::string& field_path);
-	void require_player_index(int player, std::string_view field_path);
-	void validate_card_list(
-		const world::PackData& pack,
-		const std::vector<std::string>& cards,
-		std::string_view field_prefix);
-
-	void write_block_assignments(
-		labrador::JsonWriter& writer,
-		std::string_view key_name,
-		const std::vector<rules::BlockAssignment>& blocks);
-	std::vector<rules::BlockAssignment> read_block_assignments(
-		const labrador::JsonValue& node,
-		const char* key_name,
-		int version = 4);
-
-	void write_match_state(
-		labrador::JsonWriter& writer,
-		const rules::MatchState& state);
-	rules::MatchState read_match_state(
-		const labrador::JsonValue& node,
-		int version);
-	void validate_match_state(
-		const rules::MatchState& state,
-		const world::PackData& pack);
-
-	void write_duel_context(
-		labrador::JsonWriter& writer,
-		const DuelResumeContext& ctx);
-	DuelResumeContext read_duel_context(
-		const labrador::JsonValue& node,
-		int version);
-	void validate_duel_context(
-		const DuelResumeContext& ctx,
-		const world::PackData& pack);
-
-	void write_limited_run(
-		labrador::JsonWriter& writer,
-		const world::LimitedRunState& run);
-	world::LimitedRunState read_limited_run(
-		const labrador::JsonValue& node,
-		int version);
-	void validate_limited_run(
-		const world::LimitedRunState& run,
-		const world::PackData& pack);
-
-	void write_tournament_bracket(
-		labrador::JsonWriter& writer,
-		const world::TournamentBracket& bracket);
-	world::TournamentBracket read_tournament_bracket(
-		const labrador::JsonValue& node,
-		int version);
-	void validate_tournament_bracket(
-		const world::TournamentBracket& bracket,
-		const std::optional<DuelResumeContext>& duel_context,
-		const world::PackData& pack);
 }

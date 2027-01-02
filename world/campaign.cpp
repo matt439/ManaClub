@@ -796,6 +796,15 @@ namespace manaclub::world
 		return make_new_game_save(pack, {});
 	}
 
+	void migrate_save_fields(CampaignSave& save, int from_version) noexcept
+	{
+		if (from_version < 8 && save.muted && !save.sfx_muted && !save.music_muted)
+		{
+			save.sfx_muted = true;
+			save.music_muted = true;
+		}
+	}
+
 	void sanitize_save(CampaignSave& save, const PackData& pack)
 	{
 		const int prev_schema = save.schema_version;
@@ -812,11 +821,7 @@ namespace manaclub::world
 		save.draws = clamp_nonneg_int(save.draws);
 		save.sfx_volume = sanitize_volume(save.sfx_volume, 0.8f);
 		save.music_volume = sanitize_volume(save.music_volume, 0.6f);
-		if (prev_schema < 8 && save.muted && !save.sfx_muted && !save.music_muted)
-		{
-			save.sfx_muted = true;
-			save.music_muted = true;
-		}
+		migrate_save_fields(save, prev_schema);
 		save.muted = save.sfx_muted && save.music_muted;
 		save.tournaments_won = clamp_nonneg_int(save.tournaments_won);
 		save.best_tournament_round = std::clamp(save.best_tournament_round, 0, 4);

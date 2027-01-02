@@ -3,7 +3,9 @@
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/hardened_fs.h"
 #include "game/json_codec.h"
+#include "game/resume_io_internal.h"
 #include "world/modifiers.h"
 
 #include <algorithm>
@@ -199,18 +201,6 @@ namespace manaclub::game
 			std::string error;
 		};
 
-		struct QuarantineResult
-		{
-			bool quarantined = false;
-			std::string path;
-			std::string error;
-		};
-
-		std::string corrupt_path_for(const std::string& path)
-		{
-			return path + ".corrupt";
-		}
-
 		void append_error_detail(std::string& out, std::string_view detail)
 		{
 			if (detail.empty())
@@ -224,11 +214,6 @@ namespace manaclub::game
 			out.append(detail);
 		}
 
-		bool is_not_found_error(const std::error_code& ec) noexcept
-		{
-			return ec == std::errc::no_such_file_or_directory;
-		}
-
 		PathProbeResult probe_resume_path(const std::string& path)
 		{
 			PathProbeResult result;
@@ -239,7 +224,7 @@ namespace manaclub::game
 				std::filesystem::symlink_status(native, ec);
 			if (ec)
 			{
-				if (!is_not_found_error(ec))
+				if (!fs_hardening::is_not_found_error(ec))
 				{
 					result.error = ec.message();
 				}
@@ -272,91 +257,6 @@ namespace manaclub::game
 			return combined;
 		}
 
-		QuarantineResult quarantine_corrupt_file(const std::string& path)
-		{
-			QuarantineResult result;
-			const std::filesystem::path native = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(codec::trim_trailing_separators(path)));
-			std::error_code st_ec;
-			const std::filesystem::file_status st =
-				std::filesystem::symlink_status(native, st_ec);
-			if (st_ec)
-			{
-				if (!is_not_found_error(st_ec))
-				{
-					result.error =
-						"failed to inspect '" + path + "': " + st_ec.message();
-				}
-				return result;
-			}
-			if (st.type() == std::filesystem::file_type::not_found &&
-				!codec::is_symlink_entry(native))
-			{
-				return result;
-			}
-			if (codec::is_symlink_entry(native) ||
-				st.type() != std::filesystem::file_type::regular)
-			{
-				result.error = "'" + path + "' is not a regular file";
-				return result;
-			}
-
-			const std::string dst_path = corrupt_path_for(path);
-			const std::filesystem::path dst_native = codec::normalize_path_for_symlink_check(
-				labrador::path_from_utf8(codec::trim_trailing_separators(dst_path)));
-			std::error_code dst_ec;
-			const std::filesystem::file_status dst_st =
-				std::filesystem::symlink_status(dst_native, dst_ec);
-			if (dst_ec && !is_not_found_error(dst_ec))
-			{
-				result.error =
-					"failed to inspect quarantine path '" + dst_path + "': " + dst_ec.message();
-				return result;
-			}
-			if (codec::is_symlink_entry(dst_native) ||
-				(!dst_ec &&
-					dst_st.type() != std::filesystem::file_type::not_found &&
-					dst_st.type() != std::filesystem::file_type::regular))
-			{
-				result.error =
-					"quarantine path '" + dst_path + "' is not a regular file";
-				return result;
-			}
-
-			std::error_code size_ec;
-			const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
-			std::error_code op_ec;
-			if (!size_ec && file_bytes <= static_cast<std::uintmax_t>(max_resume_json_bytes))
-			{
-				std::filesystem::copy_file(
-					native,
-					dst_native,
-					std::filesystem::copy_options::overwrite_existing,
-					op_ec);
-				if (op_ec)
-				{
-					result.error =
-						"failed to copy '" + path + "' to '" + dst_path + "': " + op_ec.message();
-					return result;
-				}
-			}
-			else
-			{
-				// Avoid doubling disk usage when quarantining oversized or unsized corrupt files.
-				std::filesystem::rename(native, dst_native, op_ec);
-				if (op_ec)
-				{
-					result.error =
-						"failed to move '" + path + "' to '" + dst_path + "': " + op_ec.message();
-					return result;
-				}
-			}
-
-			result.quarantined = true;
-			result.path = dst_path;
-			return result;
-		}
-
 		void rotate_verified_resume_backup(
 			const std::string& path,
 			std::string_view expected_pack_id)
@@ -368,7 +268,7 @@ namespace manaclub::game
 				std::filesystem::symlink_status(native, ec);
 			if (ec)
 			{
-				if (is_not_found_error(ec))
+				if (fs_hardening::is_not_found_error(ec))
 				{
 					return;
 				}
@@ -406,7 +306,8 @@ namespace manaclub::game
 			{
 				// Never overwrite a valid .bak with unreadable, corrupt, or outdated resume data;
 				// preserve a quarantined copy before the primary snapshot is overwritten.
-				const QuarantineResult quarantine = quarantine_corrupt_file(path);
+				const fs_hardening::QuarantineResult quarantine =
+					fs_hardening::quarantine_corrupt_file(path, max_resume_json_bytes);
 				if (quarantine.quarantined)
 				{
 					labrador::sync_user_save_directory();
@@ -443,7 +344,7 @@ namespace manaclub::game
 			std::error_code bak_ec;
 			const bool bak_removed =
 				std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
-			if (bak_ec && !is_not_found_error(bak_ec))
+			if (bak_ec && !fs_hardening::is_not_found_error(bak_ec))
 			{
 				append_error_detail(
 					rm_errors,
@@ -452,7 +353,7 @@ namespace manaclub::game
 			std::error_code rm_ec;
 			const bool primary_removed =
 				std::filesystem::remove(labrador::path_from_utf8(path), rm_ec);
-			if (rm_ec && !is_not_found_error(rm_ec))
+			if (rm_ec && !fs_hardening::is_not_found_error(rm_ec))
 			{
 				append_error_detail(
 					rm_errors,
@@ -489,7 +390,7 @@ namespace manaclub::game
 			const bool bak_removed =
 				std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
 			std::string rm_error;
-			if (bak_ec && !is_not_found_error(bak_ec))
+			if (bak_ec && !fs_hardening::is_not_found_error(bak_ec))
 			{
 				rm_error = "failed to remove '" + bak_path + "': " + bak_ec.message();
 			}
@@ -871,7 +772,7 @@ namespace manaclub::game
 		std::error_code bak_ec;
 		const bool bak_removed =
 			std::filesystem::remove(labrador::path_from_utf8(bak_path), bak_ec);
-		if (bak_ec && !is_not_found_error(bak_ec))
+		if (bak_ec && !fs_hardening::is_not_found_error(bak_ec))
 		{
 			throw std::runtime_error(
 				"Failed to delete resume snapshot backup '" + bak_path + "': " + bak_ec.message());
@@ -880,7 +781,7 @@ namespace manaclub::game
 		std::error_code ec;
 		const bool primary_removed =
 			std::filesystem::remove(labrador::path_from_utf8(path), ec);
-		if (ec && !is_not_found_error(ec))
+		if (ec && !fs_hardening::is_not_found_error(ec))
 		{
 			if (bak_removed)
 			{

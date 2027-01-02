@@ -1,5 +1,9 @@
 add_library(ManaClubPackLoader STATIC
+    hardened_fs.cpp
     pack_loader.cpp
+    pack_loader_cards.cpp
+    pack_loader_world.cpp
+    pack_loader_campaign.cpp
     save_io.cpp
     resume_io.cpp
     resume_io_match.cpp

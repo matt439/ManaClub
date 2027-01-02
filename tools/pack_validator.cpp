@@ -1554,37 +1554,46 @@ namespace
 
 			try
 			{
-				const manaclub::world::PackData pack =
-					manaclub::game::load_pack_from_directory_unvalidated(result.dir);
-				result.id = pack.id;
-				result.has_parsed_id = true;
-				if (is_windows_reserved_name(pack.id))
-				{
-					add_diag(
-						result.diagnostics,
-						manaclub::world::PackDiagnosticSeverity::error,
-						"pack.json",
-						pack.id,
-						"id",
-						"Pack id '" + pack.id + "' is a Windows reserved device name.");
-				}
-				if (pack.id != folder_name)
-				{
-					add_diag(
-						result.diagnostics,
-						manaclub::world::PackDiagnosticSeverity::error,
-						"pack.json",
-						pack.id,
-						"id",
-						"Pack id '" + pack.id + "' does not match folder name '" +
-							folder_name + "'.");
-				}
-				std::vector<manaclub::world::PackDiagnostic> lint_diags =
-					manaclub::world::lint_pack(pack, inventory);
+				const manaclub::game::PackLoadResult load_res =
+					manaclub::game::load_pack_from_directory_diagnosed(result.dir);
 				result.diagnostics.insert(
 					result.diagnostics.end(),
-					lint_diags.begin(),
-					lint_diags.end());
+					load_res.diagnostics.begin(),
+					load_res.diagnostics.end());
+				if (!load_res.pack.id.empty())
+				{
+					result.id = load_res.pack.id;
+					result.has_parsed_id = true;
+					if (is_windows_reserved_name(load_res.pack.id))
+					{
+						add_diag(
+							result.diagnostics,
+							manaclub::world::PackDiagnosticSeverity::error,
+							"pack.json",
+							load_res.pack.id,
+							"id",
+							"Pack id '" + load_res.pack.id +
+								"' is a Windows reserved device name.");
+					}
+					if (load_res.pack.id != folder_name)
+					{
+						add_diag(
+							result.diagnostics,
+							manaclub::world::PackDiagnosticSeverity::error,
+							"pack.json",
+							load_res.pack.id,
+							"id",
+							"Pack id '" + load_res.pack.id +
+								"' does not match folder name '" +
+								folder_name + "'.");
+					}
+					std::vector<manaclub::world::PackDiagnostic> lint_diags =
+						manaclub::world::lint_pack(load_res.pack, inventory);
+					result.diagnostics.insert(
+						result.diagnostics.end(),
+						lint_diags.begin(),
+						lint_diags.end());
+				}
 			}
 			catch (const std::exception& err)
 			{

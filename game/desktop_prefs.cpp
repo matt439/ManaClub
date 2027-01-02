@@ -3,6 +3,7 @@
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
 #include "engine/core/file_path.h"
+#include "game/hardened_fs.h"
 #include "game/json_codec.h"
 
 #include <algorithm>
@@ -42,6 +43,8 @@ namespace manaclub::game
 		struct DesktopPrefsSchema
 		{
 			static constexpr auto fields = std::make_tuple(
+				codec::Field<DesktopPrefs, &DesktopPrefs::schema_version, 1>{
+					"schema_version", codec::FieldPresence::optional },
 				codec::Field<DesktopPrefs, &DesktopPrefs::client_width, 1>{
 					"client_width", codec::FieldPresence::optional },
 				codec::Field<DesktopPrefs, &DesktopPrefs::client_height, 1>{
@@ -57,9 +60,19 @@ namespace manaclub::game
 
 		DesktopPrefs parse_desktop_prefs_root(const labrador::JsonValue& root)
 		{
-			codec::reject_unknown_keys_for_version<1, 1, DesktopPrefsSchema>(root, 1);
+			const int version = root.has("schema_version") ? root.integer("schema_version") : 1;
+			if (version < 1 || version > current_desktop_prefs_schema_version)
+			{
+				throw std::runtime_error(
+					root.where() + ": unsupported desktop prefs schema_version " +
+					std::to_string(version) +
+					" (expected 1.." + std::to_string(current_desktop_prefs_schema_version) + ").");
+			}
+			codec::reject_unknown_keys_for_version<1, current_desktop_prefs_schema_version, DesktopPrefsSchema>(
+				root, version);
 			DesktopPrefs prefs;
-			codec::read_fields<DesktopPrefsSchema>(root, prefs, 1);
+			codec::read_fields<DesktopPrefsSchema>(root, prefs, version);
+			prefs.schema_version = version;
 			sanitize_desktop_prefs(prefs);
 			return prefs;
 		}
@@ -80,11 +93,6 @@ namespace manaclub::game
 			return parse_desktop_prefs_root(doc->root());
 		}
 
-		bool is_not_found_error(const std::error_code& ec) noexcept
-		{
-			return ec == std::errc::no_such_file_or_directory;
-		}
-
 		bool validate_regular_or_missing_path(
 			const std::string& candidate_path,
 			std::string_view label)
@@ -94,7 +102,7 @@ namespace manaclub::game
 			std::error_code ec;
 			const std::filesystem::file_status st =
 				std::filesystem::symlink_status(native, ec);
-			if (ec && !is_not_found_error(ec))
+			if (ec && !fs_hardening::is_not_found_error(ec))
 			{
 				throw std::runtime_error(
 					"Failed to inspect " + std::string(label) + " '" + candidate_path +
@@ -445,7 +453,11 @@ namespace manaclub::game
 
 		labrador::JsonWriter writer(true);
 		writer.begin_object();
-		codec::write_fields<DesktopPrefsSchema>(writer, sanitized, 1);
+		codec::write_fields<DesktopPrefsSchema>(
+			writer,
+			sanitized,
+			current_desktop_prefs_schema_version,
+			current_desktop_prefs_schema_version);
 		writer.end_object();
 		return writer.finish();
 	}

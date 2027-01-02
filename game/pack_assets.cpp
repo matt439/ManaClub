@@ -12,6 +12,7 @@
 #include "engine/render/resource_factory.h"
 #include "engine/render/sprite_sheet.h"
 #include "engine/render/texture_data.h"
+#include "game/hardened_fs.h"
 #include "game/json_codec.h"
 #include "game/pack_loader.h"
 
@@ -146,56 +147,6 @@ namespace manaclub::game
 			}
 		}
 
-		std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
-		{
-			std::error_code ec;
-			const std::filesystem::path canon = std::filesystem::canonical(path, ec);
-			if (!ec && !canon.empty())
-			{
-				return canon;
-			}
-			ec.clear();
-			const std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
-			if (!ec && !weak.empty())
-			{
-				return weak;
-			}
-			ec.clear();
-			const std::filesystem::path abs = std::filesystem::absolute(path, ec);
-			if (!ec && !abs.empty())
-			{
-				return abs.lexically_normal();
-			}
-			return path.lexically_normal();
-		}
-
-		bool is_path_contained(
-			const std::filesystem::path& root,
-			const std::filesystem::path& candidate) noexcept
-		{
-			const std::filesystem::path root_norm = resolve_canonical_like(root);
-			const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
-			auto r_it = root_norm.begin();
-			auto c_it = cand_norm.begin();
-			for (; r_it != root_norm.end(); ++r_it)
-			{
-				if (r_it->empty())
-				{
-					continue;
-				}
-				if (c_it == cand_norm.end() || *c_it != *r_it)
-				{
-					return false;
-				}
-				++c_it;
-			}
-			while (c_it != cand_norm.end() && c_it->empty())
-			{
-				++c_it;
-			}
-			return c_it != cand_norm.end();
-		}
-
 		bool is_contained_regular_file(
 			const std::filesystem::path& root_dir,
 			const std::filesystem::path& file_path) noexcept
@@ -211,7 +162,7 @@ namespace manaclub::game
 				{
 					return false;
 				}
-				if (!is_path_contained(norm_root, norm_file))
+				if (!fs_hardening::is_path_contained(norm_root, norm_file))
 				{
 					return false;
 				}
@@ -391,7 +342,7 @@ namespace manaclub::game
 					codec::normalize_path_for_symlink_check(labrador::path_from_utf8(pack_dir));
 				if (!codec::is_real_directory_nofollow(bundled_packs_root) ||
 					!codec::is_real_directory_nofollow(pack_root) ||
-					!is_path_contained(bundled_packs_root, pack_root))
+					!fs_hardening::is_path_contained(bundled_packs_root, pack_root))
 				{
 					return false;
 				}
@@ -992,13 +943,13 @@ namespace manaclub::game
 			codec::normalize_path_for_symlink_check(labrador::path_from_utf8(audio_dir));
 		if (codec::is_symlink_entry(art_root) ||
 			(codec::is_real_directory_nofollow(art_root) &&
-				!is_path_contained(pack_root, art_root)))
+				!fs_hardening::is_path_contained(pack_root, art_root)))
 		{
 			throw std::runtime_error("Pack art directory escapes pack root or is a symlink: '" + art_dir + "'");
 		}
 		if (codec::is_symlink_entry(audio_root) ||
 			(codec::is_real_directory_nofollow(audio_root) &&
-				!is_path_contained(pack_root, audio_root)))
+				!fs_hardening::is_path_contained(pack_root, audio_root)))
 		{
 			throw std::runtime_error("Pack audio directory escapes pack root or is a symlink: '" + audio_dir + "'");
 		}

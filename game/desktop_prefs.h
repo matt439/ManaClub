@@ -9,6 +9,7 @@
 
 namespace manaclub::game
 {
+	inline constexpr int current_desktop_prefs_schema_version = 1;
 	inline constexpr int default_desktop_client_width = 576;
 	inline constexpr int default_desktop_client_height = 1024;
 	inline constexpr int min_desktop_client_width = 288;
@@ -22,6 +23,7 @@ namespace manaclub::game
 
 	struct DesktopPrefs
 	{
+		int schema_version = current_desktop_prefs_schema_version;
 		int client_width = default_desktop_client_width;
 		int client_height = default_desktop_client_height;
 		bool fullscreen = false;

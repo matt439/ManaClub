@@ -911,22 +911,45 @@ namespace
 		{
 			return;
 		}
+		// Each observation contributes at most pick_factor total mass (split across the pack's
+		// cards by relative power), so signal magnitude is independent of pack size and card
+		// power scale and stays comparable with picked_weights (~1 per pick).
 		const float pick_factor = 0.20f + 0.12f * static_cast<float>(std::min(pick_in_pack, 7));
-		for (const std::string& id : current_pack)
+		const auto card_signal_power = [&pack](const std::string& id, std::uint8_t& out_mask) -> float
 		{
+			out_mask = 0;
 			const rules::CardDef* card = find_card(pack, id);
 			if (card == nullptr || card->type == rules::CardType::land)
 			{
-				continue;
+				return 0.0f;
 			}
-			const std::uint8_t mask = card_color_mask(*card);
-			if (mask == 0)
+			out_mask = card_color_mask(*card);
+			if (out_mask == 0)
+			{
+				return 0.0f;
+			}
+			const float power = static_cast<float>(std::max(0.5, card_power_score(*card)));
+			return power * (is_removal_card(*card) ? 1.25f : 1.0f);
+		};
+		float total_power = 0.0f;
+		for (const std::string& id : current_pack)
+		{
+			std::uint8_t mask = 0;
+			total_power += card_signal_power(id, mask);
+		}
+		if (total_power <= 0.0f)
+		{
+			return;
+		}
+		for (const std::string& id : current_pack)
+		{
+			std::uint8_t mask = 0;
+			const float card_power = card_signal_power(id, mask);
+			if (mask == 0 || card_power <= 0.0f)
 			{
 				continue;
 			}
-			const float power = static_cast<float>(std::max(0.5, card_power_score(*card)));
-			const float removal_boost = is_removal_card(*card) ? 1.25f : 1.0f;
-			const float signal = power * pick_factor * removal_boost;
+			const float signal = pick_factor * (card_power / total_power);
 			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 			{
 				if ((mask & (1U << c)) != 0)
@@ -961,7 +984,10 @@ namespace
 			return;
 		}
 		std::array<float, rules::mana_color_count> combined{};
-		const float sig_blend = (mem.picks_made < 8) ? 0.20f : 0.0f;
+		// Fade the signal blend linearly from 0.20 (pick 3) to 0 (pick 8) instead of a cliff.
+		const float sig_fade =
+			std::clamp(static_cast<float>(8 - mem.picks_made) / 5.0f, 0.0f, 1.0f);
+		const float sig_blend = 0.20f * sig_fade;
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
 			combined[c] = mem.picked_weights[c] + mem.signal_weights[c] * sig_blend;
@@ -1134,9 +1160,91 @@ std::vector<std::string> generate_limited_pack(const PackData& pack, std::uint64
 		slot_rarities.push_back(rules::CardRarity::common);
 
 	std::uint64_t rng = seed;
-	const std::size_t booster_offset =
-		pack.boosters.empty() ? 0 : static_cast<std::size_t>(next_rng(rng) % pack.boosters.size());
 
+	// Color-fair booster weights. A booster spreads its draws over the colors it covers, so the
+	// weights are solved (iterative proportional fitting) such that every color receives the same
+	// total mass. A uniform rotation over-samples colors that appear in more boosters.
+	std::vector<double> booster_weights(pack.boosters.size(), 1.0);
+	{
+		std::vector<std::uint8_t> masks(pack.boosters.size(), 0);
+		std::uint8_t covered = 0;
+		for (std::size_t bi = 0; bi < pack.boosters.size(); ++bi)
+		{
+			for (const BoosterSlot& slot : pack.boosters[bi].slots)
+			{
+				for (const rules::ManaColor color : slot.colors)
+				{
+					masks[bi] = static_cast<std::uint8_t>(masks[bi] | (1U << rules::color_index(color)));
+				}
+			}
+			covered = static_cast<std::uint8_t>(covered | masks[bi]);
+		}
+		const int covered_colors = popcount_u8(covered);
+		for (int iter = 0; iter < 64 && covered_colors > 0; ++iter)
+		{
+			std::array<double, rules::mana_color_count> mass{};
+			double total_mass = 0.0;
+			for (std::size_t bi = 0; bi < masks.size(); ++bi)
+			{
+				const int n = popcount_u8(masks[bi]);
+				if (n == 0)
+				{
+					continue;
+				}
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if ((masks[bi] & (1U << c)) != 0)
+					{
+						mass[c] += booster_weights[bi] / static_cast<double>(n);
+						total_mass += booster_weights[bi] / static_cast<double>(n);
+					}
+				}
+			}
+			if (total_mass <= 0.0)
+			{
+				break;
+			}
+			const double target = total_mass / static_cast<double>(covered_colors);
+			for (std::size_t bi = 0; bi < masks.size(); ++bi)
+			{
+				const int n = popcount_u8(masks[bi]);
+				if (n == 0)
+				{
+					continue;
+				}
+				double factor = 0.0;
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if ((masks[bi] & (1U << c)) != 0 && mass[c] > 0.0)
+					{
+						factor += target / mass[c];
+					}
+				}
+				booster_weights[bi] *= factor / static_cast<double>(n);
+			}
+		}
+	}
+
+	const auto draw_booster = [&]() -> std::size_t
+	{
+		double total = 0.0;
+		for (const double w : booster_weights)
+		{
+			total += w;
+		}
+		const double roll =
+			(static_cast<double>(next_rng(rng) >> 11) / 9007199254740992.0) * total;
+		double acc = 0.0;
+		for (std::size_t bi = 0; bi < booster_weights.size(); ++bi)
+		{
+			acc += booster_weights[bi];
+			if (roll < acc)
+			{
+				return bi;
+			}
+		}
+		return booster_weights.size() - 1;
+	};
 	std::set<std::string> already_in_pack;
 	result.reserve(static_cast<std::size_t>(pack_size));
 
@@ -1145,10 +1253,10 @@ std::vector<std::string> generate_limited_pack(const PackData& pack, std::uint64
 		const std::size_t ri = rarity_index(slot_rarities[i]);
 		const rules::CardDef* picked = nullptr;
 
-		// 1. Rotate across boosters for broad color representation.
+		// 1. Draw boosters color-fairly for balanced color representation.
 		if (!per_booster.empty())
 		{
-			const std::size_t bi = (booster_offset + i) % per_booster.size();
+			const std::size_t bi = draw_booster();
 			picked = pick_fresh_only(per_booster[bi][ri], already_in_pack, rng);
 			if (picked == nullptr)
 			{
@@ -1299,7 +1407,8 @@ std::size_t choose_ai_draft_pick(const PackData& pack, const std::vector<std::st
 		std::array<double, rules::mana_color_count> blend{};
 		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
 		{
-			blend[c] = color_commitment[c] + mem_signals[c] * 0.35;
+			// Signals are normalized per observation, so they share units with picked weights.
+			blend[c] = color_commitment[c] + mem_signals[c];
 		}
 		rules::compact_stable_sort(ranked_colors.begin(), ranked_colors.end(),
 								   [&blend](std::size_t a, std::size_t b)

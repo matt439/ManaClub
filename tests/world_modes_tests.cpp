@@ -2727,7 +2727,7 @@ TEST_CASE("M13 world/limited signal-reading and lane-cutting draft bots")
 		world::DraftSeatMemory mem;
 		mem.picks_made = 4;
 		mem.picked_weights[rules::color_index(rules::ManaColor::white)] = 2.0f;
-		mem.signal_weights[rules::color_index(rules::ManaColor::red)] = 20.0f;
+		mem.signal_weights[rules::color_index(rules::ManaColor::red)] = 3.5f; // normalized scale
 		const std::vector<std::string> p = {"w_bear", "r_bear"};
 		const std::vector<std::string> pool = {"w_bear", "w_bear"};
 		CHECK(world::choose_ai_draft_pick(pack, p, pool, 2ULL, &mem) == 1);
@@ -2763,5 +2763,206 @@ TEST_CASE("M13 world/limited signal-reading and lane-cutting draft bots")
 		}
 		CHECK(total_sig > 0.0f);
 		CHECK(run.seat_memories[s].primary_color >= 0);
+	}
+}
+
+TEST_CASE("M13 limited booster color fairness, bounded signals, and smooth signal fade")
+{
+	// 5 colors x 6 mono cards; pair boosters list blue 5x and green 3x (mirrors a skewed demo pack).
+	world::PackData pack = make_wave2_pack();
+	pack.boosters.clear();
+	using rules::ManaColor;
+	const std::vector<std::vector<ManaColor>> pairs = {
+		{ManaColor::white, ManaColor::red},	   {ManaColor::white, ManaColor::blue},
+		{ManaColor::black, ManaColor::green},  {ManaColor::blue, ManaColor::red},
+		{ManaColor::green, ManaColor::blue},   {ManaColor::black, ManaColor::red},
+		{ManaColor::black, ManaColor::blue},   {ManaColor::red, ManaColor::white, ManaColor::green},
+		{ManaColor::white, ManaColor::blue, ManaColor::black},
+	};
+	for (std::size_t i = 0; i < pairs.size(); ++i)
+	{
+		world::BoosterDef booster;
+		booster.id = "pair_" + std::to_string(i);
+		booster.name = booster.id;
+		booster.slots = {
+			{rules::CardRarity::common, 3, pairs[i], true, true},
+			{rules::CardRarity::uncommon, 1, pairs[i], true, true},
+			{rules::CardRarity::rare, 1, pairs[i], true, true},
+		};
+		pack.boosters.push_back(std::move(booster));
+	}
+
+	SUBCASE("mono-color share stays near 20% per color")
+	{
+		std::array<int, rules::mana_color_count> counts{};
+		int total = 0;
+		for (std::uint64_t s = 1; s <= 3000; ++s)
+		{
+			for (const std::string& id : world::generate_limited_pack(pack, s * 7919ULL, 10))
+			{
+				const rules::CardDef* card = world::find_card(pack, id);
+				REQUIRE(card != nullptr);
+				std::size_t colors = 0;
+				std::size_t which = 0;
+				for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+				{
+					if (card->cost.colored[c] > 0)
+					{
+						++colors;
+						which = c;
+					}
+				}
+				if (colors == 1)
+				{
+					++counts[which];
+					++total;
+				}
+			}
+		}
+		REQUIRE(total > 0);
+		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		{
+			const double share = static_cast<double>(counts[c]) / static_cast<double>(total);
+			CHECK(share > 0.17);
+			CHECK(share < 0.23);
+		}
+	}
+
+	SUBCASE("draft seat signals stay bounded by per-observation pick factor")
+	{
+		world::LimitedRunState run = world::start_draft_run(pack, 2024ULL);
+		int observations = 0;
+		while (run.stage == world::LimitedStage::drafting && run.pack_index == 0)
+		{
+			REQUIRE(world::make_draft_pick(run, pack, 0));
+			++observations;
+		}
+		REQUIRE(observations > 3);
+		for (const world::DraftSeatMemory& mem : run.seat_memories)
+		{
+			for (const float w : mem.signal_weights)
+			{
+				CHECK(w >= 0.0f);
+				CHECK(w <= 1.05f * static_cast<float>(observations));
+			}
+		}
+	}
+}
+
+TEST_CASE("M13 tournament locked modifiers constrain AI entrant decks")
+{
+	world::PackData pack = make_progression_pack();
+	world::DeckDef rare_deck;
+	rare_deck.id = "rare_only";
+	rare_deck.name = "Rare Only";
+	rare_deck.entries = {{"plains", 2}, {"wr_r", 2}};
+	pack.decks.push_back(rare_deck);
+	// Three of five NPCs field a deck that is illegal under Pauper.
+	pack.clubs[0].npcs[0].deck_id = "rare_only";
+	pack.clubs[0].npcs[1].deck_id = "rare_only";
+	pack.clubs[1].npcs[0].deck_id = "rare_only";
+
+	rules::ModifierFlags pauper;
+	pauper.add(rules::ModifierFlag::pauper);
+
+	bool saw_illegal_without_modifier = false;
+	for (std::uint64_t seed = 1; seed <= 24; ++seed)
+	{
+		const world::TournamentBracket open = world::generate_knockout_cup(pack, seed);
+		for (const world::TournamentEntrant& e : open.entrants)
+		{
+			if (!e.is_player && e.deck_id == "rare_only")
+			{
+				saw_illegal_without_modifier = true;
+			}
+		}
+
+		const world::TournamentBracket locked = world::generate_knockout_cup(pack, seed, pauper);
+		CHECK(locked.locked_modifiers.has(rules::ModifierFlag::pauper));
+		REQUIRE(locked.entrants.size() == 8);
+		for (const world::TournamentEntrant& e : locked.entrants)
+		{
+			if (!e.is_player)
+			{
+				CHECK(e.deck_id != "rare_only");
+			}
+		}
+	}
+	CHECK(saw_illegal_without_modifier);
+}
+
+TEST_CASE("M13 spire merchant validates before charging and winning keeps the player alive")
+{
+	const world::PackData pack = make_wave2_pack();
+	const std::vector<std::string> starter = {"plains", "w_0", "w_1", "w_2"};
+
+	world::SpireRelicDef relic;
+	relic.id = "shop_relic";
+	relic.name = "Shop Relic";
+	relic.shop_price = 40;
+	relic.emblem.id = "em_shop_relic";
+	relic.emblem.label = "Shop Relic";
+	const std::vector<world::SpireRelicDef> relics = {relic};
+
+	SUBCASE("merchant rejects unknown or owned items without charging gold")
+	{
+		world::SpireRunState run = world::start_spire_run(pack, starter, 5ULL, {}, 2);
+		run.nodes = {{0, 0, world::SpireNodeKind::merchant, {}, "Shop", {}, false}};
+		run.total_floors = 1;
+		REQUIRE(world::enter_spire_node(run, pack, 0, relics));
+		run.spire_gold = 500;
+		run.merchant_relic_ids = {"ghost_relic", "shop_relic"};
+		run.merchant_card_ids = {"no_such_card", "w_1"};
+
+		// Unknown relic and unknown card: rejected, gold untouched, list untouched.
+		CHECK_FALSE(world::buy_spire_merchant_item(run, pack, true, 0, relics));
+		CHECK_FALSE(world::buy_spire_merchant_item(run, pack, false, 0, relics));
+		CHECK(run.spire_gold == 500);
+		CHECK(run.merchant_relic_ids.size() == 2);
+		CHECK(run.merchant_card_ids.size() == 2);
+
+		// Already-owned relic: rejected without charging.
+		run.relic_ids.push_back("shop_relic");
+		CHECK_FALSE(world::buy_spire_merchant_item(run, pack, true, 1, relics));
+		CHECK(run.spire_gold == 500);
+		run.relic_ids.clear();
+
+		// Valid relic purchase charges exactly once.
+		REQUIRE(world::buy_spire_merchant_item(run, pack, true, 1, relics));
+		CHECK(run.spire_gold == 460);
+		CHECK(run.relic_ids == std::vector<std::string>{"shop_relic"});
+		CHECK(run.merchant_relic_ids == std::vector<std::string>{"ghost_relic"});
+
+		// Valid card purchase.
+		const int price = world::spire_card_shop_price(pack, "w_1");
+		REQUIRE(world::buy_spire_merchant_item(run, pack, false, 1, relics));
+		CHECK(run.spire_gold == 460 - price);
+	}
+
+	SUBCASE("winning battle never leaves hp below 1")
+	{
+		for (const int ending_hp : {0, -7})
+		{
+			world::SpireRunState run = world::start_spire_run(pack, starter, 6ULL, {}, 2);
+			run.nodes = {
+				{0, 0, world::SpireNodeKind::battle, {}, "Battle", {1}, false},
+				{1, 0, world::SpireNodeKind::battle, {}, "Battle", {}, false},
+			};
+			run.total_floors = 2;
+			REQUIRE(world::enter_spire_node(run, pack, 0, relics));
+			REQUIRE(world::complete_spire_battle(run, pack, true, ending_hp, relics, {}));
+			CHECK(run.player_hp == 1);
+			CHECK_FALSE(run.finished);
+		}
+
+		// A loss still ends the run at 0 HP.
+		world::SpireRunState lost = world::start_spire_run(pack, starter, 7ULL, {}, 2);
+		lost.nodes = {{0, 0, world::SpireNodeKind::battle, {}, "Battle", {}, false}};
+		lost.total_floors = 1;
+		REQUIRE(world::enter_spire_node(lost, pack, 0, relics));
+		REQUIRE(world::complete_spire_battle(lost, pack, false, 0, relics, {}));
+		CHECK(lost.player_hp == 0);
+		CHECK(lost.finished);
+		CHECK_FALSE(lost.won);
 	}
 }

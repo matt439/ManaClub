@@ -5137,7 +5137,7 @@ TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, s
       "ai_tier": "master",
       "ai_profile": { "base_difficulty": "master", "aggression": 0.7 },
       "modifiers": ["fast_start"],
-      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura" }],
+      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura", "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }] }],
       "reward_currency": 90,
       "mood_id": "twilight"
     }
@@ -5398,5 +5398,405 @@ TEST_CASE("pack loader v5 rejects unknown keys, locale traversal, and aggregates
 			labrador::parse_json(R"({"ui_strings":{"":"bad"}})", "empty_key_test");
 		CHECK_THROWS_AS(game::codec::read_string_string_map(empty_key_doc.root(), "ui_strings"),
 						std::runtime_error);
+	}
+}
+
+// -----------------------------------------------------------------------------
+// fs-hardening / loader regression tests
+// -----------------------------------------------------------------------------
+
+namespace
+{
+std::string read_whole_file(const std::filesystem::path& path)
+{
+	std::ifstream in(path, std::ios::binary);
+	return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::string join_error_messages(const std::vector<world::PackDiagnostic>& diags)
+{
+	std::string joined;
+	for (const world::PackDiagnostic& diag : diags)
+	{
+		if (diag.severity == world::PackDiagnosticSeverity::error)
+		{
+			joined += diag.file + ": " + diag.message + "\n";
+		}
+	}
+	return joined;
+}
+
+std::string synth_manifest_with(std::string_view extra_fields)
+{
+	return std::string(R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"])") +
+		   std::string(extra_fields) + "\n}";
+}
+
+bool try_make_symlink(const std::filesystem::path& target, const std::filesystem::path& link,
+					  bool directory)
+{
+	std::error_code ec;
+	if (directory)
+	{
+		std::filesystem::create_directory_symlink(target, link, ec);
+	}
+	else
+	{
+		std::filesystem::create_symlink(target, link, ec);
+	}
+	if (ec)
+	{
+		MESSAGE("[SKIP-ENV] Symlink creation unavailable on this host: ", ec.message());
+		return false;
+	}
+	return true;
+}
+} // namespace
+
+TEST_CASE("TempPackDir gives every instance a unique process-scoped directory")
+{
+	TempPackDir first("uniq");
+	TempPackDir second("uniq");
+	CHECK(first.path() != second.path());
+	CHECK(std::filesystem::is_directory(first.path()));
+	CHECK(std::filesystem::is_directory(second.path()));
+#if defined(_WIN32)
+	const long pid = static_cast<long>(_getpid());
+#else
+	const long pid = static_cast<long>(::getpid());
+#endif
+	CHECK(first.path().filename().string().find(std::to_string(pid)) != std::string::npos);
+}
+
+TEST_CASE("is_path_contained and resolve_canonical_like fail closed")
+{
+	namespace fsh = game::fs_hardening;
+	TempPackDir dir("contain");
+	const std::filesystem::path root = dir.path() / "root";
+	std::filesystem::create_directories(root / "sub");
+	dir.write_file("root/sub/file.txt", "x");
+	dir.write_file("root_evil/file.txt", "x");
+
+	CHECK(fsh::resolve_canonical_like(std::filesystem::path()).empty());
+	CHECK_FALSE(fsh::resolve_canonical_like(root).empty());
+	CHECK_FALSE(fsh::is_path_contained(std::filesystem::path(), root / "sub"));
+	CHECK_FALSE(fsh::is_path_contained(root, std::filesystem::path()));
+	CHECK_FALSE(fsh::is_path_contained(std::filesystem::path(), std::filesystem::path()));
+
+	CHECK(fsh::is_path_contained(root, root / "sub" / "file.txt"));
+	CHECK(fsh::is_path_contained(root, root / "sub" / "not_yet_created.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root));
+	CHECK_FALSE(fsh::is_path_contained(root, dir.path() / "root_evil" / "file.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root / ".." / "root_evil" / "file.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root / "sub" / ".." / ".." / "outside.txt"));
+
+	const std::filesystem::path link = root / "escape_link";
+	if (try_make_symlink(dir.path() / "root_evil", link, true))
+	{
+		CHECK_FALSE(fsh::is_path_contained(root, link / "file.txt"));
+	}
+}
+
+TEST_CASE("quarantine_corrupt_file copies atomically and never follows planted symlinks")
+{
+	namespace fsh = game::fs_hardening;
+	const auto quarantine = [](const std::filesystem::path& file, std::size_t max_bytes)
+	{ return fsh::quarantine_corrupt_file(labrador::path_to_utf8(file), max_bytes); };
+
+	SUBCASE("copy keeps the source and replaces an earlier quarantine file")
+	{
+		TempPackDir dir("quar_copy");
+		dir.write_file("save.json", "corrupt-bytes");
+		dir.write_file("save.json.corrupt", "older");
+		const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+		CHECK(res.quarantined);
+		CHECK(res.error.empty());
+		CHECK(read_whole_file(dir.path() / "save.json") == "corrupt-bytes");
+		CHECK(read_whole_file(dir.path() / "save.json.corrupt") == "corrupt-bytes");
+		for (const auto& entry : std::filesystem::directory_iterator(dir.path()))
+		{
+			CHECK(entry.path().filename().string().find(".tmp.") == std::string::npos);
+		}
+	}
+
+	SUBCASE("oversized files are moved instead of copied")
+	{
+		TempPackDir dir("quar_move");
+		dir.write_file("save.json", std::string(64u, 'x'));
+		const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 8u);
+		CHECK(res.quarantined);
+		CHECK_FALSE(std::filesystem::exists(dir.path() / "save.json"));
+		CHECK(read_whole_file(dir.path() / "save.json.corrupt").size() == 64u);
+	}
+
+	SUBCASE("missing source is a quiet no-op")
+	{
+		TempPackDir dir("quar_missing");
+		const fsh::QuarantineResult res = quarantine(dir.path() / "absent.json", 1024u);
+		CHECK_FALSE(res.quarantined);
+		CHECK(res.error.empty());
+	}
+
+	SUBCASE("symlinked quarantine destination is refused and its target untouched")
+	{
+		TempPackDir dir("quar_dst_link");
+		dir.write_file("victim.txt", "precious");
+		dir.write_file("save.json", "corrupt-bytes");
+		if (try_make_symlink(dir.path() / "victim.txt", dir.path() / "save.json.corrupt", false))
+		{
+			const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+			CHECK_FALSE(res.quarantined);
+			CHECK_FALSE(res.error.empty());
+			CHECK(read_whole_file(dir.path() / "victim.txt") == "precious");
+		}
+	}
+
+	SUBCASE("symlinked source is refused")
+	{
+		TempPackDir dir("quar_src_link");
+		dir.write_file("victim.txt", "precious");
+		if (try_make_symlink(dir.path() / "victim.txt", dir.path() / "save.json", false))
+		{
+			const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+			CHECK_FALSE(res.quarantined);
+			CHECK_FALSE(res.error.empty());
+			CHECK(read_whole_file(dir.path() / "victim.txt") == "precious");
+			CHECK_FALSE(std::filesystem::exists(dir.path() / "save.json.corrupt"));
+		}
+	}
+}
+
+TEST_CASE("json codec rejects embedded NULs and treats EffectKind::none consistently")
+{
+	SUBCASE("emblem id and static buff subtype reject NUL bytes")
+	{
+		const auto expect_rejected = [](std::string_view json, auto read_fn)
+		{
+			bool parsed = false;
+			try
+			{
+				const labrador::JsonDocument doc = labrador::parse_json(json, "nul_test");
+				parsed = true;
+				read_fn(doc.root());
+				FAIL("embedded NUL was accepted: " << json);
+			}
+			catch (const std::exception& err)
+			{
+				if (parsed)
+				{
+					const std::string_view msg = err.what();
+					CAPTURE(msg);
+					CHECK(msg.find("NUL") != std::string_view::npos);
+				}
+			}
+		};
+		expect_rejected(R"({"id":"em\u0000blem","label":"L"})",
+						[](const labrador::JsonValue& node)
+						{ static_cast<void>(game::codec::read_emblem_def(node)); });
+		expect_rejected(R"({"scope":"friendly_creatures","subtype":"elf\u0000x"})",
+						[](const labrador::JsonValue& node)
+						{ static_cast<void>(game::codec::read_static_buff_def(node)); });
+		const labrador::JsonDocument ok =
+			labrador::parse_json(R"({"id":"emblem_ok","label":"L"})", "nul_ok");
+		CHECK(game::codec::read_emblem_def(ok.root()).id == "emblem_ok");
+	}
+
+	SUBCASE("compile-time field codec checks reject bad keys, non-integral schema_version, and missing directions")
+	{
+		struct CustomOnly
+		{
+			int x = 0;
+		};
+		struct Sample
+		{
+			int schema_version = 1;
+			std::string bad_version;
+			CustomOnly custom;
+			std::map<std::string, int> map_field;
+		};
+		constexpr auto dummy_read_map = [](const labrador::JsonValue&, const char*,
+										   std::map<std::string, int>&, int) {};
+		constexpr auto dummy_read_custom = [](const labrador::JsonValue&, const char*, CustomOnly&,
+											  int) {};
+		constexpr auto dummy_write_custom = [](labrador::JsonWriter&, std::string_view,
+											   const CustomOnly&) {};
+		static_assert(game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"schema_version"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::bad_version, 1>{"schema_version"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"bad key"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"bad\"key"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{""}));
+		// Half-custom allowed when the other direction has a default codec.
+		static_assert(game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::map_field, 1>{
+				"map_field", game::codec::FieldPresence::required, nullptr, dummy_read_map}));
+		// Half-custom rejected when the value type has no default codec.
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::custom, 1>{
+				"custom", game::codec::FieldPresence::required, nullptr, dummy_read_custom}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::custom, 1>{
+				"custom", game::codec::FieldPresence::required, dummy_write_custom, nullptr}));
+		static_assert(game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::custom, 1>{
+				"custom", game::codec::FieldPresence::required, dummy_write_custom,
+				dummy_read_custom}));
+		CHECK(true);
+	}
+
+	SUBCASE("kind none is dropped in both `effect` and `effects` forms")
+	{
+		const labrador::JsonDocument single = labrador::parse_json(
+			R"({"event":"at_upkeep","effect":{"kind":"none"}})", "trigger_single");
+		CHECK(game::codec::read_trigger_def(single.root()).effects.empty());
+		const labrador::JsonDocument many = labrador::parse_json(
+			R"({"event":"at_upkeep","effects":[{"kind":"none"},{"kind":"gain_life","amount":1}]})",
+			"trigger_many");
+		const rules::TriggerDef trigger = game::codec::read_trigger_def(many.root());
+		REQUIRE(trigger.effects.size() == 1u);
+		CHECK(trigger.effects.front().kind == rules::EffectKind::gain_life);
+	}
+}
+
+TEST_CASE("pack.json sections are isolated so one bad section keeps pack.id")
+{
+	SUBCASE("malformed optional section is diagnosed without wiping pack.id")
+	{
+		TempPackDir dir("iso_optional");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(,
+  "shop_deals": { "bogus_key": 1 },
+  "locales": "not-an-array")"));
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id == "synth_v1");
+		CHECK(res.pack.display_name == "Synthetic V1");
+		const std::string errors = join_error_messages(res.diagnostics);
+		CHECK(errors.find("bogus_key") != std::string::npos);
+		CHECK(errors.find("locales") != std::string::npos);
+		CHECK_THROWS_AS(game::load_pack_from_directory_unvalidated(dir.path().string()),
+						std::runtime_error);
+	}
+
+	SUBCASE("unknown top-level key is reported but the manifest still loads")
+	{
+		TempPackDir dir("iso_unknown");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(, "surprise": true)"));
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id == "synth_v1");
+		CHECK(join_error_messages(res.diagnostics).find("surprise") != std::string::npos);
+	}
+
+	SUBCASE("an invalid id is still discarded")
+	{
+		TempPackDir dir("iso_bad_id");
+		write_base_v1_pack(dir);
+		std::string manifest = synth_manifest_with("");
+		manifest.replace(manifest.find("synth_v1"), 8u, "Bad Id!");
+		dir.write_file("pack.json", manifest);
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id.empty());
+		CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+	}
+}
+
+TEST_CASE("locale font_file and locale path containment are validated")
+{
+	const auto write_locale_pack = [](const TempPackDir& dir, std::string_view locale_fields)
+	{
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json",
+					   synth_manifest_with(std::string(R"(,
+  "locales": [{ "code": "es", "display_name": "ES", "file": "locales/es.json")") +
+										   std::string(locale_fields) + "}]"));
+		dir.write_file("locales/es.json", R"({ "code": "es", "display_name": "ES",
+  "ui_strings": { "title_play": "Jugar" } })");
+	};
+
+	SUBCASE("clean ttf path is accepted")
+	{
+		TempPackDir dir("font_ok");
+		write_locale_pack(dir, R"(, "font_file": "fonts/es.TTF")");
+		dir.write_file("fonts/es.TTF", "not-a-real-font");
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(join_error_messages(res.diagnostics).empty());
+		REQUIRE(res.pack.locale_entries.size() == 1u);
+		CHECK(res.pack.locale_entries.front().font_file == "fonts/es.TTF");
+	}
+
+	SUBCASE("traversal, absolute, backslash, drive and bad-extension paths are rejected")
+	{
+		const std::array<std::string_view, 8> bad_fonts = {
+			"../outside.ttf", "fonts/../../outside.ttf", "/etc/font.ttf", "fonts\\\\es.ttf",
+			"C:font.ttf",	  "fonts/es.png",			 "fonts/es",		"fonts/.ttf",
+		};
+		for (const std::string_view bad : bad_fonts)
+		{
+			CAPTURE(bad);
+			TempPackDir dir("font_bad");
+			write_locale_pack(dir, std::string(R"(, "font_file": ")") + std::string(bad) + "\"");
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK(join_error_messages(res.diagnostics).find("font_file") != std::string::npos);
+		}
+	}
+
+	SUBCASE("locale table font_file override is validated too")
+	{
+		TempPackDir dir("font_table");
+		write_locale_pack(dir, "");
+		dir.write_file("locales/es.json", R"({ "code": "es", "display_name": "ES",
+  "font_file": "../escape.ttf", "ui_strings": { "title_play": "Jugar" } })");
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(join_error_messages(res.diagnostics).find("font_file") != std::string::npos);
+		CHECK_FALSE(res.pack.locales.contains("es"));
+	}
+
+	SUBCASE("symlinked font file is rejected")
+	{
+		TempPackDir dir("font_symlink");
+		write_locale_pack(dir, R"(, "font_file": "fonts/es.ttf")");
+		dir.write_file("outside/real.ttf", "x");
+		std::filesystem::create_directories(dir.path() / "fonts");
+		if (try_make_symlink(dir.path() / "outside" / "real.ttf", dir.path() / "fonts" / "es.ttf",
+							 false))
+		{
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+			CHECK_FALSE(res.pack.locales.contains("es"));
+		}
+	}
+
+	SUBCASE("intermediate directory symlink on a locale file path is rejected")
+	{
+		TempPackDir dir("loc_dir_link");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(,
+  "locales": [{ "code": "es", "display_name": "ES", "file": "linked/sub/es.json" }])"));
+		dir.write_file("real/sub/es.json", R"({ "code": "es", "display_name": "ES" })");
+		if (try_make_symlink(dir.path() / "real", dir.path() / "linked", true))
+		{
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+			CHECK_FALSE(res.pack.locales.contains("es"));
+		}
 	}
 }

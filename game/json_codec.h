@@ -331,6 +331,18 @@ auto parse_enum_element(const labrador::JsonValue& elem, const char* field_name,
 	}
 }
 
+// JSON strings may carry escaped NUL characters; free-form identifiers that later feed
+// C-string APIs or map keys must not.
+inline void require_no_embedded_nul(const labrador::JsonValue& node, std::string_view key_name,
+									std::string_view value)
+{
+	if (value.find('\0') != std::string_view::npos)
+	{
+		throw std::runtime_error(node.where() + " field '" + std::string(key_name) +
+								 "': value must not contain embedded NUL bytes.");
+	}
+}
+
 inline std::uint32_t read_uint32(const labrador::JsonValue& node, const char* key_name)
 {
 	const std::uint64_t val = node.uinteger64(key_name);
@@ -754,6 +766,7 @@ inline rules::StaticBuffDef read_static_buff_def(const labrador::JsonValue& node
 		buff.scope = parse_enum_field(node, "scope", rules::parse_static_buff_scope);
 	}
 	buff.subtype = node.string_or("subtype", "");
+	require_no_embedded_nul(node, "subtype", buff.subtype);
 	buff.power_delta = node.integer_or("power_delta", 0);
 	buff.toughness_delta = node.integer_or("toughness_delta", 0);
 	buff.ward_delta = node.integer_or("ward_delta", 0);
@@ -802,6 +815,8 @@ inline rules::TriggerDef read_trigger_def(const labrador::JsonValue& node)
 	if (node.has("effect"))
 	{
 		rules::SpellEffect eff = read_spell_effect(node.object("effect"));
+		// EffectKind::none is a no-op placeholder; drop it in both the singular and the array
+		// form so `effect: {kind: none}` and `effects: [{kind: none}]` load identically.
 		if (eff.kind != rules::EffectKind::none)
 		{
 			trigger.effects.push_back(std::move(eff));
@@ -814,7 +829,11 @@ inline rules::TriggerDef read_trigger_def(const labrador::JsonValue& node)
 		trigger.effects.reserve(effs.size());
 		for (std::size_t i = 0; i < effs.size(); ++i)
 		{
-			trigger.effects.push_back(read_spell_effect(effs.at(i)));
+			rules::SpellEffect eff = read_spell_effect(effs.at(i));
+			if (eff.kind != rules::EffectKind::none)
+			{
+				trigger.effects.push_back(std::move(eff));
+			}
 		}
 	}
 	return trigger;
@@ -862,6 +881,7 @@ inline rules::EmblemDef read_emblem_def(const labrador::JsonValue& node)
 
 	rules::EmblemDef emb;
 	emb.id = node.string_or("id", "");
+	require_no_embedded_nul(node, "id", emb.id);
 	emb.label = node.string_or("label", "");
 	if (node.has("static_buffs"))
 	{
@@ -1120,6 +1140,23 @@ constexpr bool has_no_duplicate_keys(const std::array<std::string_view, N>& keys
 	return true;
 }
 
+// Field keys become JSON object keys verbatim: require non-empty printable ASCII without
+// quotes or backslashes so a typo can never produce ambiguous or escaped output.
+constexpr bool is_valid_field_key(std::string_view key) noexcept
+{
+	if (key.empty())
+	{
+		return false;
+	}
+	for (const char ch : key)
+	{
+		if (ch <= ' ' || ch >= 0x7f || ch == '"' || ch == '\\')
+		{
+			return false;
+		}
+	}
+	return true;
+}
 template <typename FieldT> constexpr bool is_field_codec_valid(const FieldT& field) noexcept
 {
 	using ValueT = typename FieldT::ValueType;
@@ -1127,6 +1164,20 @@ template <typename FieldT> constexpr bool is_field_codec_valid(const FieldT& fie
 	{
 		return false;
 	}
+	if (!is_valid_field_key(std::string_view(field.key)))
+	{
+		return false;
+	}
+	// The version override in write_field() emits an integer, so a schema_version field of
+	// any other type would write a value the default reader cannot read back.
+	if (std::string_view(field.key) == "schema_version" &&
+		!(std::is_integral_v<ValueT> && !std::is_same_v<ValueT, bool>))
+	{
+		return false;
+	}
+	// Half-custom codecs (a custom hook for one direction only) are permitted, but the other
+	// direction must then be covered by a default codec for the value type; each direction
+	// is checked independently so a missing hook can never fall through to a runtime throw.
 	const bool can_write = HasDefaultJsonCodec<ValueT>::value || (field.custom_write != nullptr);
 	const bool can_read = HasDefaultJsonCodec<ValueT>::value || (field.custom_read != nullptr);
 	return can_write && can_read;

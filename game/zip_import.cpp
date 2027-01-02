@@ -768,6 +768,41 @@ namespace
 		return true;
 	}
 
+	// Confirms a staged `.ogg` starts with a well-formed first Ogg page header (capture pattern
+	// "OggS", stream structure version 0, beginning-of-stream flag) so arbitrary bytes cannot be
+	// smuggled into the audio directory under an allowed extension.
+	bool verify_ogg_file(const std::filesystem::path& ogg_path, std::string_view rel_path,
+						 std::string& out_error)
+	{
+		std::error_code ec;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(ogg_path, ec);
+		if (ec || is_symlink_or_junction(ogg_path, st) ||
+			st.type() != std::filesystem::file_type::regular)
+		{
+			out_error = "Audio file '" + std::string(rel_path) + "' is not a regular file.";
+			return false;
+		}
+		std::ifstream in(ogg_path, std::ios::binary);
+		if (!in.is_open())
+		{
+			out_error = "Could not open audio file '" + std::string(rel_path) + "'.";
+			return false;
+		}
+		// Fixed part of an Ogg page header: capture pattern, version, header type, granule,
+		// serial, sequence, checksum and segment count.
+		std::array<char, 27> header{};
+		in.read(header.data(), static_cast<std::streamsize>(header.size()));
+		if (in.gcount() != static_cast<std::streamsize>(header.size()) || header[0] != 'O' ||
+			header[1] != 'g' || header[2] != 'g' || header[3] != 'S' || header[4] != 0 ||
+			(static_cast<unsigned char>(header[5]) & 0x02u) == 0u)
+		{
+			out_error = "Audio file '" + std::string(rel_path) +
+						"' is not a valid Ogg stream (missing 'OggS' page header).";
+			return false;
+		}
+		return true;
+	}
+
 	bool ensure_no_symlink_ancestors_within(const std::filesystem::path& root,
 											const std::filesystem::path& rel_path)
 	{
@@ -1101,7 +1136,7 @@ namespace
 		const std::filesystem::path canon_root = fs_hardening::resolve_canonical_like(root_path);
 		const std::filesystem::path canon_parent =
 			fs_hardening::resolve_canonical_like(stage_parent_check);
-		if (canon_parent != canon_root)
+		if (canon_root.empty() || canon_parent.empty() || canon_parent != canon_root)
 		{
 			return fail_result(
 				"Staged pack directory must be a dot-prefixed direct child of packs root.");
@@ -1149,6 +1184,7 @@ namespace
 		std::size_t total_bytes = 0u;
 		std::size_t root_pack_json_count = 0u;
 		std::vector<std::pair<std::filesystem::path, std::string>> png_files;
+		std::vector<std::pair<std::filesystem::path, std::string>> ogg_files;
 
 		ec.clear();
 		std::filesystem::recursive_directory_iterator it(
@@ -1256,6 +1292,10 @@ namespace
 			{
 				png_files.emplace_back(entry_path, rel_norm);
 			}
+			if (dot_pos != std::string_view::npos && base.substr(dot_pos) == ".ogg")
+			{
+				ogg_files.emplace_back(entry_path, rel_norm);
+			}
 		}
 		if (ec)
 		{
@@ -1276,6 +1316,15 @@ namespace
 			if (!verify_png_file(png_path, rel_norm, cumulative_png_pixels, png_error))
 			{
 				return fail_result(std::move(png_error));
+			}
+		}
+
+		for (const auto& [ogg_path, rel_norm] : ogg_files)
+		{
+			std::string ogg_error;
+			if (!verify_ogg_file(ogg_path, rel_norm, ogg_error))
+			{
+				return fail_result(std::move(ogg_error));
 			}
 		}
 

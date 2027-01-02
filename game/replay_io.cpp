@@ -183,7 +183,16 @@ namespace
 			{
 				continue;
 			}
-			const std::string stem = entry_path.stem().string();
+			std::string stem;
+			try
+			{
+				stem = labrador::path_to_utf8(entry_path.stem());
+			}
+			catch (const std::exception&)
+			{
+				// Non-UTF-8 / unconvertible filename: cannot be a valid replay slug.
+				continue;
+			}
 			if (!world::is_valid_slug(stem))
 			{
 				continue;
@@ -477,14 +486,21 @@ bool delete_saved_replay(std::string_view pack_id, std::string_view replay_id)
 rules::MatchState reconstruct_initial_match(const ReplayEnvelope& env)
 {
 	const rules::ModifierFlags mods = env.config.effective_modifiers();
-	rules::MatchState state =
-		env.with_mulligan
-			? rules::create_match_with_mulligan(env.deck_0, env.deck_1, env.seed,
-												env.starting_player, env.config.max_creature_slots,
-												env.config.max_support_slots, mods,
-												env.config.overrides)
-			: rules::create_match(env.deck_0, env.deck_1, env.seed, env.config.max_creature_slots,
-								  env.config.max_support_slots, mods, env.config.overrides);
+	// Both branches honor starting_player; the no-mulligan variant mirrors create_match()
+	// (which hardcodes player 0) but seats the recorded starting player.
+	rules::MatchState state = rules::create_match_with_mulligan(
+		env.deck_0, env.deck_1, env.seed, env.starting_player, env.config.max_creature_slots,
+		env.config.max_support_slots, mods, env.config.overrides);
+	if (!env.with_mulligan)
+	{
+		state.players[0].mulligan_kept = true;
+		state.players[1].mulligan_kept = true;
+		state.active_player = env.starting_player;
+		state.priority_player = env.starting_player;
+		state.consecutive_passes = 0;
+		state.turn_number = 1;
+		state.phase = rules::Phase::main_1;
+	}
 	state.config.max_ally_slots = env.config.max_ally_slots;
 	state.config.goldfish_mode = env.config.goldfish_mode;
 	state.config.survive_turn_limit = env.config.survive_turn_limit;

@@ -342,11 +342,8 @@ namespace
 			}
 			break;
 		case rules::EffectKind::transform_permanent:
-			if (effect.target != rules::EffectTarget::default_target &&
-				effect.target != rules::EffectTarget::self)
-			{
-				fail(field + ".target", "'transform_permanent' must use default or 'self' target.");
-			}
+			fail(field + ".kind", "'transform_permanent' is not allowed in emblem triggers "
+								  "(an emblem has no source permanent to transform).");
 			break;
 		case rules::EffectKind::none:
 			break;
@@ -1000,6 +997,12 @@ void validate_puzzle(const PuzzleDef& puzzle, const std::vector<rules::CardDef>&
 	{
 		throw std::runtime_error("Puzzle '" + puzzle.id + "' field 'starting_phase' cannot be '" +
 								 std::string(rules::to_string(puzzle.starting_phase)) + "'.");
+	}
+	if (puzzle.starting_phase == rules::Phase::combat_attackers && !puzzle.starting_stack.empty())
+	{
+		throw std::runtime_error("Puzzle '" + puzzle.id +
+								 "' field 'starting_stack' must be empty when 'starting_phase' is "
+								 "'combat_attackers'.");
 	}
 	if (puzzle.starting_active_player.has_value() && *puzzle.starting_active_player != 0 &&
 		*puzzle.starting_active_player != 1)

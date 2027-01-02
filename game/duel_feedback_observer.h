@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace manaclub::game
@@ -80,5 +81,8 @@ private:
 	std::vector<std::uint64_t> last_log_hashes_;
 	std::vector<std::uint8_t> log_trigger_flags_;
 	std::vector<int> known_ally_perm_ids_;
+	// (perm_id, loyalty_counters) snapshot from the previous consume/reset, used to tell
+	// loyalty changes apart from other counter_changed events on the same ally.
+	std::vector<std::pair<int, int>> ally_loyalty_snapshots_;
 };
 } // namespace manaclub::game

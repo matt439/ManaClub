@@ -1029,7 +1029,7 @@ namespace
 			}
 			return {};
 		}
-		if (count == 1)
+		if (count == 1 && def.multi_face_kind == rules::MultiFaceKind::none)
 		{
 			if (!def.modal_options.empty())
 				return "MODAL";
@@ -1075,6 +1075,30 @@ namespace
 				out.push_back('/');
 			out += part;
 		};
+		// Multi-face and v5 mechanic badges lead the compact label so truncation
+		// never hides them on multi-mechanic cards.
+		switch (def.multi_face_kind)
+		{
+		case rules::MultiFaceKind::adventure:
+			append("ADV");
+			break;
+		case rules::MultiFaceKind::transform_dfc:
+			append("DFC");
+			break;
+		case rules::MultiFaceKind::modal_dfc:
+			append("MDFC");
+			break;
+		case rules::MultiFaceKind::none:
+			break;
+		}
+		if (def.kicker_cost.has_value())
+			append("K" + rules::format_mana_cost(*def.kicker_cost));
+		if (def.has_delve)
+			append("DLV");
+		if (def.has_convoke)
+			append("CNV");
+		if (def.escape_cost.has_value())
+			append("E" + rules::format_mana_cost(*def.escape_cost));
 		if (!def.modal_options.empty())
 			append("MOD");
 		if (def.cycling_cost.has_value())
@@ -3653,6 +3677,17 @@ void draw_hand_card_tiles_batched(labrador::DrawList& list,
 	draw_group(selected);
 }
 
+float card_inspector_summary_max_width(rules::CardType type) noexcept
+{
+	// Creature P/T and Ally LYL boxes occupy the right side of the summary row.
+	return (type == rules::CardType::creature || type == rules::CardType::ally) ? 148.0f : 232.0f;
+}
+
+std::string hand_card_mechanic_label(const rules::CardDef& def)
+{
+	return format_hand_v3_label(def);
+}
+
 std::pair<const char*, const char*> card_face_tab_labels(rules::MultiFaceKind kind) noexcept
 {
 	switch (kind)
@@ -3682,7 +3717,8 @@ labrador::RectangleF card_face_tab_rect(float view_height) noexcept
 {
 	const float frame_y = 76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
 	const float tab_y = std::max(4.0f, frame_y - 26.0f);
-	return labrador::RectangleF(16.0f, tab_y, 256.0f, 24.0f);
+	// 194px wide (x 16..210) so the bar clears DuelState's REM button (x >= 214) by 4px.
+	return labrador::RectangleF(16.0f, tab_y, 194.0f, 24.0f);
 }
 
 bool hit_test_card_face_tab(const labrador::Vector2F& pos, float view_height,
@@ -4163,10 +4199,7 @@ void draw_card_inspector_overlay(
 
 	if (!stack_summary.empty())
 	{
-		const float max_sum_w = (def.type == rules::CardType::creature ||
-								 def.type == rules::CardType::ally)
-									? 148.0f
-									: 232.0f;
+		const float max_sum_w = card_inspector_summary_max_width(def.type);
 		deferred_text.push_back(DeferredUiText{
 			eff_small,
 			truncate_text(resources, eff_small, stack_summary, max_sum_w, cam_scale),
@@ -4178,7 +4211,7 @@ void draw_card_inspector_overlay(
 	}
 	else if (!attached_summary.empty())
 	{
-		const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
+		const float max_sum_w = card_inspector_summary_max_width(def.type);
 		deferred_text.push_back(DeferredUiText{
 			eff_small,
 			truncate_text(resources, eff_small, attached_summary, max_sum_w, cam_scale),
@@ -4191,9 +4224,10 @@ void draw_card_inspector_overlay(
 	else if (perm != nullptr)
 	{
 		float status_x = frame.x + 12.0f;
-		const float status_limit = (def.type == rules::CardType::creature)
-									   ? (frame.x + frame.width - 92.0f)
-									   : (frame.x + frame.width - 12.0f);
+		const float status_limit =
+			(def.type == rules::CardType::creature || def.type == rules::CardType::ally)
+				? (frame.x + frame.width - 92.0f)
+				: (frame.x + frame.width - 12.0f);
 		auto draw_status_pill = [&](const std::string& lbl, const labrador::Colour& bg)
 		{
 			const float avail = status_limit - status_x;

@@ -1777,7 +1777,8 @@ void draw_cast_choice_overlay(labrador::DrawList& list, const labrador::RenderRe
 													rect.width - 4.0f, rect.height - top_h - 2.0f),
 							   truncate_text(resources, small_font, cost_lbl, rect.width - 6.0f,
 											 camera_scale),
-							   enabled ? pal.accent : pal.text_muted);
+							   enabled ? (active ? contrasting_ink(pal.accent) : pal.accent)
+									   : pal.text_muted);
 		}
 	};
 	draw_choice_btn(cl.left_btn, state.left_label, state.left_cost_label, state.left_enabled,

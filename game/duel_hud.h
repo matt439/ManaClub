@@ -79,6 +79,8 @@ struct DuelHudTopBarModel
 	bool reduce_motion = false;
 	int opponent_emblem_count = 0;
 	bool spectator_mode = false;
+	// >0 moves H/L counts into the name row so the avatar-column ally chips stay clear.
+	int opponent_ally_count = 0;
 };
 
 struct DuelHudCenterBarModel

@@ -1,6 +1,7 @@
 #include "game/duel_feedback_observer.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <string_view>
 
 namespace manaclub::game
@@ -83,6 +84,7 @@ void DuelFeedbackObserver::reset() noexcept
 	this->last_log_hashes_.clear();
 	this->log_trigger_flags_.clear();
 	this->known_ally_perm_ids_.clear();
+	this->ally_loyalty_snapshots_.clear();
 }
 
 void DuelFeedbackObserver::reset(const rules::MatchState& match, const rules::CardCatalog* catalog)
@@ -96,12 +98,14 @@ void DuelFeedbackObserver::reset(const rules::MatchState& match, const rules::Ca
 	}
 	this->log_trigger_flags_.assign(match.action_log.size(), 0u);
 	this->known_ally_perm_ids_.clear();
+	this->ally_loyalty_snapshots_.clear();
 	this->record_known_allies(match, catalog);
 }
 
 void DuelFeedbackObserver::record_known_allies(const rules::MatchState& match,
 											   const rules::CardCatalog* catalog)
 {
+	std::vector<std::pair<int, int>> current;
 	for (const rules::Permanent& perm : match.battlefield)
 	{
 		bool is_ally = (perm.loyalty_counters > 0 || perm.loyalty_activated_this_turn);
@@ -116,7 +120,12 @@ void DuelFeedbackObserver::record_known_allies(const rules::MatchState& match,
 		{
 			this->known_ally_perm_ids_.push_back(perm.instance_id);
 		}
+		if (is_ally)
+		{
+			current.emplace_back(perm.instance_id, perm.loyalty_counters);
+		}
 	}
+	this->ally_loyalty_snapshots_ = std::move(current);
 }
 
 bool DuelFeedbackObserver::is_known_ally(const rules::MatchState& match,
@@ -154,7 +163,50 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 		return signals;
 	}
 
-	this->record_known_allies(match, catalog);
+	// Allies are (re)recorded after the event loop so snapshots reflect the *previous* tick.
+	std::vector<int> entered_ally_ids;
+	std::vector<std::pair<int, int>> loyalty_budgets; // perm_id -> unexplained loyalty delta
+
+	auto is_loyalty_event = [&](const rules::MatchEvent& e) -> bool
+	{
+		if (e.perm_id <= 0 || e.delta == 0)
+		{
+			return false;
+		}
+		const bool entered = std::find(entered_ally_ids.begin(), entered_ally_ids.end(),
+									   e.perm_id) != entered_ally_ids.end();
+		if (!entered && !this->is_known_ally(match, catalog, e.perm_id))
+		{
+			return false;
+		}
+		const auto snap = std::find_if(this->ally_loyalty_snapshots_.begin(),
+									   this->ally_loyalty_snapshots_.end(),
+									   [&e](const std::pair<int, int>& entry)
+									   { return entry.first == e.perm_id; });
+		if (snap == this->ally_loyalty_snapshots_.end())
+		{
+			// Entered this tick (no baseline): every counter change on a fresh ally counts.
+			return true;
+		}
+		auto budget = std::find_if(loyalty_budgets.begin(), loyalty_budgets.end(),
+								   [&e](const std::pair<int, int>& entry)
+								   { return entry.first == e.perm_id; });
+		if (budget == loyalty_budgets.end())
+		{
+			const rules::Permanent* perm = rules::find_permanent(match, e.perm_id);
+			const int now = (perm != nullptr) ? perm->loyalty_counters : 0;
+			loyalty_budgets.emplace_back(e.perm_id, now - snap->second);
+			budget = loyalty_budgets.end() - 1;
+		}
+		const int remaining = budget->second;
+		if (remaining == 0 || (remaining > 0) != (e.delta > 0) ||
+			std::abs(e.delta) > std::abs(remaining))
+		{
+			return false; // +1/+1, shield, stun, charge... counters never moved loyalty.
+		}
+		budget->second -= e.delta;
+		return true;
+	};
 
 	auto bump_hitstop = [&signals](float sec) noexcept
 	{
@@ -212,6 +264,15 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			}
 			break;
 		case rules::MatchEventKind::zone_changed:
+			if (catalog != nullptr && ev.to_zone == rules::MatchZone::battlefield && ev.perm_id > 0 &&
+				!ev.card_id.empty())
+			{
+				const rules::CardDef* entered_def = catalog->find(ev.card_id);
+				if (entered_def != nullptr && entered_def->type == rules::CardType::ally)
+				{
+					entered_ally_ids.push_back(ev.perm_id);
+				}
+			}
 			if (ev.zone_reason == rules::ZoneChangeReason::bounce ||
 				(ev.from_zone == rules::MatchZone::battlefield &&
 				 ev.to_zone == rules::MatchZone::hand))
@@ -271,7 +332,7 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 			bump_haptic(30, 0.45f);
 			break;
 		case rules::MatchEventKind::counter_changed:
-			if (ev.perm_id > 0 && this->is_known_ally(match, catalog, ev.perm_id))
+			if (is_loyalty_event(ev))
 			{
 				signals.has_ally_loyalty_changed = true;
 				signals.loyalty_changed_perm_ids.push_back(ev.perm_id);
@@ -289,6 +350,8 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 
 		signals.new_events.push_back(ev);
 	}
+
+	this->record_known_allies(match, catalog);
 
 	// Keep cursor aligned even if events were disabled or trimmed past max_match_events.
 	const std::uint64_t latest = current_match_event_cursor(match);

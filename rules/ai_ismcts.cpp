@@ -650,7 +650,8 @@ void record_beam_candidate(AiThinkJob& job, const AiDecision& decision, int base
 				existing.decision = decision;
 				existing.base_score = base_score;
 				compact_sort(job.top_candidates.begin(), job.top_candidates.end(),
-							 beam_candidate_better);
+							 [](const AiBeamCandidate& a, const AiBeamCandidate& b) noexcept
+							 { return beam_candidate_better(a, b); });
 			}
 			return;
 		}
@@ -661,13 +662,17 @@ void record_beam_candidate(AiThinkJob& job, const AiDecision& decision, int base
 	if (job.top_candidates.size() < max_k)
 	{
 		job.top_candidates.push_back(std::move(cand));
-		compact_sort(job.top_candidates.begin(), job.top_candidates.end(), beam_candidate_better);
+		compact_sort(job.top_candidates.begin(), job.top_candidates.end(),
+					 [](const AiBeamCandidate& a, const AiBeamCandidate& b) noexcept
+					 { return beam_candidate_better(a, b); });
 		return;
 	}
 	if (beam_candidate_better(cand, job.top_candidates.back()))
 	{
 		job.top_candidates.back() = std::move(cand);
-		compact_sort(job.top_candidates.begin(), job.top_candidates.end(), beam_candidate_better);
+		compact_sort(job.top_candidates.begin(), job.top_candidates.end(),
+					 [](const AiBeamCandidate& a, const AiBeamCandidate& b) noexcept
+					 { return beam_candidate_better(a, b); });
 	}
 }
 

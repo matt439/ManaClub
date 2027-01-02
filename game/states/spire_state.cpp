@@ -59,8 +59,7 @@ namespace
 	const labrador::RectangleF modal_panel_rect(12.0f, 60.0f, 264.0f, 386.0f);
 	const labrador::RectangleF modal_bottom_btn(26.0f, 394.0f, 236.0f, 40.0f);
 
-	// Map layout geometry (floors 0..8, boss banner at top).
-	const labrador::RectangleF boss_banner_rect(14.0f, 54.0f, 260.0f, 30.0f);
+	// Map layout geometry (floors 0..8).
 
 	labrador::RectangleF relic_pill_rect(std::size_t slot) noexcept
 	{

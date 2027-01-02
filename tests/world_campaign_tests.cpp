@@ -1273,7 +1273,9 @@ TEST_CASE("Wave 2 rivals, dialogue precedence, quests, pack achievements/bountie
 		 "",
 		 "",
 		 {},
-		 ""},
+		 "",
+		 std::nullopt,
+		 {}},
 		{"kora_s1",
 		 1,
 		 1,
@@ -1287,7 +1289,9 @@ TEST_CASE("Wave 2 rivals, dialogue precedence, quests, pack achievements/bountie
 		 "",
 		 "",
 		 {},
-		 ""},
+		 "",
+		 std::nullopt,
+		 {}},
 	};
 	pack.rival_arcs.push_back(arc);
 
@@ -1923,7 +1927,9 @@ TEST_CASE("Wave 2B purchased_shop_deals, salvage_card_copies, foil_upgrade cosme
 			 "",
 			 "",
 			 {},
-			 ""},
+			 "",
+			 std::nullopt,
+			 {}},
 		};
 		pack.rival_arcs.push_back(arc);
 

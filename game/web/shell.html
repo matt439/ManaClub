@@ -87,7 +87,15 @@
     </div>
   </div>
 </div>
+<div id="mc-context-lost-overlay" role="dialog" aria-modal="true" aria-labelledby="mc-context-lost-title" aria-describedby="mc-context-lost-text" hidden>
+  <div class="mc-context-lost-card">
+    <h2 id="mc-context-lost-title" class="mc-context-lost-title">Graphics Context Lost</h2>
+    <p id="mc-context-lost-text" class="mc-context-lost-text">Your browser paused or reset graphics memory. Attempting to recover automatically, or reload to continue.</p>
+    <button id="mc-context-lost-reload" class="mc-modal-btn primary" type="button">Reload</button>
+  </div>
+</div>
 <script src="./shell.js"></script>
+<script type="module" src="./shell_app.js"></script>
 {{{ SCRIPT }}}
 </body>
 </html>

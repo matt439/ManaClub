@@ -1,5 +1,9 @@
 add_library(ManaClubPackLoader STATIC
+    hardened_fs.cpp
     pack_loader.cpp
+    pack_loader_cards.cpp
+    pack_loader_world.cpp
+    pack_loader_campaign.cpp
     save_io.cpp
     resume_io.cpp
     resume_io_match.cpp
@@ -51,6 +55,10 @@ add_library(ManaClubCore STATIC
     duel_hud.cpp
     duel_modals.cpp
     duel_target_flow.cpp
+    duel_feedback_observer.cpp
+    duel_view_model.cpp
+    card_filter_sheet.cpp
+    post_duel_routing.cpp
     screen_transition.cpp
 )
 target_include_directories(ManaClubCore PUBLIC
@@ -219,30 +227,81 @@ else()
     set(MANACLUB_EFFECTIVE_CONTENT_DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp")
 endif()
 
+add_library(ManaClubStates STATIC
+    platform_transfer.cpp
+    post_fx.cpp
+    game_session.cpp
+    states/title_state.cpp
+    states/pack_select_state.cpp
+    states/starter_picker_state.cpp
+    states/club_hall_state.cpp
+    states/club_overworld_state.cpp
+    states/shop_state.cpp
+    states/booster_open_state.cpp
+    states/deck_builder_state.cpp
+    states/settings_state.cpp
+    states/victory_state.cpp
+    states/card_gallery_state.cpp
+    states/tournament_state.cpp
+    states/limited_state.cpp
+    states/puzzle_state.cpp
+    states/profile_state.cpp
+    states/bounty_board_state.cpp
+    states/skirmish_state.cpp
+    states/duel_state.cpp
+)
+target_include_directories(ManaClubStates PUBLIC
+    "${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(ManaClubStates
+    PUBLIC
+        ManaClubCore
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        LabradorEngine
+        labrador_settings
+    PRIVATE
+        labrador_strict_warnings
+)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
+    target_precompile_headers(ManaClubStates PRIVATE
+        <algorithm>
+        <memory>
+        <string>
+        <vector>
+        <engine/render/render_resources.h>
+        <engine/render/renderer.h>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubStates)
+endif()
+if(WIN32 AND NOT EMSCRIPTEN)
+    target_link_libraries(ManaClubStates PRIVATE comdlg32)
+elseif(NOT WIN32 AND NOT EMSCRIPTEN)
+    # Explicitly link SDL3::SDL3 when an SDL3 backend is active on POSIX
+    # because platform_transfer.cpp uses SDL3 clipboard APIs and LabradorEngine
+    # links SDL3::SDL3 PRIVATE.
+    if(LABRADOR_AUDIO_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_INPUT_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_WINDOW_BACKEND STREQUAL "sdl3")
+        if(NOT TARGET SDL3::SDL3)
+            if(COMMAND labrador_find_package)
+                labrador_find_package(SDL3 PORT sdl3)
+            else()
+                find_package(SDL3 CONFIG REQUIRED)
+            endif()
+        endif()
+        target_link_libraries(ManaClubStates PRIVATE SDL3::SDL3)
+        target_compile_definitions(ManaClubStates PRIVATE MANACLUB_HAS_SDL3_CLIPBOARD=1)
+    endif()
+endif()
+labrador_add_material(ManaClubStates handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
+
 labrador_add_game(ManaClub
     SOURCES
-        platform_transfer.cpp
         golden_capture.cpp
-        post_fx.cpp
-        game_session.cpp
-        states/title_state.cpp
-        states/pack_select_state.cpp
-        states/starter_picker_state.cpp
-        states/club_hall_state.cpp
-        states/club_overworld_state.cpp
-        states/shop_state.cpp
-        states/booster_open_state.cpp
-        states/deck_builder_state.cpp
-        states/settings_state.cpp
-        states/victory_state.cpp
-        states/card_gallery_state.cpp
-        states/tournament_state.cpp
-        states/limited_state.cpp
-        states/puzzle_state.cpp
-        states/profile_state.cpp
-        states/bounty_board_state.cpp
-        states/skirmish_state.cpp
-        states/duel_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
     ICON_FILE icons/manaclub.ico
@@ -250,10 +309,7 @@ labrador_add_game(ManaClub
     WEB_PRELOAD_DIR "${MANACLUB_EFFECTIVE_WEB_PRELOAD_DIR}"
     CONTENT_DEPENDS "${MANACLUB_EFFECTIVE_CONTENT_DEPENDS}"
     LIBRARIES
-        ManaClubCore
-        ManaClubPackLoader
-        ManaClubWorld
-        ManaClubRules
+        ManaClubStates
         labrador_strict_warnings
     INCLUDE_DIRS "${CMAKE_SOURCE_DIR}"
     WEB_IDBFS_SAVES
@@ -277,13 +333,14 @@ endif()
 if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
     # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
-    # Use -Oz (applied to all ManaClub targets in root CMakeLists.txt and at
-    # link time below) and -sLZ4=1 for Release size wins; avoid --closure 1 because
-    # Module.labradorAudio, FS.syncfs, and window.ManaClubBridge are shared
-    # across shell.js, JS libraries, and EM_JS hooks.
+    # Use -Oz and -flto (applied to all targets in root CMakeLists.txt), plus
+    # -Oz, -sMALLOC=emmalloc, and -sLZ4=1 at link time for Release size wins;
+    # avoid --closure 1 because Module.labradorAudio, FS.syncfs, and
+    # window.ManaClubBridge are shared across shell.js, JS libraries, and EM_JS hooks.
     target_link_options(ManaClub PRIVATE
         "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_manaclub_set_focus_muted"
         "$<$<CONFIG:Release>:-Oz>"
+        "$<$<CONFIG:Release>:-sMALLOC=emmalloc>"
         "$<$<CONFIG:Release>:-sLZ4=1>"
     )
 else()
@@ -356,29 +413,6 @@ if(NOT EMSCRIPTEN AND TARGET ManaClub)
     target_link_libraries(ManaClub PRIVATE lodepng)
 endif()
 
-if(WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
-    target_link_libraries(ManaClub PRIVATE comdlg32)
-elseif(NOT WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
-    # Explicitly link SDL3::SDL3 when an SDL3 backend is active on POSIX
-    # because platform_transfer.cpp uses SDL3 clipboard APIs and LabradorEngine
-    # links SDL3::SDL3 PRIVATE.
-    if(LABRADOR_AUDIO_BACKEND STREQUAL "sdl3" OR
-       LABRADOR_INPUT_BACKEND STREQUAL "sdl3" OR
-       LABRADOR_WINDOW_BACKEND STREQUAL "sdl3")
-        if(NOT TARGET SDL3::SDL3)
-            if(COMMAND labrador_find_package)
-                labrador_find_package(SDL3 PORT sdl3)
-            else()
-                find_package(SDL3 CONFIG REQUIRED)
-            endif()
-        endif()
-        target_link_libraries(ManaClub PRIVATE SDL3::SDL3)
-        target_compile_definitions(ManaClub PRIVATE MANACLUB_HAS_SDL3_CLIPBOARD=1)
-    endif()
-endif()
-
-labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
-
 if(TARGET ManaClub_content)
     add_dependencies(ManaClub_content manaclub_stage_content)
 else()
@@ -387,6 +421,23 @@ else()
         add_dependencies(ManaClub manaclub_stage_web_preload)
     endif()
 endif()
+
+set(MANACLUB_SHELL_JS_FILES
+    "shell.js"
+    "shell_app.js"
+    "shell_dom.js"
+    "shell_idbfs.js"
+    "shell_audio.js"
+    "shell_overlays.js"
+    "shell_bridge.js"
+    "shell_zip.js"
+    "shell_sw.js"
+)
+string(JOIN "," MANACLUB_SHELL_JS_CSV ${MANACLUB_SHELL_JS_FILES})
+set(MANACLUB_SHELL_JS_PATHS "")
+foreach(shell_js IN LISTS MANACLUB_SHELL_JS_FILES)
+    list(APPEND MANACLUB_SHELL_JS_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/web/${shell_js}")
+endforeach()
 
 set(MANACLUB_SW_FILE "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js")
 if(EMSCRIPTEN)
@@ -399,10 +450,16 @@ if(EMSCRIPTEN)
             "-DSW_OUTPUT=${MANACLUB_SW_STAMPED}"
             "-DBUILD_DIR=$<TARGET_FILE_DIR:ManaClub>"
             "-DWEB_DIR=${CMAKE_CURRENT_SOURCE_DIR}/web"
+            "-DSHELL_JS_FILES=${MANACLUB_SHELL_JS_CSV}"
             "-DLAZY_BGM_DIR=${MANACLUB_LAZY_BGM_DIR}"
             "-DLAZY_BGM_FILES=${MANACLUB_LAZY_BGM_CSV}"
             -P "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
-        DEPENDS ManaClub
+        DEPENDS
+            ManaClub
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/sw.js"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.css"
+            "${CMAKE_SOURCE_DIR}/cmake/stamp_sw.cmake"
+            ${MANACLUB_SHELL_JS_PATHS}
         COMMENT "Stamping sw.js with content-hashed CACHE_NAME"
         VERBATIM
     )
@@ -412,7 +469,11 @@ endif()
 
 set(MANACLUB_WEB_EXTRA_FILES
     "shell.css=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.css"
-    "shell.js=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.js"
+)
+foreach(shell_js IN LISTS MANACLUB_SHELL_JS_FILES)
+    list(APPEND MANACLUB_WEB_EXTRA_FILES "${shell_js}=${CMAKE_CURRENT_SOURCE_DIR}/web/${shell_js}")
+endforeach()
+list(APPEND MANACLUB_WEB_EXTRA_FILES
     "manifest.webmanifest=${CMAKE_CURRENT_SOURCE_DIR}/web/manifest.webmanifest"
     "sw.js=${MANACLUB_SW_FILE}"
     "_headers=${CMAKE_CURRENT_SOURCE_DIR}/web/_headers"

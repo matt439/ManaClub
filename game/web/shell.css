@@ -329,6 +329,12 @@ canvas:focus-visible {
   touch-action: manipulation;
 }
 
+#mc-sw-toast.error {
+  border-color: var(--mc-danger);
+  background: rgba(34, 18, 22, 0.96);
+  color: #ffb8b8;
+}
+
 #mc-audio-toast {
   border: 1px solid var(--mc-accent);
   background: rgba(20, 24, 36, 0.95);
@@ -443,6 +449,55 @@ canvas:focus-visible {
 }
 
 .mc-rotate-text {
+  margin: 0;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--mc-muted);
+}
+
+/* WebGL context-lost recovery overlay */
+#mc-context-lost-overlay {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+           max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(12, 16, 26, 0.96);
+  color: var(--mc-text);
+  z-index: 62;
+}
+
+#mc-context-lost-overlay.mc-context-lost-active:not([hidden]) {
+  display: flex;
+}
+
+#mc-context-lost-overlay[hidden] {
+  display: none;
+}
+
+.mc-context-lost-card {
+  box-sizing: border-box;
+  max-width: 340px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  border: 2px solid var(--mc-danger);
+  border-radius: 10px;
+  background: var(--mc-panel);
+  text-align: center;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+.mc-context-lost-title {
+  margin: 0;
+  font: 700 16px/1.25 system-ui, sans-serif;
+  color: var(--mc-danger);
+}
+
+.mc-context-lost-text {
   margin: 0;
   font: 13px/1.4 system-ui, sans-serif;
   color: var(--mc-muted);

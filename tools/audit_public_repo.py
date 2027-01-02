@@ -1014,9 +1014,21 @@ def _check_ip_boundary_regex(
     repo_root: Path,
     paths: list[str],
     symlink_paths: set[str] | None = None,
+    require_ip_regex: bool = False,
 ) -> list[str]:
-    pattern_text = os.environ.get("IP_BOUNDARY_REGEX", "")
+    pattern_text = os.environ.get("IP_BOUNDARY_REGEX")
+    if pattern_text is not None and pattern_text != "" and pattern_text.strip() == "":
+        return ["IP_BOUNDARY_REGEX must not be whitespace-only"]
     if not pattern_text:
+        if require_ip_regex:
+            return [
+                "IP_BOUNDARY_REGEX is required (--require-ip-regex) but is unset or empty"
+            ]
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(
+                "::warning::IP_BOUNDARY_REGEX is unset or empty; "
+                "IP-boundary regex scan was skipped."
+            )
         return []
     try:
         pattern = re.compile(pattern_text)
@@ -1593,7 +1605,7 @@ def _check_png_palettes(repo_root: Path, paths: list[str]) -> tuple[list[str], i
     return errors, len(pngs)
 
 
-def run_audit(repo_root: Path) -> int:
+def run_audit(repo_root: Path, require_ip_regex: bool = False) -> int:
     errors: list[str] = []
     try:
         tracked = _list_tracked_files(repo_root)
@@ -1616,7 +1628,14 @@ def run_audit(repo_root: Path) -> int:
     errors.extend(staged_errors)
     errors.extend(_check_local_user_paths(repo_root, all_scan_paths, symlink_paths=symlink_paths))
     errors.extend(_check_png_signatures(repo_root, all_scan_paths))
-    errors.extend(_check_ip_boundary_regex(repo_root, all_scan_paths, symlink_paths=symlink_paths))
+    errors.extend(
+        _check_ip_boundary_regex(
+            repo_root,
+            all_scan_paths,
+            symlink_paths=symlink_paths,
+            require_ip_regex=require_ip_regex,
+        )
+    )
     png_errors, png_count = _check_png_palettes(repo_root, all_scan_paths)
     errors.extend(png_errors)
 
@@ -1627,7 +1646,8 @@ def run_audit(repo_root: Path) -> int:
         return 1
 
     decoder = "Pillow" if Image is not None else "stdlib zlib/struct"
-    regex_status = "scanned" if os.environ.get("IP_BOUNDARY_REGEX", "") else "skipped (unset)"
+    raw_regex = os.environ.get("IP_BOUNDARY_REGEX", "")
+    regex_status = "scanned" if raw_regex.strip() else "skipped (unset)"
     print(
         f"Public repository audit PASSED: "
         f"{len(tracked)} tracked files, {png_count} PNGs <= {MAX_UNIQUE_RGBA_COLORS} RGBA colors "
@@ -1646,8 +1666,14 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parent.parent,
         help="Path to repository root (defaults to parent directory of tools/).",
     )
+    parser.add_argument(
+        "--require-ip-regex",
+        action="store_true",
+        default=False,
+        help="Fail with exit code 1 when IP_BOUNDARY_REGEX is unset or empty.",
+    )
     args = parser.parse_args(argv)
-    return run_audit(args.repo_root.resolve())
+    return run_audit(args.repo_root.resolve(), require_ip_regex=args.require_ip_regex)
 
 
 if __name__ == "__main__":

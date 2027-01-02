@@ -217,13 +217,19 @@ cmake --preset x64-debug-null
 cmake --build --preset x64-debug-null --target ManaClubPackValidator ManaClubBalanceTool
 ```
 
-Validate your pack:
+Scaffold a starter pack or validate your pack (with live `--watch` and Damerau-Levenshtein "did you mean" fix suggestions):
 
 ```text
+# Scaffold a minimal 5-file starter pack
+out/build/x64-debug-null/ManaClubPackValidator.exe --init ../my-packs/my_pack --id my_pack --name "My Club Pack"
+
 # Standard validation (errors fail with exit code 1)
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack ../my-packs/my_pack
 
-# Strict mode (warnings also fail) + JSON output for CI or scripts
+# Live watch mode while iterating on JSON/art/audio
+out/build/x64-debug-null/ManaClubPackValidator.exe --pack ../my-packs/my_pack --watch --strict
+
+# Strict mode (warnings also fail) + JSON output for CI or scripts (includes optional "suggestion" field)
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack ../my-packs/my_pack --strict --json
 
 # Validate every pack directory containing pack.json in a parent folder
@@ -330,8 +336,8 @@ cleanly to procedural rendering and fallback BGM.
    within Brotli budgets. Playback unlocks automatically on the first user tap.
 
 For the working reference asset pipeline behind the built-in `demo` pack, use
-the modular `tools/demo_assets/` package (the legacy scripts remain as thin
-compatibility shims):
+the modular `tools/demo_assets/` package (obsolete legacy shim scripts have been
+removed):
 
 ```text
 python -m tools.demo_assets --verify-only

@@ -20,30 +20,42 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
   (100-hand Monte Carlo + T1–T3 curve sim), **Skirmish Playtest Lab**
   (Spectator AI-vs-AI, Goldfish seat, `SandboxConfig` presets, combinable
   `ModifierFlags`), `MC2:` share codes, Crafting Shards/Salvage, rotating shop
-  deals (`purchased_shop_deals`), cosmetics & tilt-reactive foil upgrades,
+  deals (`purchased_shop_deals`), cosmetics (`quest_only` supported, duplicate
+  quest-cosmetic Coin/shard refunds) & tilt-reactive foil upgrades,
   bounties, quests, achievements, optional `casual_assist`, **6-Lesson
-  Interactive Academy**, and **Lethal + Survival Duel Puzzles** with progressive
-  hints & 24-step undo.
-- **Data-driven content packs (additive v1 schema, v4.0 mechanics):** this repository ships only the
-  original `demo` pack (**192 cards [188 collectible, 4 tokens], 37 decks, 6
-  clubs / 18 NPCs [16 regular + 2 secret challengers, 13 `ClubProp` lore props,
-  1 Champion `EmblemDef`], 9 boosters, 32 verified Duel Puzzles [29 lethal, 3
-  survive], 5 quests, 5 bounties, 5 pack achievements, 1 rival arc [3 stages],
-  optional `tutorial.json` [14 declarative hints], 11 cosmetics, and 1
-  singleton cube [120 cards]**). External packs attach via gitignored
+  Interactive Academy**, **Lethal + Survival Duel Puzzles** with progressive
+  hints & 24-step undo, pack-authored numeric **`AiProfile` + honest `ai_tells`**,
+  and **`MatchEvent`-driven kinesthetics** (integer-snapped hitstop, `CardSlam`,
+  anchor-aware VFX, 4×4 Bayer ordered-dither transitions, PolyBLEP/PolyBLAMP
+  pitch-escalating SFX with `counter_shatter`, and cooldown-gated Web haptics /
+  gamepad rumble).
+- **Data-driven content packs (additive v1 schema, Demo Pack 2.0, v4.0 mechanics):** this repository ships only the
+  original `demo` pack (**192 cards [188 collectible, 4 tokens], 46 decks, 6
+  clubs / 18 NPCs [16 regular + 2 secret challengers, 8 NPCs with `ai_profile`
+  + `ai_tells`, 13 `ClubProp` lore props, 1 Champion `EmblemDef`], 9 boosters,
+  32 verified Duel Puzzles [29 lethal, 3 survive], 5 quests, 5 bounties, 5 pack
+  achievements, 1 rival arc [3 stages, all with `ai_profile` + `ai_tells`],
+  optional `tutorial.json` [12 declarative hints], 13 cosmetics [2 `quest_only`],
+  and 1 singleton cube [120 cards]**). External packs attach via gitignored
   `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, user/executable
-  `packs/` folders, or runtime `.zip` import (Web drag-and-drop/file picker
-  into IDBFS & Desktop `IMPORT ZIP`) with zero C++ changes.
-- **Accessible WebGL2 shell:** strict-CSP externalized shell with screen-reader
-  ARIA live narration (`#mc-aria-polite` / `#mc-aria-assertive`), full keyboard
-  focus trapping on `#mc-modal`, and sandboxed `.zip` drop overlay.
-- **Headless deterministic rules & tooling:** `rules/` and `world/` have zero
+  `packs/` folders, or streaming runtime `.zip` import (Web drag-and-drop/file
+  picker into IDBFS & Desktop `IMPORT ZIP`) with zero C++ changes.
+- **Accessible WebGL2 shell:** strict-CSP externalized flat ES modules
+  (`shell.js` + `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`) with
+  screen-reader ARIA live narration (`#mc-aria-polite` / `#mc-aria-assertive`),
+  full keyboard focus trapping on `#mc-modal`, WebGL context-loss recovery, and
+  sandboxed streaming `.zip` drop overlay.
+- **Headless deterministic rules & tooling:** `rules/` (`CardDefId`,
+  `MatchEvent`, `PlayerMatchView`, `compact_sort.h`) and `world/` have zero
   engine dependencies enforced by `cmake/check_layer_includes.cmake`
-  (`ManaClubLayerIncludeWall`) and run under `ctest`, alongside
-  `ManaClubPackValidator`, multithreaded `ManaClubBalanceTool` (constructed
-  round-robin, `--modifiers` matrix, `--mode limited`, `--mode puzzles` solver
-  CI gate, baseline diffing, and HTML reports), `game/diagnostics_log.*`
-  (`EXPORT DIAGNOSTICS`), and `ManaClubGoldenTests` (D3D11 + WebGL2 `--golden`).
+  (`ManaClubLayerIncludeWall`) and run under sharded `ctest` suites + 6 split
+  seeded libFuzzer targets, alongside `ManaClubPackValidator` (`--init`,
+  `--watch`, Damerau-Levenshtein "did you mean" suggestions), multithreaded
+  `ManaClubBalanceTool` (constructed round-robin, `--modifiers` matrix,
+  `--mode limited`, `--mode puzzles` solver CI gate, baseline diffing, and HTML
+  reports), `game/hardened_fs.*`, `ManaClubStates` CTest-linkable UI library,
+  `game/diagnostics_log.*` (`EXPORT DIAGNOSTICS`), and `ManaClubGoldenTests`
+  (**15 native frames + 3 WebGL2 `--golden` frames**).
 
 ## Prerequisites
 
@@ -68,8 +80,10 @@ cmake --preset x64-debug-null
 cmake --build --preset x64-debug-null
 ctest --preset x64-debug-null --output-on-failure
 
-# Validate, balance-check, and verify puzzle solvability (optional --html / --out / --baseline / --threads / --modifiers / --mode limited|puzzles)
+# Validate, scaffold, watch, balance-check, and verify puzzle solvability
 out/build/x64-debug-null/ManaClubPackValidator.exe --pack content/packs/demo --strict
+out/build/x64-debug-null/ManaClubPackValidator.exe --init ../my-packs/new_pack --id new_pack --name "New Pack"
+out/build/x64-debug-null/ManaClubPackValidator.exe --pack ../my-packs/new_pack --watch --strict
 out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --games 4 --tier veteran --html balance.html
 out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --mode puzzles --puzzle-max-nodes 10000
 
@@ -87,7 +101,7 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
 node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, zip-import UI & modal checks
-node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState against desktop golden PNG
+node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
 ```
 
 Verify or regenerate demo assets:
@@ -127,10 +141,10 @@ and [docs/pack-schema.md](docs/pack-schema.md) for details.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap (19/19 P2 items complete across 11A+11B, including upstream Labrador `(4,0)`)
-- [docs/architecture.md](docs/architecture.md) — layering, include-wall check, diagnostics/ZIP/golden harness, 18 portrait screens, Save v9 / Resume v4, Web ARIA bridge, and MTG expansion ladder
-- [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to creating, validating, balancing (`limited`/`modifiers`/`puzzles`), and `.zip`-importing a pack
-- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v4.0 cards/triggers/replacements/modifiers/emblems, props/secrets, survival puzzles, quests/rivals/cubes, optional `tutorial.json`)
+- [TODO.md](TODO.md) — milestone roadmap (19/19 P2 items complete; M12.1–M12.4 complete except physical 8-point mobile QA)
+- [docs/architecture.md](docs/architecture.md) — layering (`ManaClubStates`, `hardened_fs`, `CardDefId`/`MatchEvent`/`PlayerMatchView`/`compact_sort`), include-wall check, diagnostics/streaming-ZIP/15+3 golden harness, 18 portrait screens, Save v9 / Resume v4, flat ES-module Web ARIA bridge, and M12.4 kinesthetics/AI
+- [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to scaffolding (`--init`), live-checking (`--watch`), validating, balancing (`limited`/`modifiers`/`puzzles`), and `.zip`-importing a pack
+- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v4.0 cards/triggers/replacements/modifiers/emblems, `AiProfile`/`ai_tells`, `quest_only` cosmetics, props/secrets, survival puzzles, quests/rivals/cubes, optional `tutorial.json`)
 - [docs/deployment.md](docs/deployment.md) — deterministic builds, golden regression checks, puzzle CI gate, strict-CSP Cloudflare Workers PWA deployment, and real-device mobile QA checklist
 
 ## Licence

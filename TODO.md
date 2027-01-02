@@ -144,14 +144,88 @@ All 6 ManaClub-native P2 Tracks D+E items and upstream Labrador P2 item `(4,0)`
 are complete (19/19 P2 items across Milestones 11A+11B):
 
 - [x] Wave 1 — `ManaClubBalanceTool` `--mode limited` (Draft/Sealed pods), `--modifiers` matrix, and `--mode puzzles` automated solver CI gate (exit code `2` on unsolved puzzles)
-- [x] Wave 1 — Optional declarative `tutorial.json` schema (`seed`, `tutor_npc`, `player`, `opponent`, closed `hints` predicates `<= 46` chars, validation & soft-lint rules, `content/packs/demo/tutorial.json` with 14 hints)
+- [x] Wave 1 — Optional declarative `tutorial.json` schema (`seed`, `tutor_npc`, `player`, `opponent`, closed `hints` predicates `<= 46` chars, validation & soft-lint rules, `content/packs/demo/tutorial.json` with 12 hints)
 - [x] Wave 1 — `game/diagnostics_log.*` (immortal placement-new ring buffer, `manaclub.log`/`.1` rotation, `labrador::set_diagnostic_callback` & `on_error` hook, `SettingsState` `EXPORT DIAGNOSTICS`)
 - [x] Wave 2 — Sandboxed Web (IDBFS drag-and-drop `#mc-drop-overlay` / `#mc-zip-input` via `ManaClubBridge`) and Desktop (`PackSelectState` `IMPORT ZIP` + `imports/` fallback) `.zip` pack import (`game/zip_import.*`)
 - [x] Wave 3 — Build hygiene & layer include-wall enforcement (`cmake/check_layer_includes.cmake` / `manaclub_check_layer_includes` / `ManaClubLayerIncludeWall`, layered `MANACLUB_ENABLE_PCH`, `MANACLUB_USE_CCACHE`, `MANACLUB_ENABLE_CLANG_TIDY`, `.clang-format` / `.clang-tidy`, deterministic `SOURCE_DATE_EPOCH` & prefix maps / `/Brepro`)
-- [x] Wave 3 — D3D11/WebGL2 golden regression harness (`game/golden_capture.*`, `--golden-check`/`--golden-update`/`--golden-dir`/`--golden-report`, `ManaClubGoldenTests`, 6 frames in `tests/golden/manifest.json`, and `web_e2e_smoke.mjs --golden`)
+- [x] Wave 3 — D3D11/WebGL2 golden regression harness (`game/golden_capture.*`, `--golden-check`/`--golden-update`/`--golden-dir`/`--golden-report`, `ManaClubGoldenTests`, 7 frames in `tests/golden/manifest.json`, and `web_e2e_smoke.mjs --golden`)
 - [x] Wave 4 — Sync all 7 core docs (`docs/pack-schema.md`, `docs/pack-quickstart.md`, `docs/architecture.md`, `docs/deployment.md`, `README.md`, `TODO.md`, `AGENTS.md`)
 - [x] Upstream Labrador P2 item `(4,0)` — bumped `external/labrador` submodule to `8ec05a67` (crash-durable OS-flushed `write_json_file()` with `FlushFileBuffers`/`F_FULLFSYNC`/`fsync` and write-through rename, plus `-Wshadow` / `-Wshadow=local` parity in `labrador_strict_warnings`) and removed ManaClub's redundant `-Wshadow` workaround in `CMakeLists.txt`
 
-## Next Up
+## Project Review Baseline (Post-M11B)
 
-- [ ] Execute the real-device iOS Safari + Android Chrome QA checklist in [docs/deployment.md](docs/deployment.md)
+60-agent review across ~248k LOC (19/19 P2 items complete; 46 subsystems audited,
+mean maturity **7.13/10**: 9× `8/10`, 34× `7/10`, 3× `6/10`, zero `< 6`):
+
+- **WASM Release cliff:** `ManaClub.wasm` is `958.4 KiB` (`981,431 B`) Brotli-11
+  against the hard `1,024 KiB` gate in `scripts/deploy_web.ps1` (**`65.6 KiB` /
+  `6.4%` headroom left**).
+- **Physical mobile QA gap:** `0/8` real-device iOS Safari + Android Chrome
+  checks completed in [docs/deployment.md](docs/deployment.md).
+- **Three `6/10` hotspots:** `game/states/duel_state.cpp` (`15,503 LOC`,
+  executable-only / 0 direct CTest tests), `game/states/deck_builder_state.cpp`
+  (`6,102 LOC`, executable-only), and `content/packs/demo/{cards,decks}.json`
+  (color-pie/cost bugs, 7 unused cards, missing archetypes, quest-cosmetic overlap).
+
+## Milestone 12 — Stabilization, Real-Device QA, Refactoring & Demo Pack 2.0 (in progress — only physical mobile QA remains)
+
+### M12.1 — Gate #0 Physical Mobile QA, WASM Budget & Web Shell Hardening
+
+- [ ] Execute the 8-point real-device iOS Safari + Android Chrome QA checklist in [docs/deployment.md](docs/deployment.md)
+- [x] Audit `ManaClub.wasm` symbol sizes (`bloaty`/`twiggy`) and reclaim `>= 150 KiB` Brotli-11 headroom (reclaimed to `~871 KiB` Brotli-11, `~153 KiB` under `1,024 KiB`)
+- [x] Fix `game/web/shell.js` IDBFS durability (`installIdbfsSyncFailureObserver` post-populate ordering, `flushIdbfsDefensively` early resolve when `FS.syncFSRequests > 0`, post-ZIP `.incoming_` flush)
+- [x] Align JS ZIP validation in `game/web/shell_zip.js` with `game/zip_import.cpp` (strict lowercase extensions, `200:1` compression-ratio cap) and stream/lazy-load import to avoid the 24+32 MiB WebKit heap peak
+- [x] Add `webglcontextlost`/`webglcontextrestored` recovery UI and SW update-failure toast in `game/web/shell_overlays.js` / `shell_sw.js`
+- [x] Stamp `OPTIONAL_AUDIO_URLS` in `game/web/sw.js` from `MANACLUB_LAZY_BGM_FILES` via `cmake/stamp_sw.cmake`, and add icon caching + `Referrer-Policy` + `Permissions-Policy` to `game/web/_headers`
+- [x] Split `game/web/shell.js` into focused `script-src 'self'` flat ES modules (`shell_app.js`, `shell_audio.js`, `shell_bridge.js`, `shell_dom.js`, `shell_idbfs.js`, `shell_overlays.js`, `shell_sw.js`, `shell_zip.js`)
+
+### M12.2 — Demo Pack 2.0 & High-Impact Player UX / Economy Fixes
+
+- [x] Fix silent quest-cosmetic duplication in `world/campaign.cpp` (refund Coins/shards when a quest awards an already-owned cosmetic) and separate Shop vs `quest_only` cosmetics in `content/packs/demo/{pack,quests}.json` (`back_briar_weave`, `mat_aether_chart`)
+- [x] Repair `content/packs/demo/{cards,decks}.json` balance & coverage (192 cards [188 collectible, 4 tokens], 46 decks covering mono-color & guild archetypes, maindecked `demo_warded_mantle`, zero unused collectible cards)
+- [x] Upgrade `content/packs/demo/{clubs,rivals}.json` to showcase existing engine features: unique signature decks for rival Talia's 3 stages, bespoke club room grids, per-club/NPC BGM overrides, `master_deck_id` overrides, `18/18` NPC `dialogue_variants`, and `ai_profile`/`ai_tells` (8 NPCs + 3 rival stages)
+- [x] Add a 30-second "Play First Duel" launch option from `StarterPickerState`, replace cramped Hub mode pills in `ClubOverworldState` with a thumb-friendly Modes drawer, and add `NEXT PUZZLE` / `NEXT LESSON` chaining on `DuelState` completion modals
+- [x] Unify `TitleState::resume_saved_session()` post-duel routing with `ClubOverworldState`/`TournamentState` (retiring `legacy_4` special-casing)
+- [x] Sync doc drift (`12` hints in `content/packs/demo/tutorial.json` across `README.md`, `AGENTS.md`, and `docs/deployment.md`)
+
+### M12.3 — Rules, Codec, Mega-State Decomposition & CI Hardening
+
+- [x] `rules/` foundation: collapse dual `effect`/`effects` and `produces`/`produces_colors` fields and remove dangling `ResolvedEffectList::multi_view` in `rules/card.h`; replace `std::map<std::string, CardDef>` in `rules/catalog.h` with contiguous indexed storage + `CardDefId`; convert linear `parse_*` chains in `rules/card.cpp` to `constexpr` tables
+- [x] Split UI/undo state out of `PlayerState` (`rules/match.h`), unify 3-way combat damage math (`match_combat_sba.cpp` vs `ai_combat.cpp`) and mana shortfall/open-mana solvers
+- [x] Introduce redacted `rules::PlayerMatchView` and structured `rules::MatchEvent` stream; fix AI hidden-state fingerprinting & `max_sims_per_tick` bypasses (`rules/ai_decision.cpp`) and `world/tournament.cpp` hardcoded `rookie` sim tier
+- [x] `game/` codec & persistence: extract `game/hardened_fs.*` out of `game/pack_loader.cpp`; move internal `resume_io` decls out of `game/json_codec.h` into `game/resume_io_internal.h`; add compile-time `static_assert` type checks in `codec::Field`
+- [x] Split `game/pack_loader.cpp` into `pack_loader_{cards,world,campaign}.cpp` and emit aggregated multi-error `world::PackDiagnostic` records instead of intra-file fail-fast throws
+- [x] Unify Save migration (`game/save_io.cpp` vs `world/campaign.cpp::sanitize_save()`) and add `schema_version` to `DesktopPrefs`
+- [x] `DuelState` decomposition: reuse `game/duel_hud.cpp` mana collection, move modal sidecars into `DuelModalHost`, replace English `action_log` scraping with `DuelFeedbackObserver` over `rules::MatchEvent`, and collapse modal/nav dispatch into a descriptor table
+- [x] Extract `DuelViewModelBuilder`, unified `CardSearchIndex`/`FilterSheet` (`game/card_filter_sheet.*`), `rules/compact_sort.h`, and testable `ManaClubStates` static library out of the executable target into CTest-linkable libraries
+- [x] CI, QA & pruning: shard single-TU test suites (`tests/*.cpp`), split 6 seeded libFuzzer targets (`fuzz_{deck_code,match_replay,pack_loader,resume_io,save_io,zip_import}.cpp`), expand goldens to 15 native / 3 WebGL2 frames, enforce `manaclub_format_check` & `.clang-tidy` CI checks, calibrate balance gates, harden `tools/audit_public_repo.py`, and remove obsolete Python asset shim scripts
+
+### M12.4 — Immediate High-Delight Wins
+
+- [x] Add pack-authored numeric `AiProfile` (competence × personality × archetype mulligans × honest `AiTellKind` tells), wired into `ClubHallState`, `ClubOverworldState`, `DuelState`, and `resume_io` with rate-limited (`>= 6s`) tell pill beside `opp_portrait_rect` and polite ARIA narration
+- [x] Wire `MatchEvent`-driven duel kinesthetics: integer-snapped hitstop (`<= 0.065s`), `CardSlam`, anchor-aware VFX (`last_played_hand_anchor_` & `DuelLandBadge::rect`), Bayer ordered-dither `ScreenTransition`, PolyBLEP/PolyBLAMP pitch-escalating `AudioManager` SFX (`SfxId::counter_shatter`), and cooldown-gated Web haptics / gamepad rumble
+- [x] Upgrade `ManaClubPackValidator` with `--init` starter scaffold, `--watch` live check, and Damerau-Levenshtein `PackDiagnostic::suggestion` ("did you mean ...?")
+
+## Milestone 13 — Signature Gameplay, Replay & Creator Breakthroughs (planned)
+
+- [ ] Portrait-native MTG v5 mechanics (strictly declarative JSON): graveyard & alt-cost primitives (Delve, Escape, Convoke, Kicker), Loyalty Allies / Planeswalker-style permanents rendered as avatar-edge mini-chips reusing `EmblemDef`, and single-ID Multi-Face cards (Adventure, Transform DFC, Modal DFC) with tap-to-flip tabs
+- [ ] Fair Determinized AI & Zero-LLM Coach: `PlayerMatchView`-scoped frame-budgeted Top-K Beam + Shallow Determinized ISMCTS (1–2 half-turns), signal-reading/lane-cutting 4-seat Limited Draft bots, and anchored **Match Replay Scrubber + Post-Duel Blunder Coach + "What-If?" Skirmish branch** over sidecar `ReplayEnvelope v1` files
+- [ ] Living Hub & Emblem-powered Roguelite (**Relic Spire**): declarative Clubhouse Beat Sheets, branching quests, and repeatable multi-floor roguelite runs composing `EmblemDef` relics + `MatchRuleOverrides` with standalone atomic run saves (`spire_run_<pack_id>.json`)
+- [ ] Zero-backend **Browser Pack Studio** on an isolated `/studio/` route powered by `ManaClubStudioCore.wasm` (single-source validation, puzzle solver, instant local playtest — zero impact on player PWA Brotli budgets)
+- [ ] **Dynamic Unicode/CJK Glyph Atlas** + pack localization tables + `UiThemeContext` (breaking the 102-glyph cap)
+- [ ] Manifest-driven **Adaptive Multi-Layer BGM** (tension/low-life stems) and single-pass 256-color palette-LUT mood themes
+
+## Milestone 14+ — Async Social, Competitive Ceiling & Multi-Store Scale (planned)
+
+- [ ] Cloudflare Workers + D1 + SQLite Durable Objects social ladder powered by headless **`ManaClubVerifier.wasm`** (`connect-src 'self'`): portable Replay URLs & Puzzle Optimal-Par leaderboards -> WASM-verified Global Daily/Weekly Cup leaderboards, Async Ghost-Deck Dojo, and Shared 4-Seat Draft Pods -> server-authoritative **Live 1v1 PvP** via Hibernatable WebSockets (`MatchRoomDO`)
+- [ ] Competitive ceiling: 1v1 Portrait Singleton Command-Zone League (60-card singleton, Partner, TLV `MC3:` share codes), triggered Ward, full LKI, Bo3 sideboarding, and Ascended Master League circuit
+- [ ] Zero-knowledge client-encrypted cross-device save sync (opaque encrypted blobs over pluggable transports, offline-first)
+- [ ] Multi-store & community distribution: itch.io mirror, Android TWA, iOS Capacitor packaging, **Steam / Steam Deck** (gamepad-first focus graph, Steam Cloud, quarantined Workshop packs behind `MANACLUB_ENABLE_STEAM=OFF`), decentralized signed BYO-index Pack Registry, and additive tablet/landscape companion panes framing the `288x512..288x640` portrait core
+
+## Architectural Guardrails & Explicit Deferrals
+
+- Freeze net-new mechanics, modes, and PvP netcode until physical mobile QA (M12.1), WASM Brotli headroom recovery, and M12.3 refactors land.
+- Keep JSON 100% declarative (no scripting VM, no English rules-text parser, no browser LLM).
+- Keep `rules/` and `world/` engine-free; never patch `external/labrador` locally; never commit private packs or franchise IP to tracked files.
+- Keep replay and roguelite run histories in bounded sidecar files (never inside `save_<pack_id>.json` or `resume_<pack_id>.json`).
+- Defer 4-player FFA indefinitely on the `288x512` portrait canvas.

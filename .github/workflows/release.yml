@@ -45,9 +45,16 @@ jobs:
           submodules: recursive
 
       - name: Verify public-repo IP boundary and PNG palette limits
+        shell: bash
         env:
           IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
-        run: ${{ matrix.python }} tools/audit_public_repo.py
+          REQUIRE_IP_REGEX: ${{ vars.REQUIRE_IP_BOUNDARY_REGEX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          if [ "${REQUIRE_IP_REGEX}" = "true" ]; then
+            ${{ matrix.python }} tools/audit_public_repo.py --require-ip-regex
+          else
+            ${{ matrix.python }} tools/audit_public_repo.py
+          fi
 
       - name: Install Linux build dependencies (ALSA/Vulkan/SDL3/Xvfb)
         if: runner.os == 'Linux'
@@ -204,13 +211,16 @@ jobs:
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi
 
-      - name: Validate demo pack and run balance gate
+      - name: Validate demo pack and run balance & puzzle gates
         shell: bash
         run: |
           EXE_EXT=""
           if [ "${{ runner.os }}" = "Windows" ]; then EXE_EXT=".exe"; fi
           ./out/build/${{ matrix.preset }}/ManaClubPackValidator${EXE_EXT} --pack content/packs/demo --strict
-          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${EXE_EXT} --pack content/packs/demo --games 2 --tier veteran --max-timeouts 0 --max-win-rate 95
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ./out/build/${{ matrix.preset }}/ManaClubBalanceTool --pack content/packs/demo --games 4 --tier veteran --max-timeouts 0 --min-win-rate 15 --max-win-rate 75
+            ./out/build/${{ matrix.preset }}/ManaClubBalanceTool --pack content/packs/demo --mode puzzles --puzzle-max-nodes 10000
+          fi
 
       - name: Install release bundle
         run: cmake --install out/build/${{ matrix.preset }} --prefix dist/ManaClub-${{ matrix.platform }}
@@ -249,9 +259,16 @@ jobs:
           submodules: recursive
 
       - name: Verify public-repo IP boundary and PNG palette limits
+        shell: bash
         env:
           IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
-        run: python3 tools/audit_public_repo.py
+          REQUIRE_IP_REGEX: ${{ vars.REQUIRE_IP_BOUNDARY_REGEX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          if [ "${REQUIRE_IP_REGEX}" = "true" ]; then
+            python3 tools/audit_public_repo.py --require-ip-regex
+          else
+            python3 tools/audit_public_repo.py
+          fi
 
       - name: Set up Emscripten SDK
         uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16

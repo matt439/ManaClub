@@ -20,11 +20,12 @@ This repository is intended to be **public-safe**.
 - Never add third-party franchise names, characters, lore, art, audio, or
   trademarked pack IDs to any tracked file in `ManaClub`.
 - The only built-in content pack in this repo is the original `content/packs/demo/`
-  (192 cards [188 collectible, 4 tokens], 37 decks, 6 clubs / 18 NPCs [16
-  regular + 2 secret challengers, 13 `ClubProp` lore props, 1 Champion
-  `EmblemDef`], 9 boosters, 32 verified puzzles [29 lethal, 3 survive], 5
-  quests, 5 bounties, 5 achievements, 1 rival arc / 3 stages, optional
-  `tutorial.json` [14 hints], 11 cosmetics, 1 singleton cube).
+  (192 cards [188 collectible, 4 tokens], 46 decks, 6 clubs / 18 NPCs [16
+  regular + 2 secret challengers, 8 NPCs with `ai_profile` + `ai_tells`, 13
+  `ClubProp` lore props, 1 Champion `EmblemDef`], 9 boosters, 32 verified
+  puzzles [29 lethal, 3 survive], 5 quests, 5 bounties, 5 achievements, 1 rival
+  arc / 3 stages [all 3 with `ai_profile` + `ai_tells`], optional
+  `tutorial.json` [12 hints], 13 cosmetics [2 `quest_only`], 1 singleton cube).
 - Private franchise packs live in a sibling repository (for example,
   `../my-packs`) and are wired locally through the **gitignored**
   `CMakeUserPresets.json` (`MANACLUB_EXTRA_PACKS_DIR`, `MANACLUB_ACTIVE_PACK`,
@@ -40,33 +41,41 @@ This repository is intended to be **public-safe**.
 ## Architecture and dependency walls
 
 ```text
-rules/ (ManaClubRules)         — zero engine deps (labrador_settings only); internal headers in rules/internal/
+rules/ (ManaClubRules)         — zero engine deps; CardDefId, MatchEvent, PlayerMatchView,
+                                 compact_sort.h, AiProfile/AiTellKind; internals in rules/internal/
   ▲
-world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps
+world/ (ManaClubWorld)         — links ManaClubRules, zero engine deps; closest_match() lint
+                                 suggestions, effective_npc_ai_profile(), quest_only cosmetics
   ▲
-game/  (ManaClubPackLoader)    — json_codec.h, pack_loader, save_io v9, resume_io v4 (split TUs)
+game/  (ManaClubPackLoader)    — json_codec.h, hardened_fs, split pack_loader_{cards,world,campaign},
+                                 save_io v9, resume_io v4 (resume_io_internal.h, split TUs)
   ▲
 game/  (ManaClubCore)          — SessionModel, desktop_prefs (prefs.json), diagnostics_log,
-                                 zip_import, audio, assets, UI input/theme, card_renderer,
-                                 duel_layout/hud/modals/target_flow, overworld, VFX
+                                 zip_import, audio (PolyBLEP/combo/counter_shatter), assets,
+                                 card_filter_sheet, UI input/theme, card_renderer,
+                                 duel_layout/hud/modals/target_flow/view_model/feedback_observer,
+                                 overworld, VFX (hitstop/CardSlam), Bayer ScreenTransition
   ▲
-game/  (ManaClub executable)   — 18 portrait UI states (incl. PackSelectState), cross-platform
-                                 platform_transfer, PostFxController, golden_capture,
-                                 strict-CSP WebGL2 shell
+game/  (ManaClubStates)        — CTest-linkable 18 portrait UI states (incl. PackSelectState)
+  ▲
+game/  (ManaClub executable)   — thin shell, cross-platform platform_transfer, PostFxController,
+                                 golden_capture, strict-CSP flat ES-module WebGL2 shell
 ```
 
 Standalone headless CLIs (native builds, `if(NOT EMSCRIPTEN)`):
-- `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()`, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
-- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--mode constructed|limited|puzzles`, `--modifiers`, `--limited-format`, `--pods`, `--puzzle-max-nodes`, `--threads`, `--out`, `--html`, `--baseline`, CI gate flags returning exit code `2`).
+- `ManaClubPackValidator` (`tools/pack_validator.cpp`) — schema, slug, `lint_pack()` with Damerau-Levenshtein "did you mean" suggestions, `--init` starter scaffold, `--watch` live check, `art/*.json`, `lodepng` `<=256`-color PNG, and `audio/*.ogg` validator.
+- `ManaClubBalanceTool` (`tools/balance_sim.cpp`) — deterministic multithreaded AI-vs-AI balance simulator (`--mode constructed|limited|puzzles`, `--modifiers`, `--limited-format`, `--pods`, `--puzzle-max-nodes`, `--threads`, `--out`, `--html`, `--baseline`, calibrated CI gate flags returning exit code `2`).
 
 Milestone status: **19/19 P2 items are complete** across Milestones 11A and 11B
-(18/18 ManaClub-native items + upstream Labrador P2 item `(4,0)` via submodule
-update to `8ec05a67`).
+(incl. upstream Labrador `(4,0)` at `8ec05a67`), and **M12.1–M12.4 are complete**
+except the 8-point physical iOS Safari + Android Chrome QA checklist in
+[docs/deployment.md](docs/deployment.md).
 
 Build hygiene & regression guards:
 - `cmake/check_layer_includes.cmake` (`manaclub_check_layer_includes` / CTest `ManaClubLayerIncludeWall`) enforces one-way layer includes and forbids `rules/internal/` outside `rules/`.
-- Layered PCH (`MANACLUB_ENABLE_PCH`, auto-off under clang-tidy), `MANACLUB_USE_CCACHE` (`sccache`/`ccache`), `MANACLUB_ENABLE_CLANG_TIDY` (`.clang-tidy`), `manaclub_format_check` (`.clang-format`), and deterministic builds (`SOURCE_DATE_EPOCH`, `-ffile-prefix-map` / `/d1trimfile` / `/Brepro`).
-- `game/golden_capture.*` registers `ManaClubGoldenTests` on non-null native builds (`--golden-check` / `--golden-update` / `--golden-dir` / `--golden-report`) alongside `node tools/web_e2e_smoke.mjs --golden`.
+- Layered PCH (`MANACLUB_ENABLE_PCH`, auto-off under clang-tidy), `MANACLUB_USE_CCACHE` (`sccache`/`ccache`), `MANACLUB_ENABLE_CLANG_TIDY` (`.clang-tidy`), `manaclub_format_check` (`.clang-format`, enforcing), and deterministic builds (`SOURCE_DATE_EPOCH`, `-ffile-prefix-map` / `/d1trimfile` / `/Brepro`).
+- Sharded CTest suites (`rules_{core,combat,mechanics,ai_soak}`, `world_{campaign,modes,pack_lint}`, `pack_loader_core`, `save_io`, `resume_io`, `game_{input_theme,duel_ui,world_ui,session_io,states}`) + 6 split seeded libFuzzer targets (`fuzz_{deck_code,match_replay,pack_loader,resume_io,save_io,zip_import}.cpp`).
+- `game/golden_capture.*` registers `ManaClubGoldenTests` on non-null native builds (**15 frames** in `tests/golden/manifest.json`) alongside `node tools/web_e2e_smoke.mjs --golden` (**3 WebGL2 frames**: Title, Settings, StarterPicker).
 
 Rules:
 - **Nothing in `rules/` or `world/` may include `engine/` headers.** Keep the
@@ -108,11 +117,16 @@ Follow Labrador's style (`external/labrador/docs/design/CONVENTIONS.md`):
   with `python -m tools.demo_assets` (`--verify-only`).
 - **Use `truetype_font` load-time baking** (`.ttf` + `.json`), not BC2 `.spritefont`.
 - **Strict CSP & ARIA accessibility in `game/web/`:** keep styles and scripts
-  in external `shell.css` / `shell.js` with zero inline scripts, inline styles,
-  or inline event handlers; preserve `#mc-aria-polite` / `#mc-aria-assertive`
-  live regions (`window.ManaClubBridge.announce`), the `#mc-modal` keyboard
-  focus trap, and `#mc-modal-textarea` `maxlength="8192"` aligned with
-  `world::max_deck_code_length`.
+  in external `shell.css` and flat ES modules (`shell.js` +
+  `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`) with zero inline
+  scripts, inline styles, or inline event handlers; remember `EM_JS` blocks stay
+  wrapped in `// clang-format off ... // clang-format on`; preserve
+  `#mc-aria-polite` / `#mc-aria-assertive` live regions
+  (`window.ManaClubBridge.announce`), WebGL context-loss recovery, streaming
+  ZIP validation, the `#mc-modal` keyboard focus trap, and `#mc-modal-textarea`
+  `maxlength="8192"` aligned with `world::max_deck_code_length`.
+- **Respect `reduce_motion` and `rumble_enabled`** across all M12.4 kinesthetics,
+  hitstop, `CardSlam`, Bayer transitions, haptics, and gamepad rumble.
 - **No reliance on mobile soft keyboards** — use on-screen letter pickers,
   preset names, or the DOM paste modal (`platform_transfer.*`).
 - **Web Audio unlocks on the first tap/click** — trigger music/SFX only after a
@@ -156,7 +170,7 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 node tools/web_e2e_smoke.mjs            # fast smoke test
 node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, zip-import UI & modal checks
-node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState against desktop golden PNG
+node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
 ```
 
 `ManaClubPackLoaderTests` validates `content/packs/demo` and, whenever

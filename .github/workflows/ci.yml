@@ -46,9 +46,16 @@ jobs:
           submodules: recursive
 
       - name: Verify public-repo IP boundary and PNG palette limits
+        shell: bash
         env:
           IP_BOUNDARY_REGEX: ${{ secrets.IP_BOUNDARY_REGEX }}
-        run: ${{ matrix.python }} tools/audit_public_repo.py
+          REQUIRE_IP_REGEX: ${{ vars.REQUIRE_IP_BOUNDARY_REGEX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          if [ "${REQUIRE_IP_REGEX}" = "true" ]; then
+            ${{ matrix.python }} tools/audit_public_repo.py --require-ip-regex
+          else
+            ${{ matrix.python }} tools/audit_public_repo.py
+          fi
 
       - name: Install Linux build dependencies (ALSA/Vulkan/SDL3)
         if: runner.os == 'Linux'
@@ -133,75 +140,12 @@ jobs:
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi
 
-      - name: Check C++ formatting (advisory)
+      - name: Check C++ formatting
         if: runner.os == 'Linux'
-        continue-on-error: true
         run: cmake --build --preset ${{ matrix.preset }} --target manaclub_format_check
 
       - name: Validate demo pack (strict)
         run: ./out/build/${{ matrix.preset }}/ManaClubPackValidator${{ matrix.exe_ext }} --pack content/packs/demo --strict
-
-      - name: Balance simulator CI gate (both play/draw seats)
-        id: balance_gate
-        shell: bash
-        run: |
-          mkdir -p out
-          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool${{ matrix.exe_ext }} \
-            --pack content/packs/demo \
-            --games 2 \
-            --tier veteran \
-            --max-timeouts 0 \
-            --max-win-rate 95 \
-            --json \
-            --out "out/balance-${{ matrix.preset }}.json" > /dev/null
-
-      - name: Publish balance report summary
-        if: always()
-        shell: bash
-        env:
-          BALANCE_JSON: out/balance-${{ matrix.preset }}.json
-          PRESET: ${{ matrix.preset }}
-          PYTHON_BIN: ${{ matrix.python }}
-        run: |
-          if [ ! -f "${BALANCE_JSON}" ]; then
-            echo "### Balance Simulation (${PRESET}): report not generated" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          "${PYTHON_BIN}" - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json, os, pathlib
-          p = pathlib.Path(os.environ["BALANCE_JSON"])
-          data = json.loads(p.read_text(encoding="utf-8"))
-          gates = data.get("gates", {})
-          outliers = data.get("outliers", [])
-          print(f"### Balance Simulation (`{os.environ['PRESET']}`)")
-          print(f"- Pack: `{data.get('pack_id')}` | Tier: `{data.get('tier')}` | Games/pair: `{data.get('games_per_pair')}` | Total games: `{data.get('total_games')}`")
-          print(f"- Avg turns: `{data.get('avg_turns', 0.0):.2f}` | Timeouts: `{data.get('total_timeouts')}` | Gates passed: `{gates.get('passed')}`")
-          violations = gates.get("violations", [])
-          if violations:
-              print("- Gate violations:")
-              for v in violations:
-                  print(f"  - {v}")
-          if outliers:
-              print(f"- Deck outliers (<25% or >75%, informational until demo tuning): {len(outliers)}")
-              for o in outliers:
-                  print(f"  - `{o['id']}`: {o['win_rate'] * 100.0:.1f}% ({o['flag']})")
-          else:
-              print("- Deck outliers (<25% or >75%): none")
-          print("")
-          print("| Deck ID | W-L-D | Win% | Avg Turns |")
-          print("| --- | --- | ---: | ---: |")
-          for d in sorted(data.get("decks", []), key=lambda x: x.get("win_rate", 0.0), reverse=True):
-              wld = f"{d.get('wins', 0)}-{d.get('losses', 0)}-{d.get('draws', 0)}"
-              print(f"| `{d['id']}` | {wld} | {d.get('win_rate', 0.0) * 100.0:.1f}% | {d.get('avg_turns', 0.0):.1f} |")
-          PY
-
-      - name: Upload balance JSON report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: balance-report-${{ matrix.preset }}
-          path: out/balance-${{ matrix.preset }}.json
-          if-no-files-found: ignore
 
   native-release-and-materials:
     name: release/materials (${{ matrix.preset }})
@@ -314,6 +258,73 @@ jobs:
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi
         shell: bash
+
+      - name: Balance simulator & puzzle solver CI gate (Linux Release)
+        if: matrix.preset == 'linux-release-materials'
+        id: balance_gate
+        shell: bash
+        run: |
+          mkdir -p out
+          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool \
+            --pack content/packs/demo \
+            --games 4 \
+            --tier veteran \
+            --max-timeouts 0 \
+            --min-win-rate 15 \
+            --max-win-rate 75 \
+            --json \
+            --out "out/balance-${{ matrix.preset }}.json" > /dev/null
+          ./out/build/${{ matrix.preset }}/ManaClubBalanceTool \
+            --pack content/packs/demo \
+            --mode puzzles \
+            --puzzle-max-nodes 10000
+
+      - name: Publish balance report summary
+        if: always() && matrix.preset == 'linux-release-materials'
+        shell: bash
+        env:
+          BALANCE_JSON: out/balance-${{ matrix.preset }}.json
+          PRESET: ${{ matrix.preset }}
+        run: |
+          if [ ! -f "${BALANCE_JSON}" ]; then
+            echo "### Balance Simulation (${PRESET}): report not generated" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["BALANCE_JSON"])
+          data = json.loads(p.read_text(encoding="utf-8"))
+          gates = data.get("gates", {})
+          outliers = data.get("outliers", [])
+          print(f"### Balance Simulation (`{os.environ['PRESET']}`)")
+          print(f"- Pack: `{data.get('pack_id')}` | Tier: `{data.get('tier')}` | Games/pair: `{data.get('games_per_pair')}` | Total games: `{data.get('total_games')}`")
+          print(f"- Avg turns: `{data.get('avg_turns', 0.0):.2f}` | Timeouts: `{data.get('total_timeouts')}` | Gates passed: `{gates.get('passed')}`")
+          violations = gates.get("violations", [])
+          if violations:
+              print("- Gate violations:")
+              for v in violations:
+                  print(f"  - {v}")
+          if outliers:
+              print(f"- Deck outliers (<25% or >75%): {len(outliers)}")
+              for o in outliers:
+                  print(f"  - `{o['id']}`: {o['win_rate'] * 100.0:.1f}% ({o['flag']})")
+          else:
+              print("- Deck outliers (<25% or >75%): none")
+          print("")
+          print("| Deck ID | W-L-D | Win% | Avg Turns |")
+          print("| --- | --- | ---: | ---: |")
+          for d in sorted(data.get("decks", []), key=lambda x: x.get("win_rate", 0.0), reverse=True):
+              wld = f"{d.get('wins', 0)}-{d.get('losses', 0)}-{d.get('draws', 0)}"
+              print(f"| `{d['id']}` | {wld} | {d.get('win_rate', 0.0) * 100.0:.1f}% | {d.get('avg_turns', 0.0):.1f} |")
+          PY
+
+      - name: Upload balance JSON report
+        if: always() && matrix.preset == 'linux-release-materials'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: balance-report-${{ matrix.preset }}
+          path: out/balance-${{ matrix.preset }}.json
+          if-no-files-found: ignore
 
       - name: Upload golden diff artifacts on failure
         if: failure()
@@ -535,12 +546,103 @@ jobs:
             ctest --preset ${{ matrix.preset }} --output-on-failure
           fi
 
-      - name: Run libFuzzer parser soak
+      - name: Run libFuzzer seeded parser soaks
         if: matrix.run_libfuzzer
+        shell: bash
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ./out/build/${{ matrix.preset }}/tests/ManaClubParserFuzzer -runs=4000 -max_total_time=30
+        run: |
+          set -euo pipefail
+          bin_dir="./out/build/${{ matrix.preset }}/tests"
+          for entry in \
+            "ManaClubFuzzDeckCode:deck_code" \
+            "ManaClubFuzzSaveIo:save_io" \
+            "ManaClubFuzzResumeIo:resume_io" \
+            "ManaClubFuzzPackLoader:pack_loader" \
+            "ManaClubFuzzMatchReplay:match_replay" \
+            "ManaClubFuzzZipImport:zip_import"; do
+            target="${entry%%:*}"
+            corpus="${entry##*:}"
+            echo "::group::${target} (${corpus})"
+            mkdir -p "out/fuzz_work/${corpus}"
+            "${bin_dir}/${target}" -runs=1000 -max_total_time=15 "out/fuzz_work/${corpus}" "tests/fuzz_corpus/${corpus}"
+            echo "::endgroup::"
+          done
+
+  clang-tidy:
+    name: clang-tidy (linux-debug-null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies and clang-tidy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-tidy \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            autoconf \
+            autoconf-archive \
+            automake \
+            libtool \
+            libltdl-dev \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            libxrender-dev \
+            libxdamage-dev \
+            libxss-dev \
+            libgl1-mesa-dri
+
+      - name: Prepare vcpkg environment and binary cache directory
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP "vcpkg-cache"
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $vcpkgRoot = if (-not [string]::IsNullOrWhiteSpace($env:VCPKG_INSTALLATION_ROOT)) { $env:VCPKG_INSTALLATION_ROOT } else { $env:VCPKG_ROOT }
+          if ([string]::IsNullOrWhiteSpace($vcpkgRoot)) {
+            throw "Neither VCPKG_INSTALLATION_ROOT nor VCPKG_ROOT is set on this runner."
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite"
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-linux-debug-null-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-linux-debug-null-
+
+      - name: Configure linux-debug-null with clang-tidy
+        run: cmake --preset linux-debug-null -DMANACLUB_ENABLE_CLANG_TIDY=ON
+
+      - name: Build linux-debug-null with clang-tidy
+        run: cmake --build --preset linux-debug-null
 
   deploy-web-preview:
     name: Cloudflare PR preview deploy
@@ -718,7 +820,7 @@ jobs:
   deploy-web-prod:
     name: Cloudflare production deploy
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [ headless-build-and-test, native-release-and-materials, sanitizers-asan-ubsan, wasm-build-and-e2e ]
+    needs: [ headless-build-and-test, native-release-and-materials, sanitizers-asan-ubsan, clang-tidy, wasm-build-and-e2e ]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production

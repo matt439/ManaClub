@@ -12,8 +12,9 @@
           "min_badges": 0,
           "required_prev_stage_won": false,
           "club_id": "founders_hall",
-          "deck_id": "bren_ember_deck",
+          "deck_id": "talia_stage_1_deck",
           "ai_tier": "rookie",
+          "duel_bgm": "duel_bgm",
           "reward_currency": 75,
           "reward_booster_id": "ember_pack",
           "greeting": "New coat, fresh deck? Let's race to the first crest!",
@@ -28,6 +29,31 @@
               "trigger": "after_loss",
               "line": "Back for a rematch? Watch out, my ember curve hits fast!"
             }
+          ],
+          "ai_profile": {
+            "base_difficulty": "rookie",
+            "aggression": 1.4,
+            "card_advantage": 0.85,
+            "tempo": 1.2,
+            "patience": 0.6,
+            "risk_tolerance": 1.35,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 1,
+            "use_lookahead": false,
+            "hold_creatures_main2": false,
+            "max_instant_lookahead_sims": 0
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Full speed! Try keeping up!"
+            },
+            {
+              "trigger": "mulligan_aggro",
+              "text": "Too slow! Let me draw faster heat."
+            }
           ]
         },
         {
@@ -36,8 +62,9 @@
           "min_badges": 2,
           "required_prev_stage_won": true,
           "club_id": "aether_spire",
-          "deck_id": "spire_burn_deck",
+          "deck_id": "talia_stage_2_deck",
           "ai_tier": "veteran",
+          "duel_bgm": "cup_bgm",
           "reward_currency": 130,
           "reward_booster_id": "cinder_vault_pack",
           "greeting": "You made it up the Spire! My new shadow-and-ember brew is primed.",
@@ -52,6 +79,28 @@
               "trigger": "after_loss",
               "line": "Still climbing? My Pyre Foundry won't yield twice!"
             }
+          ],
+          "ai_profile": {
+            "base_difficulty": "veteran",
+            "aggression": 1.5,
+            "card_advantage": 1.0,
+            "tempo": 1.3,
+            "patience": 0.85,
+            "risk_tolerance": 1.35,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "Sparks lit -- I am going all in!"
+            },
+            {
+              "trigger": "holding_mana",
+              "text": "Saved a spark for your next trick."
+            }
           ]
         },
         {
@@ -60,8 +109,9 @@
           "min_badges": 4,
           "required_prev_stage_won": true,
           "club_id": "sunforge_bastion",
-          "deck_id": "bastion_rematch_deck",
+          "deck_id": "talia_stage_3_deck",
           "ai_tier": "master",
+          "duel_bgm": "boss_bgm",
           "reward_currency": 220,
           "reward_booster_id": "citadel_pack",
           "greeting": "Four crests apiece. One final rival match before the Citadel gates open!",
@@ -79,6 +129,28 @@
             {
               "trigger": "after_champion",
               "line": "Look at the Grand Champion stopping by my corner table! One more friendly spar?"
+            }
+          ],
+          "ai_profile": {
+            "base_difficulty": "master",
+            "aggression": 1.45,
+            "card_advantage": 1.15,
+            "tempo": 1.35,
+            "patience": 1.05,
+            "risk_tolerance": 1.25,
+            "mulligan_min_lands": 2,
+            "mulligan_max_lands": 4,
+            "mulligan_curve_cap": 2,
+            "max_mulligans": 2
+          },
+          "ai_tells": [
+            {
+              "trigger": "all_in_attack",
+              "text": "No holding back -- race to the finish!"
+            },
+            {
+              "trigger": "big_spell",
+              "text": "Time for my hottest closer yet!"
             }
           ]
         }

@@ -62,6 +62,14 @@ try {
         "index.html",
         "shell.css",
         "shell.js",
+        "shell_app.js",
+        "shell_dom.js",
+        "shell_idbfs.js",
+        "shell_audio.js",
+        "shell_overlays.js",
+        "shell_bridge.js",
+        "shell_zip.js",
+        "shell_sw.js",
         "ManaClub.js",
         "ManaClub.wasm",
         "ManaClub.data",
@@ -105,8 +113,19 @@ try {
         "/index.html",
         "/shell.css",
         "/shell.js",
+        "/shell_app.js",
+        "/shell_dom.js",
+        "/shell_idbfs.js",
+        "/shell_audio.js",
+        "/shell_overlays.js",
+        "/shell_bridge.js",
+        "/shell_zip.js",
+        "/shell_sw.js",
         "/sw.js",
         "/manifest.webmanifest",
+        "/icon-192.png",
+        "/icon-512.png",
+        "/apple-touch-icon.png",
         "/ManaClub.wasm",
         "/ManaClub.data",
         "/ManaClub.js"
@@ -134,6 +153,25 @@ try {
         }
         if ($cspValue -notmatch "frame-ancestors\s+'none'") {
             throw "_headers route '$cspRoute' Content-Security-Policy must include frame-ancestors 'none'."
+        }
+        $refLines = @($headerSections[$cspRoute] | Where-Object { $_ -match '^Referrer-Policy:\s*strict-origin-when-cross-origin$' })
+        if ($refLines.Count -eq 0) {
+            throw "_headers route '$cspRoute' must specify 'Referrer-Policy: strict-origin-when-cross-origin'."
+        }
+        $permLines = @($headerSections[$cspRoute] | Where-Object { $_ -match '^Permissions-Policy:\s*' })
+        if ($permLines.Count -eq 0) {
+            throw "_headers route '$cspRoute' must specify a Permissions-Policy header."
+        }
+        $permValue = $permLines[0]
+        foreach ($disabledFeature in @("camera=\(\)", "microphone=\(\)", "geolocation=\(\)", "payment=\(\)", "usb=\(\)")) {
+            if ($permValue -notmatch $disabledFeature) {
+                throw "_headers route '$cspRoute' Permissions-Policy must disable '$($disabledFeature -replace '\\', '')'."
+            }
+        }
+        foreach ($allowedFeature in @("gamepad=\(\)", "fullscreen=\(\)", "clipboard-read=\(\)", "clipboard-write=\(\)")) {
+            if ($permValue -match $allowedFeature) {
+                throw "_headers route '$cspRoute' Permissions-Policy must not disable '$($allowedFeature -replace '\\', '')'."
+            }
         }
     }
     if (-not ($headerSections["/manifest.webmanifest"] | Where-Object { $_ -match '^Content-Type:\s*application/manifest\+json$' })) {
@@ -170,11 +208,39 @@ try {
     if ($swContent.Contains('CACHE_PREFIX + "v1"')) {
         throw "Service worker '$swPath' is unstamped (still contains 'CACHE_PREFIX + ""v1""'). Rebuild target 'ManaClub_web_dist' so ManaClub_stamp_sw runs."
     }
+    if ($swContent.Contains("/*__MANACLUB_OPTIONAL_AUDIO_URLS__*/")) {
+        throw "Service worker '$swPath' is unstamped (still contains '/*__MANACLUB_OPTIONAL_AUDIO_URLS__*/'). Rebuild target 'ManaClub_web_dist' so ManaClub_stamp_sw runs."
+    }
+    $optAudioMatch = [regex]::Match($swContent, 'const\s+OPTIONAL_AUDIO_URLS\s*=\s*\[(?<entries>[^\]]*)\];')
+    if (-not $optAudioMatch.Success) {
+        throw "Service worker '$swPath' is missing a valid OPTIONAL_AUDIO_URLS array declaration."
+    }
+    [string[]]$swOptionalAudioEntries = @(
+        [regex]::Matches($optAudioMatch.Groups["entries"].Value, '"([^"]+)"') |
+        ForEach-Object { $_.Groups[1].Value }
+    )
+    [string[]]$expectedOptionalAudioEntries = @(
+        Get-ChildItem -LiteralPath $AssetsDir -File -Filter "*.ogg" |
+        ForEach-Object { "./$($_.Name)" }
+    )
+    [System.Array]::Sort($swOptionalAudioEntries, [System.StringComparer]::Ordinal)
+    [System.Array]::Sort($expectedOptionalAudioEntries, [System.StringComparer]::Ordinal)
+    if (($swOptionalAudioEntries -join "`n") -ne ($expectedOptionalAudioEntries -join "`n")) {
+        throw "Service worker OPTIONAL_AUDIO_URLS mismatch in '$swPath'.`n  Stamped: [$($swOptionalAudioEntries -join ', ')]`n  Staged:  [$($expectedOptionalAudioEntries -join ', ')]"
+    }
     $swHashMap = @{
         "sw.js"                = (Join-Path $repoRoot "game/web/sw.js")
         "index.html"           = (Join-Path $AssetsDir "index.html")
         "shell.css"            = (Join-Path $AssetsDir "shell.css")
         "shell.js"             = (Join-Path $AssetsDir "shell.js")
+        "shell_app.js"         = (Join-Path $AssetsDir "shell_app.js")
+        "shell_dom.js"         = (Join-Path $AssetsDir "shell_dom.js")
+        "shell_idbfs.js"       = (Join-Path $AssetsDir "shell_idbfs.js")
+        "shell_audio.js"       = (Join-Path $AssetsDir "shell_audio.js")
+        "shell_overlays.js"    = (Join-Path $AssetsDir "shell_overlays.js")
+        "shell_bridge.js"      = (Join-Path $AssetsDir "shell_bridge.js")
+        "shell_zip.js"         = (Join-Path $AssetsDir "shell_zip.js")
+        "shell_sw.js"          = (Join-Path $AssetsDir "shell_sw.js")
         "ManaClub.js"          = (Join-Path $AssetsDir "ManaClub.js")
         "ManaClub.wasm"        = (Join-Path $AssetsDir "ManaClub.wasm")
         "ManaClub.data"        = (Join-Path $AssetsDir "ManaClub.data")

@@ -2,10 +2,11 @@
 
 ManaClub's Emscripten (`wasm-release`) build produces a standalone PWA
 static bundle under `out/build/wasm-release/web-dist/manaclub/` (`index.html`,
-`shell.css`, `shell.js`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
-`manifest.webmanifest`, `sw.js`, `_headers`, `icon-192.png`, `icon-512.png`,
-`apple-touch-icon.png`, `NOTICE.txt`, `BUILD.json`, plus flat lazy-loaded mode
-BGM files: `duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, and
+`shell.css`, `shell.js` + flat ES modules `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`,
+`ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
+`sw.js`, `_headers`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`,
+`NOTICE.txt`, `BUILD.json`, plus flat lazy-loaded mode BGM files:
+`duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, and
 `victory_bgm.ogg`).
 
 It deploys as an assets-only Cloudflare Worker named `manaclub` using
@@ -37,13 +38,14 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 37
-decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 13 `ClubProp` lore
-props, 1 Champion `EmblemDef`), 9 boosters, 32 verified Duel Puzzles (10 easy,
-11 medium, 11 hard; 29 lethal, 3 survive), 5 quests, 5 bounties, 5 pack
-achievements, 1 recurring rival arc (3 stages), optional `tutorial.json` (14
-declarative hints, `tutorial_coach_rowan`, seed `1001`), 11 cosmetics, and 1
-curated 120-card singleton cube (`dusk_showcase_cube`)**.
+The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 46
+decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 8 NPCs with
+`ai_profile`/`ai_tells`, 13 `ClubProp` lore props, 1 Champion `EmblemDef`), 9
+boosters, 32 verified Duel Puzzles (10 easy, 11 medium, 11 hard; 29 lethal, 3
+survive), 5 quests, 5 bounties, 5 pack achievements, 1 recurring rival arc (3
+stages, all with `ai_profile`/`ai_tells`), optional `tutorial.json` (12
+declarative hints, `tutorial_coach_rowan`, seed `1001`), 13 cosmetics (2
+`quest_only`), and 1 curated 120-card singleton cube (`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads `/manifest.json`, `/active_pack.json`,
 `/fonts/*`, and `/packs/demo/*` under `/packs/` (with no other pack IDs and
@@ -72,8 +74,11 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
 
 ## PWA offline bundle, boot splash & shell resilience
 
-- **Externalized shell (`game/web/shell.{html,css,js}`):** zero inline scripts,
-  inline styles, or event-handler attributes.
+- **Externalized flat ES-module shell (`game/web/shell.{html,css,js}` +
+  `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`):** zero inline scripts,
+  inline styles, or event-handler attributes. Includes streaming `.zip` import
+  validation aligned with `game/zip_import.cpp` (strict lowercase extensions,
+  `200:1` ratio cap) and `webglcontextlost`/`webglcontextrestored` recovery UI.
 - **ARIA live narration & modal focus trap:** visually hidden `.sr-only`
   `#mc-aria-polite` (`role="status"`) and `#mc-aria-assertive` (`role="alert"`)
   regions updated via `window.ManaClubBridge.announce(text, assertive)`
@@ -129,25 +134,28 @@ Run the zero-dependency Node 22+ CDP test against
 ```powershell
 node tools/web_e2e_smoke.mjs            # fast smoke test
 node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal, zip-import UI & rotate checks
-node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 TitleState against desktop golden PNG
+node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
 ```
 
 - **Desktop golden regression harness (`game/golden_capture.*`):** non-null
   native builds register `ManaClubGoldenTests`, running
   `ManaClub --golden-check --golden-dir tests/golden` via
-  `Renderer::read_back_buffer()` across 7 checked-in frames in
+  `Renderer::read_back_buffer()` across **15 checked-in frames** in
   `tests/golden/manifest.json` (`title_288x512`, `duel_288x512`, `duel_288x640`,
   `duel_colorblind_288x512`, `duel_lcd_288x512`, `duel_lcd_576x1024` [2x scale],
-  `duel_crt_288x512`).
+  `duel_crt_288x512`, `starter_picker_288x512`, `club_overworld_288x512`,
+  `deck_builder_288x512`, `card_gallery_288x512`, `shop_288x512`,
+  `settings_288x512`, `puzzle_288x512`, `skirmish_288x512`).
   Default tolerances: `max_channel_diff <= 4`, `diff_pixel_ratio <= 0.025`,
   `mean_abs_error <= 1.5`. Flags: `--golden-check` (verify), `--golden-update`
   (regenerate PNGs and `manifest.json`; mutually exclusive with
   `--golden-check`), `--golden-dir <path>` (default `tests/golden`), and
   `--golden-report <file>`.
 - **Cross-backend WebGL2 golden comparison:** `web_e2e_smoke.mjs --golden
-  [--golden-dir <path>]` downsamples both the WebGL2 `288x512` `TitleState`
-  capture and `title_288x512.png` to `36x64` RGB grids, requiring non-blank
-  output, `mae <= 18.0`, `lumaCorr >= 0.85`, and `rgbCorr >= 0.85`.
+  [--golden-dir <path>]` compares **3 WebGL2 `288x512` frames** (`TitleState`,
+  `SettingsState`, and `StarterPickerState`) against their desktop golden PNGs
+  by downsampling to `36x64` RGB grids, requiring non-blank output,
+  `mae <= 18.0`, `lumaCorr >= 0.85`, and `rgbCorr >= 0.85`.
 - **Puzzle solvability CI gate (`ManaClubBalanceTool --mode puzzles`):**
   ```powershell
   out/build/x64-debug-null/ManaClubBalanceTool.exe --pack content/packs/demo --mode puzzles --puzzle-max-nodes 10000 --json --out out/puzzles.json
@@ -211,8 +219,10 @@ Useful flags: `-Build`, `-Preset <name>`, `-AssetsDir <path>`, `-DryRun`,
 - **`.github/workflows/ci.yml`** runs on pushes to `master` and pull requests
   with `headless-build-and-test`, `native-release-and-materials`,
   `wasm-build-and-e2e` (including CDP `--full-e2e`), and the
-  `sanitizers-asan-ubsan` matrix (Linux, macOS, Windows; Linux also builds and
-  runs `ManaClubParserFuzzer` under libFuzzer + ASan/UBSan). On same-repo pull
+  `sanitizers-asan-ubsan` matrix (Linux, macOS, Windows; Linux builds and runs
+  all 6 split seeded libFuzzer targets: `fuzz_deck_code`, `fuzz_match_replay`,
+  `fuzz_pack_loader`, `fuzz_resume_io`, `fuzz_save_io`, and `fuzz_zip_import`).
+  Also runs enforcing `manaclub_format_check` and `.clang-tidy` checks. On same-repo pull
   requests, `deploy-web-preview` validates the bundle via
   `deploy_web.ps1 -DryRun -SkipE2E`, uploads a non-production Worker Version
   tagged/aliased `pr-<number>` via `cf workers versions create`, and comments

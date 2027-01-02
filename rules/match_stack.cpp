@@ -2860,6 +2860,7 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 	const std::string src_card_id = perm->card_id;
 	const std::string src_name = def->name;
 	const KeywordFlags src_keywords = effective_keywords(state, *perm, catalog);
+	const bool src_transformed = perm->transformed;
 	if (ab.tap)
 	{
 		perm->tapped = true;
@@ -2975,7 +2976,7 @@ bool activate_ability(MatchState& state, const CardCatalog& catalog, int player,
 	item.ability_index = static_cast<int>(ability_index);
 	item.target_card_id = std::move(target_card_id);
 	item.source_keywords = src_keywords;
-	item.source_transformed = perm->transformed;
+	item.source_transformed = src_transformed;
 	state.stack.push_back(std::move(item));
 	state.consecutive_passes = 0;
 	state.priority_player = player;

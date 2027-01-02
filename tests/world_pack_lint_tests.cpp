@@ -2027,9 +2027,18 @@ TEST_CASE("M13: lint_pack and validate_pack cover moods, club mood_id, spire_bgm
 							 doctest::Contains("same exclusive_group_id"), std::runtime_error);
 
 		world::PackData cycle_pack = make_valid_pack();
-		world::QuestDef c1{"c1", "C1", "", "", 0, {world::PredicateMetric::wins, 1}};
-		world::QuestDef c2{"c2", "C2", "", "", 0, {world::PredicateMetric::wins, 1}};
-		world::QuestDef c3{"c3", "C3", "", "", 0, {world::PredicateMetric::wins, 1}};
+		world::QuestDef c1;
+		c1.id = "c1";
+		c1.title = "C1";
+		c1.objective = {world::PredicateMetric::wins, 1};
+		world::QuestDef c2;
+		c2.id = "c2";
+		c2.title = "C2";
+		c2.objective = {world::PredicateMetric::wins, 1};
+		world::QuestDef c3;
+		c3.id = "c3";
+		c3.title = "C3";
+		c3.objective = {world::PredicateMetric::wins, 1};
 		c1.prerequisite_quest_id = "c2";
 		c2.prerequisite_quest_id = "c3";
 		c3.prerequisite_quest_id = "c1";

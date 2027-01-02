@@ -1,6 +1,7 @@
 #include "world/localization.h"
 
 #include <array>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -63,10 +64,21 @@ namespace
 		{"ui.settings.rumble", "RUMBLE"},
 	}};
 
-	std::string_view lookup_map(const std::map<std::string, std::string>& map,
-								std::string_view key) noexcept
+	// Zero-allocation lookup when the map uses a transparent comparator (std::less<>), which
+	// std::map::find(std::string_view) requires. Maps still declared with std::less<std::string>
+	// fall back to a temporary key (no allocation for SSO-sized keys).
+	template <typename Map>
+	std::string_view lookup_map(const Map& map, std::string_view key) noexcept
 	{
-		const auto it = map.find(std::string(key));
+		typename Map::const_iterator it;
+		if constexpr (requires { typename Map::key_compare::is_transparent; })
+		{
+			it = map.find(key);
+		}
+		else
+		{
+			it = map.find(typename Map::key_type(key));
+		}
 		if (it != map.end() && !it->second.empty())
 		{
 			return it->second;
@@ -74,8 +86,9 @@ namespace
 		return {};
 	}
 
-	std::string_view lookup_or_fallback(const std::map<std::string, std::string>* map,
-										std::string_view key, std::string_view fallback) noexcept
+	template <typename Map>
+	std::string_view lookup_or_fallback(const Map* map, std::string_view key,
+										std::string_view fallback) noexcept
 	{
 		if (map != nullptr)
 		{

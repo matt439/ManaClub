@@ -250,9 +250,43 @@ namespace
 		}
 	}
 
+	bool npc_deck_legal_for_modifiers(const PackData& pack, const NpcDef& npc, bool use_rematch,
+									  rules::ModifierFlags modifiers)
+	{
+		const std::string& deck_id =
+			(use_rematch && !npc.rematch_deck_id.empty()) ? npc.rematch_deck_id : npc.deck_id;
+		const DeckDef* deck = find_deck(pack, deck_id);
+		return deck != nullptr && !deck->entries.empty() &&
+			   validate_deck_for_modifiers(deck->entries, pack, modifiers).legal;
+	}
+
+	// Keeps only candidates whose deck is legal under modifiers. The result may be empty (the
+	// caller then falls back to another role pool); keep_if_none_legal returns the original
+	// pool instead so a bracket can still be built when the whole roster is illegal.
+	std::vector<CandidateNpc> filter_pool_for_modifiers(const std::vector<CandidateNpc>& pool,
+														const PackData& pack, bool use_rematch,
+														rules::ModifierFlags modifiers,
+														bool keep_if_none_legal = false)
+	{
+		if (modifiers.empty())
+		{
+			return pool;
+		}
+		std::vector<CandidateNpc> legal;
+		for (const CandidateNpc& c : pool)
+		{
+			if (c.npc != nullptr && npc_deck_legal_for_modifiers(pack, *c.npc, use_rematch, modifiers))
+			{
+				legal.push_back(c);
+			}
+		}
+		return (legal.empty() && keep_if_none_legal) ? pool : legal;
+	}
+
 	std::vector<TournamentEntrant> build_8_entrants(const PackData& pack, const NpcPools& pools,
 													std::uint64_t& rng,
-													std::string_view loaner_deck_id = {})
+													std::string_view loaner_deck_id = {},
+													rules::ModifierFlags modifiers = {})
 	{
 		std::vector<TournamentEntrant> entrants;
 		entrants.reserve(static_cast<std::size_t>(tournament_entrant_count));
@@ -277,29 +311,37 @@ namespace
 		entrants.push_back(std::move(player));
 
 		std::vector<std::string> used;
-		std::vector<CandidateNpc> mid_pool = pools.members;
-		mid_pool.insert(mid_pool.end(), pools.leaders.begin(), pools.leaders.end());
-		const std::vector<CandidateNpc>& boss_pool =
-			pools.champions.empty() ? pools.leaders : pools.champions;
+		// Locked challenge modifiers are enforced on the AI side too: every opponent must field a
+		// deck that is legal under them (simulate_ai_match passes the same modifiers to the match).
+		const std::vector<CandidateNpc> members_pool =
+			filter_pool_for_modifiers(pools.members, pack, false, modifiers);
+		const std::vector<CandidateNpc> leaders_pool =
+			filter_pool_for_modifiers(pools.leaders, pack, false, modifiers);
+		const std::vector<CandidateNpc> all_pool =
+			filter_pool_for_modifiers(pools.all, pack, false, modifiers, true);
+		std::vector<CandidateNpc> mid_pool = members_pool;
+		mid_pool.insert(mid_pool.end(), leaders_pool.begin(), leaders_pool.end());
+		const std::vector<CandidateNpc> boss_pool = filter_pool_for_modifiers(
+			pools.champions.empty() ? pools.leaders : pools.champions, pack, true, modifiers);
 
 		for (int seat = 1; seat < tournament_entrant_count; ++seat)
 		{
 			CandidateNpc chosen{};
 			if (seat == 1)
 			{
-				chosen = pick_unique(pools.members, pools.all, used, rng);
+				chosen = pick_unique(members_pool, all_pool, used, rng);
 			}
 			else if (seat == 7)
 			{
-				chosen = pick_unique(boss_pool, pools.all, used, rng);
+				chosen = pick_unique(boss_pool, all_pool, used, rng);
 			}
 			else if (seat >= 5)
 			{
-				chosen = pick_unique(pools.leaders, pools.all, used, rng);
+				chosen = pick_unique(leaders_pool, all_pool, used, rng);
 			}
 			else
 			{
-				chosen = pick_unique(mid_pool, pools.all, used, rng);
+				chosen = pick_unique(mid_pool, all_pool, used, rng);
 			}
 
 			TournamentEntrant e;
@@ -691,7 +733,7 @@ namespace
 		}
 
 		std::uint64_t rng = seed;
-		bracket.entrants = build_8_entrants(pack, pools, rng, loaner_deck_id);
+		bracket.entrants = build_8_entrants(pack, pools, rng, loaner_deck_id, modifiers);
 
 		// 7 bracket nodes: 4 QF (0..3), 2 SF (4..5), 1 F (6).
 		bracket.bracket_matches.resize(7);
@@ -982,7 +1024,7 @@ TournamentBracket generate_swiss_league(const PackData& pack, std::uint64_t seed
 	}
 
 	std::uint64_t rng = seed;
-	bracket.entrants = build_8_entrants(pack, pools, rng);
+	bracket.entrants = build_8_entrants(pack, pools, rng, {}, modifiers);
 	append_swiss_round_pairings(bracket, 0);
 	return bracket;
 }

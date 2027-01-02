@@ -269,6 +269,7 @@ namespace manaclub::game
 		this->current_card_id_.clear();
 		runtime_state(this) = GalleryRuntimeState{};
 		this->last_reload_gen_ = this->session_->reload_generation();
+		this->search_index_.rebuild(this->session_->pack, this->last_reload_gen_);
 		this->last_large_text_mode_ = large_text_mode();
 		this->session_->stop_rumble();
 		this->refresh_view();
@@ -423,6 +424,7 @@ namespace manaclub::game
 			return;
 		}
 		this->last_reload_gen_ = this->session_->reload_generation();
+		this->search_index_.rebuild(this->session_->pack, this->last_reload_gen_);
 		this->refresh_view();
 		this->scrubbing_jump_bar_ = false;
 		const bool closed_filter_sheet = this->filter_sheet_.is_open();
@@ -607,37 +609,9 @@ namespace manaclub::game
 
 		const world::PackData& pack = this->session_->pack;
 		const world::CampaignSave& save = this->session_->save;
-		this->filtered_indices_.reserve(pack.cards.size());
-
-		for (std::size_t i = 0; i < pack.cards.size(); ++i)
-		{
-			const rules::CardDef& card = pack.cards[i];
-			if (card.is_token)
-			{
-				continue;
-			}
-			if (this->filter_.ownership != OwnershipFilter::all)
-			{
-				if (world::is_unlimited_land(card))
-				{
-					continue;
-				}
-				const int owned = world::owned_card_count(save, pack, card.id);
-				if (this->filter_.ownership == OwnershipFilter::owned && owned == 0)
-				{
-					continue;
-				}
-				if (this->filter_.ownership == OwnershipFilter::missing && owned > 0)
-				{
-					continue;
-				}
-			}
-			if (!card_matches_facets(card, this->filter_))
-			{
-				continue;
-			}
-			this->filtered_indices_.push_back(i);
-		}
+		this->search_index_.ensure_fresh(pack, this->session_->reload_generation());
+		this->filtered_indices_ = this->search_index_.query_indices(
+			pack, this->filter_, &save, false, true);
 
 		this->update_cached_card_text();
 		this->clamp_focus_zone();

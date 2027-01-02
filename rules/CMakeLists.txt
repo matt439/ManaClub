@@ -1,4 +1,5 @@
 add_library(ManaClubRules STATIC
+    compact_sort.cpp
     mana.cpp
     card.cpp
     catalog.cpp

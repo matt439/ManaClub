@@ -1,4 +1,5 @@
 #include "game/states/puzzle_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/input/gamepads.h"
@@ -352,7 +353,7 @@ namespace manaclub::game
 		// Stable grouping by difficulty when viewing All.
 		if (this->filter_ == PuzzleFilter::all)
 		{
-			std::stable_sort(
+			rules::compact_stable_sort(
 				this->filtered_indices_.begin(),
 				this->filtered_indices_.end(),
 				[&puzzles](std::size_t a_idx, std::size_t b_idx)

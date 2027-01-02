@@ -1,0 +1,70 @@
+#pragma once
+
+#include "rules/events.h"
+#include "rules/match.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace manaclub::game
+{
+	struct DuelFeedbackSignals
+	{
+		bool has_lifelink_gain = false;
+		bool has_counter_spell = false;
+		bool has_bounce = false;
+		bool has_trigger_queued = false;
+		bool has_shield_prevent = false;
+		bool has_exile_replacement = false;
+		bool has_saga_chapter = false;
+		bool has_match_ended = false;
+		std::vector<rules::MatchEvent> new_events;
+
+		bool any_signal() const noexcept
+		{
+			return this->has_lifelink_gain ||
+				this->has_counter_spell ||
+				this->has_bounce ||
+				this->has_trigger_queued ||
+				this->has_shield_prevent ||
+				this->has_exile_replacement ||
+				this->has_saga_chapter ||
+				this->has_match_ended ||
+				!this->new_events.empty();
+		}
+	};
+
+	class DuelFeedbackObserver
+	{
+	public:
+		void reset() noexcept;
+		void reset(const rules::MatchState& match);
+
+		DuelFeedbackSignals consume(const rules::MatchState& match);
+
+		std::uint64_t last_event_seq() const noexcept { return this->last_event_seq_; }
+
+		// Returns true when `log_index` in `match.action_log` was appended
+		// alongside a typed `trigger_queued` event (zero English scraping).
+		bool has_trigger_event_for_log_highlight(std::size_t log_index) const noexcept;
+
+		// Pure typed query over `match.events` for trigger activity in a turn/phase.
+		static bool has_trigger_event_for_turn_phase(
+			const rules::MatchState& match,
+			int turn_number,
+			rules::Phase phase) noexcept;
+
+		// Pure typed query over `match.events` for a specific source permanent.
+		static bool has_trigger_event_for_permanent(
+			const rules::MatchState& match,
+			int source_permanent_id) noexcept;
+
+	private:
+		void sync_log_cursor(const rules::MatchState& match, bool mark_new_as_trigger);
+
+		std::uint64_t last_event_seq_ = 0;
+		std::vector<std::uint64_t> last_log_hashes_;
+		std::vector<std::uint8_t> log_trigger_flags_;
+	};
+}

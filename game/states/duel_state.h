@@ -5,11 +5,13 @@
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
 #include "game/card_renderer.h"
+#include "game/duel_feedback_observer.h"
 #include "game/duel_hud.h"
 #include "game/duel_layout.h"
 #include "game/duel_modals.h"
 #include "game/duel_target_flow.h"
 #include "game/duel_vfx.h"
+#include "game/duel_view_model.h"
 #include "game/game_session.h"
 #include "game/resume_io.h"
 #include "game/screen_transition.h"
@@ -34,215 +36,6 @@
 
 namespace manaclub::game
 {
-	struct DuelBoardSlotItem
-	{
-		bool is_token_stack = false;
-		std::string card_id;
-		std::vector<int> instance_ids;
-		labrador::RectangleF rect;
-	};
-
-	struct DuelCombatTradeBadge
-	{
-		int perm_id = 0;
-		std::string label;
-		bool is_danger = false;
-		bool is_trade = false;
-		bool is_good = false;
-		bool is_trample = false;
-		bool self_dies = false;
-		bool opp_dies = false;
-		int trample_damage = 0;
-		bool has_double_strike = false;
-	};
-
-	struct DuelUnblockedFaceTag
-	{
-		int perm_id = 0;
-		int damage = 0;
-		bool has_double_strike = false;
-		bool is_trample = false;
-	};
-
-	struct DuelLiveLinkArrow
-	{
-		labrador::Vector2F from{};
-		labrador::Vector2F to{};
-		bool is_stack = false;
-		bool is_harmful = false;
-		bool is_top_stack = true;
-		bool is_secondary = false;
-	};
-
-	struct DuelBlockerOrderBadge
-	{
-		int perm_id = 0;
-		int order_rank = 1;
-	};
-
-	struct DuelArrowGroup
-	{
-		bool player_blocking = true;
-		int src_idx = 0;
-		int dst_idx = 0;
-		int count = 0;
-	};
-
-	struct DuelCachedHandItem
-	{
-		std::size_t hand_index = 0;
-		labrador::RectangleF rect;
-		bool playable = false;
-		bool can_cycle = false;
-		bool foiled = false;
-	};
-
-	struct DuelCachedSlotData
-	{
-		DuelBoardSlotItem slot;
-		int representative_perm_id = -1;
-		int attached_count = 0;
-		TokenStackVisual token_visual;
-		bool is_target = false;
-		bool is_can_attack = false;
-		bool is_selected_blocker = false;
-		bool is_attacking = false;
-		bool is_blocking = false;
-		bool is_selected_stack = false;
-		bool is_primary_fight = false;
-		bool is_sac_candidate = false;
-		bool has_activatable_ability = false;
-		bool foiled = false;
-		std::string stack_summary;
-		std::string ward_label;
-	};
-
-	struct DuelCachedSupportRow
-	{
-		int perm_id = 0;
-		std::vector<int> instance_ids;
-		bool is_token_stack = false;
-		int ready_count = 0;
-		int tapped_count = 0;
-		std::string tag;
-		std::string status;
-		std::string right_label;
-		bool is_saga = false;
-		bool can_activate = false;
-		bool can_equip_any = false;
-	};
-
-	struct DuelViewCache
-	{
-		bool valid = false;
-		std::uint64_t state_hash = 0;
-
-		DuelLayoutRects layout{};
-		std::vector<labrador::RectangleF> opp_slot_frames;
-		std::vector<labrador::RectangleF> plr_slot_frames;
-		std::vector<DuelCachedSlotData> opp_slots;
-		std::vector<DuelCachedSlotData> plr_slots;
-		std::vector<DuelCachedHandItem> hand_items;
-		std::vector<DuelLandBadge> opp_lands;
-		std::vector<DuelLandBadge> plr_lands;
-		std::vector<rules::Target> legal_targets;
-		std::vector<rules::BlockAssignment> preview_blocks;
-		std::vector<DuelCombatTradeBadge> trade_badges;
-		std::vector<DuelArrowGroup> arrow_groups;
-		std::vector<DuelUnblockedFaceTag> face_tags;
-		std::vector<DuelLiveLinkArrow> live_links;
-		std::vector<DuelBlockerOrderBadge> blocker_order_badges;
-
-		DuelLandTotals opp_land_totals{};
-		DuelLandTotals plr_land_totals{};
-		bool can_undo_safe = false;
-		std::optional<rules::UndoActionKind> undo_kind;
-		std::optional<rules::ManaColor> undo_refund_color;
-		int projected_opp_delta = 0;
-		int projected_plr_delta = 0;
-		int projected_opp_life = 20;
-		int projected_plr_life = 20;
-		bool projected_opp_lethal = false;
-		bool projected_plr_lethal = false;
-		rules::CastBlockReason selected_cast_block_reason = rules::CastBlockReason::none;
-		std::string selected_shortfall_label;
-		std::array<bool, rules::mana_color_count> shortfall_pulse_colors{};
-		std::string ctrl_label = "AUTO";
-		bool ctrl_active = false;
-		bool ctrl_accent = false;
-		std::string puzzle_hint_label;
-		std::string coach_hint;
-		bool has_playmat_cosmetic = false;
-		labrador::Colour playmat_primary{};
-		labrador::Colour playmat_secondary{};
-		labrador::Colour playmat_accent{};
-
-		std::vector<int> player_support_ids;
-		std::vector<int> opp_support_ids;
-		int player_support_count = 0;
-		int opp_support_count = 0;
-		std::vector<DuelCachedSupportRow> player_support_rows;
-		std::vector<DuelCachedSupportRow> opp_support_rows;
-		std::vector<bool> player_gy_can_flashback;
-		std::vector<std::string> stack_target_lines;
-		std::vector<std::string> wrapped_log_lines;
-		std::vector<std::string> wrapped_log_source;
-		float wrapped_log_camera_scale = 0.0f;
-		bool wrapped_log_large_text = false;
-
-		TargetPromptInfo prompt{};
-		std::string status_line;
-		bool status_accent = false;
-		bool status_danger = false;
-		bool is_targeting = false;
-		bool is_drag_targeting = false;
-		bool human_needs_trigger = false;
-		bool human_needs_sac = false;
-		bool human_needs_discard = false;
-		bool human_needs_fetch = false;
-		bool human_needs_scry = false;
-		bool has_flashback = false;
-		bool opp_is_legal_target = false;
-		bool plr_is_legal_target = false;
-		bool support_targeting_equip = false;
-		bool primary_confirm_active = false;
-		std::string modifier_short_tag;
-		int opp_emblem_count = 0;
-		int plr_emblem_count = 0;
-		std::vector<std::pair<std::string, std::string>> active_mode_rows;
-		std::vector<RulesHelpRow> active_mode_row_views;
-		std::vector<bool> mulligan_hand_foiled;
-		bool inspector_foiled = false;
-
-		std::vector<bool> modal_option_legal;
-		std::string x_cost_line;
-		std::size_t x_preview_land_count = 0;
-		std::string scry_wrapped_rules;
-		std::string scry_card_id;
-		float scry_camera_scale = 0.0f;
-		bool scry_large_text = false;
-
-		std::string tutorial_hint;
-		std::string puzzle_diff_label;
-		int puzzle_turns_left = 0;
-		bool puzzle_is_survive = false;
-
-		std::string primary_label;
-		bool primary_enabled = false;
-		bool primary_accent = false;
-		bool primary_small_font = false;
-		bool left_visible = false;
-		std::string left_label;
-		bool left_enabled = false;
-		bool left_active = false;
-		bool mid_visible = false;
-		std::string mid_label;
-		bool mid_enabled = false;
-		bool mid_active = false;
-		bool mid_accent = false;
-		bool use_cycle_widths = false;
-	};
-
 	class DuelState final : public labrador::State
 	{
 	public:
@@ -328,6 +121,8 @@ namespace manaclub::game
 		void on_window_size_changed(int width, int height) override;
 
 	private:
+		friend struct DuelModalDispatch;
+
 		struct PermAnim
 		{
 			int instance_id = 0;
@@ -503,8 +298,12 @@ namespace manaclub::game
 		std::vector<rules::BlockAssignment> filter_illegal_menace_single_blocks(
 			const std::vector<rules::BlockAssignment>& blocks) const;
 		void mark_view_cache_dirty() noexcept { this->view_cache_dirty_ = true; }
+		DuelViewBuildInput make_view_build_input(
+			const labrador::RenderResources* resources,
+			bool sync_wrapped_log,
+			bool compute_coach,
+			std::string_view precomputed_coach) const noexcept;
 		std::uint64_t compute_view_cache_hash() const noexcept;
-		void sync_wrapped_log_cache(const labrador::RenderResources& resources);
 		void refresh_view_cache();
 		void request_duel_bgm();
 		void start_match(std::uint64_t seed);
@@ -551,7 +350,8 @@ namespace manaclub::game
 		void sync_pending_blocker_order();
 		void push_puzzle_undo_snapshot();
 		bool pop_puzzle_undo_snapshot();
-		std::string compute_coach_hint() const;
+		bool coach_hint_cache_dirty() noexcept;
+		void record_coach_hint_cache();
 		int human_seat() const noexcept { return (this->seat_is_ai_[0] && !this->seat_is_ai_[1]) ? 1 : 0; }
 		int opp_seat() const noexcept { return 1 - this->human_seat(); }
 		std::size_t human_seat_idx() const noexcept { return static_cast<std::size_t>(this->human_seat()); }
@@ -575,6 +375,11 @@ namespace manaclub::game
 		}
 		void update_foil_tilt(float dt, const PointerSnapshot& ptr, const UiInputSnapshot& ui);
 		bool handle_spectator_tap(const labrador::Vector2F& pos);
+		bool zone_viewer_is_exile() const noexcept;
+		bool is_ability_picker_open() const noexcept { return this->modals_.ability_picker() != nullptr; }
+		int ability_picker_perm_id() const noexcept;
+		std::size_t ability_picker_count() const noexcept;
+		bool show_graveyard_exile_view() const noexcept;
 		std::string describe_focus_for_aria() const;
 		void announce_aria_if_needed(bool nav_moved);
 		void announce_modal_state_if_changed();
@@ -606,7 +411,6 @@ namespace manaclub::game
 		bool open_ability_picker(int perm_id, std::vector<std::size_t> indices);
 		void close_ability_picker() noexcept;
 		bool activate_or_pick_ability(int perm_id);
-		void handle_ability_picker_tap(const labrador::Vector2F& pos);
 		void apply_ability_picker_action(const PagedListAction& action);
 		bool primary_action_has_playable_land() const noexcept;
 		int incoming_unblocked_damage() const noexcept;
@@ -660,11 +464,6 @@ namespace manaclub::game
 		labrador::Colour flight_colour_for_card(const std::string& card_id) const noexcept;
 		std::string flight_label_for_card(const std::string& card_id) const;
 		void handle_mulligan_tap(const labrador::Vector2F& pos);
-		void handle_stack_popup_tap(const labrador::Vector2F& pos);
-		void handle_stack_picker_tap(const labrador::Vector2F& pos);
-		void handle_graveyard_tap(const labrador::Vector2F& pos);
-		void handle_support_tap(const labrador::Vector2F& pos);
-		void handle_log_tap(const labrador::Vector2F& pos);
 		void handle_menu_tap(const labrador::Vector2F& pos);
 		void handle_result_tap(const labrador::Vector2F& pos);
 		bool handle_puzzle_hud_tap(const labrador::Vector2F& pos);
@@ -682,9 +481,7 @@ namespace manaclub::game
 		bool ai_needs_trigger_target() const noexcept;
 		bool try_tap_or_activate_mana_badge(const DuelLandBadge& badge);
 		std::vector<int> support_perm_ids_for(int controller) const;
-		int attached_count_for(int perm_id) const noexcept;
 		std::string format_attached_summary(int perm_id) const;
-		std::string format_stack_target_line(const rules::StackItem& item) const;
 
 		std::vector<CardLayoutItem> compute_hand_layout() const;
 		std::vector<labrador::RectangleF> compute_slot_frames(float y) const;
@@ -696,9 +493,6 @@ namespace manaclub::game
 		std::vector<int> eligible_stack_attackers(const std::string& card_id) const;
 		void adjust_attacker_stack(const std::string& card_id, int delta, bool toggle_all);
 		std::vector<DuelLandBadge> compute_land_badges(int controller, const DuelLayoutRects& layout) const;
-		std::vector<CombatTradeBadge> compute_combat_trade_badges(
-			const std::vector<rules::BlockAssignment>& active_blocks) const;
-		std::string primary_button_label() const;
 		bool primary_button_enabled() const;
 
 		std::shared_ptr<GameSession> session_;
@@ -774,7 +568,6 @@ namespace manaclub::game
 		std::vector<rules::BlockAssignment> pending_blocks_;
 		std::vector<int> pending_blocker_order_;
 		int pending_order_attacker_id_ = -1;
-		bool zone_viewer_show_exile_ = false;
 		std::optional<rules::ManaColor> pending_land_tap_color_;
 		float inspector_scroll_ = 0.0f;
 		bool inspector_show_reminders_ = true;
@@ -797,9 +590,6 @@ namespace manaclub::game
 		std::string cached_coach_hint_;
 
 		DuelModalHost modals_;
-		int ability_picker_perm_id_ = -1;
-		std::vector<std::size_t> ability_picker_indices_;
-		PagedListModalState ability_picker_list_{};
 		bool primary_confirm_armed_ = false;
 		float primary_confirm_timer_ = 0.0f;
 		float primary_confirm_debounce_timer_ = 0.0f;
@@ -871,11 +661,10 @@ namespace manaclub::game
 		std::vector<PermAnim> perm_flashes_;
 		std::vector<PermAnim> perm_pop_ins_;
 		std::vector<PermAnim> trigger_pulses_;
+		DuelFeedbackObserver feedback_observer_;
 		std::vector<StackItemSnapshot> last_stack_items_;
 		std::vector<int> last_attackers_;
 		std::vector<rules::BlockAssignment> last_blocks_;
-		std::size_t last_action_log_size_ = 0;
-		std::vector<std::string> last_action_log_entries_;
 
 		bool result_recorded_ = false;
 		bool match_conceded_ = false;

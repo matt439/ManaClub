@@ -1,4 +1,5 @@
 #include "game/pack_loader.h"
+#include "rules/compact_sort.h"
 
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
@@ -863,7 +864,7 @@ namespace manaclub::game
 			scan_packs_root(root_entry, seen_ids, packs);
 		}
 
-		std::sort(packs.begin(), packs.end(),
+		rules::compact_sort(packs.begin(), packs.end(),
 			[](const StagedPackInfo& a, const StagedPackInfo& b)
 			{
 				if (a.id != b.id)

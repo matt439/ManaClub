@@ -4,8 +4,8 @@
 #include "engine/render/camera.h"
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
+#include "game/card_filter_sheet.h"
 #include "game/game_session.h"
-#include "game/states/deck_builder_state.h"
 #include "game/ui_theme.h"
 #include "world/campaign.h"
 #include "world/limited.h"
@@ -229,6 +229,7 @@ namespace manaclub::game
 		DeckSortMode sort_mode_ = DeckSortMode::mana_cost;
 		CardFilterState filter_{};
 		CardFilterSheet filter_sheet_;
+		CardSearchIndex search_index_;
 		std::size_t deck_page_ = 0;
 		world::LimitedDeckValidationResult validation_;
 		world::DeckStats deck_stats_;

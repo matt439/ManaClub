@@ -1,4 +1,5 @@
 #include "world/campaign.h"
+#include "rules/compact_sort.h"
 
 #include <algorithm>
 #include <cmath>
@@ -3098,7 +3099,7 @@ namespace manaclub::world
 				used[entry.card_id] += entry.count;
 			}
 		}
-		std::sort(
+		rules::compact_sort(
 			weak_non_lands.begin(),
 			weak_non_lands.end(),
 			[](const auto& a, const auto& b)
@@ -3177,7 +3178,7 @@ namespace manaclub::world
 			}
 		}
 
-		std::sort(
+		rules::compact_sort(
 			upgrade_candidates.begin(),
 			upgrade_candidates.end(),
 			[](const auto& a, const auto& b)
@@ -3201,7 +3202,7 @@ namespace manaclub::world
 			++weak_idx;
 		}
 
-		std::sort(
+		rules::compact_sort(
 			suggestions.begin(),
 			suggestions.end(),
 			[](const DeckUpgradeSuggestion& a, const DeckUpgradeSuggestion& b)

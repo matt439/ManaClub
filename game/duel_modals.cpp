@@ -26,6 +26,7 @@ namespace manaclub::game
 			{
 			case DuelModalKind::stack_popup:
 			case DuelModalKind::stack_picker:
+			case DuelModalKind::ability_picker:
 			case DuelModalKind::graveyard:
 			case DuelModalKind::support:
 			case DuelModalKind::log:
@@ -43,6 +44,7 @@ namespace manaclub::game
 		{
 			if (std::holds_alternative<StackPopupModalData>(payload)) return DuelModalKind::stack_popup;
 			if (std::holds_alternative<StackPickerModalData>(payload)) return DuelModalKind::stack_picker;
+			if (std::holds_alternative<AbilityPickerModalData>(payload)) return DuelModalKind::ability_picker;
 			if (std::holds_alternative<GraveyardModalData>(payload)) return DuelModalKind::graveyard;
 			if (std::holds_alternative<SupportModalData>(payload)) return DuelModalKind::support;
 			if (std::holds_alternative<LogModalData>(payload)) return DuelModalKind::log;
@@ -1598,9 +1600,22 @@ namespace manaclub::game
 		return std::get<StackPickerModalData>(this->stack_.back());
 	}
 
-	GraveyardModalData& DuelModalHost::open_graveyard(int owner)
+	AbilityPickerModalData& DuelModalHost::open_ability_picker(
+		int perm_id,
+		std::vector<std::size_t> indices)
+	{
+		AbilityPickerModalData data;
+		data.perm_id = perm_id;
+		data.indices = std::move(indices);
+		data.list.focus = PagedListFocus::row;
+		this->push_or_replace_utility(std::move(data));
+		return std::get<AbilityPickerModalData>(this->stack_.back());
+	}
+
+	GraveyardModalData& DuelModalHost::open_graveyard(int owner, bool show_exile)
 	{
 		GraveyardModalData data;
+		data.show_exile = show_exile;
 		data.list.owner = owner;
 		data.list.focus = PagedListFocus::row;
 		this->push_or_replace_utility(std::move(data));

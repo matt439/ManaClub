@@ -1,4 +1,5 @@
 #include "game/pack_assets.h"
+#include "rules/compact_sort.h"
 
 #include "engine/app/content_root.h"
 #include "engine/assets/asset_manifest.h"
@@ -446,7 +447,7 @@ namespace manaclub::game
 
 	void PackAssets::FlatFrameCache::finalize()
 	{
-		std::stable_sort(
+		rules::compact_stable_sort(
 			this->entries_.begin(),
 			this->entries_.end(),
 			[](const Entry& a, const Entry& b) noexcept
@@ -514,7 +515,7 @@ namespace manaclub::game
 
 	void PackAssets::FlatMusicCache::finalize()
 	{
-		std::stable_sort(
+		rules::compact_stable_sort(
 			this->entries_.begin(),
 			this->entries_.end(),
 			[](const Entry& a, const Entry& b) noexcept

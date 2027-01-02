@@ -55,6 +55,9 @@ add_library(ManaClubCore STATIC
     duel_hud.cpp
     duel_modals.cpp
     duel_target_flow.cpp
+    duel_feedback_observer.cpp
+    duel_view_model.cpp
+    card_filter_sheet.cpp
     post_duel_routing.cpp
     screen_transition.cpp
 )
@@ -224,30 +227,81 @@ else()
     set(MANACLUB_EFFECTIVE_CONTENT_DEPENDS "${MANACLUB_STAGED_CONTENT_DIR}/.stage.stamp")
 endif()
 
+add_library(ManaClubStates STATIC
+    platform_transfer.cpp
+    post_fx.cpp
+    game_session.cpp
+    states/title_state.cpp
+    states/pack_select_state.cpp
+    states/starter_picker_state.cpp
+    states/club_hall_state.cpp
+    states/club_overworld_state.cpp
+    states/shop_state.cpp
+    states/booster_open_state.cpp
+    states/deck_builder_state.cpp
+    states/settings_state.cpp
+    states/victory_state.cpp
+    states/card_gallery_state.cpp
+    states/tournament_state.cpp
+    states/limited_state.cpp
+    states/puzzle_state.cpp
+    states/profile_state.cpp
+    states/bounty_board_state.cpp
+    states/skirmish_state.cpp
+    states/duel_state.cpp
+)
+target_include_directories(ManaClubStates PUBLIC
+    "${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(ManaClubStates
+    PUBLIC
+        ManaClubCore
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        LabradorEngine
+        labrador_settings
+    PRIVATE
+        labrador_strict_warnings
+)
+if(MANACLUB_ENABLE_PCH AND NOT MANACLUB_CLANG_TIDY_CMD)
+    target_precompile_headers(ManaClubStates PRIVATE
+        <algorithm>
+        <memory>
+        <string>
+        <vector>
+        <engine/render/render_resources.h>
+        <engine/render/renderer.h>
+    )
+endif()
+if(COMMAND manaclub_enable_clang_tidy)
+    manaclub_enable_clang_tidy(ManaClubStates)
+endif()
+if(WIN32 AND NOT EMSCRIPTEN)
+    target_link_libraries(ManaClubStates PRIVATE comdlg32)
+elseif(NOT WIN32 AND NOT EMSCRIPTEN)
+    # Explicitly link SDL3::SDL3 when an SDL3 backend is active on POSIX
+    # because platform_transfer.cpp uses SDL3 clipboard APIs and LabradorEngine
+    # links SDL3::SDL3 PRIVATE.
+    if(LABRADOR_AUDIO_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_INPUT_BACKEND STREQUAL "sdl3" OR
+       LABRADOR_WINDOW_BACKEND STREQUAL "sdl3")
+        if(NOT TARGET SDL3::SDL3)
+            if(COMMAND labrador_find_package)
+                labrador_find_package(SDL3 PORT sdl3)
+            else()
+                find_package(SDL3 CONFIG REQUIRED)
+            endif()
+        endif()
+        target_link_libraries(ManaClubStates PRIVATE SDL3::SDL3)
+        target_compile_definitions(ManaClubStates PRIVATE MANACLUB_HAS_SDL3_CLIPBOARD=1)
+    endif()
+endif()
+labrador_add_material(ManaClubStates handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
+
 labrador_add_game(ManaClub
     SOURCES
-        platform_transfer.cpp
         golden_capture.cpp
-        post_fx.cpp
-        game_session.cpp
-        states/title_state.cpp
-        states/pack_select_state.cpp
-        states/starter_picker_state.cpp
-        states/club_hall_state.cpp
-        states/club_overworld_state.cpp
-        states/shop_state.cpp
-        states/booster_open_state.cpp
-        states/deck_builder_state.cpp
-        states/settings_state.cpp
-        states/victory_state.cpp
-        states/card_gallery_state.cpp
-        states/tournament_state.cpp
-        states/limited_state.cpp
-        states/puzzle_state.cpp
-        states/profile_state.cpp
-        states/bounty_board_state.cpp
-        states/skirmish_state.cpp
-        states/duel_state.cpp
     NATIVE_MAIN main.cpp
     WEB_SHELL web/shell.html
     ICON_FILE icons/manaclub.ico
@@ -255,10 +309,7 @@ labrador_add_game(ManaClub
     WEB_PRELOAD_DIR "${MANACLUB_EFFECTIVE_WEB_PRELOAD_DIR}"
     CONTENT_DEPENDS "${MANACLUB_EFFECTIVE_CONTENT_DEPENDS}"
     LIBRARIES
-        ManaClubCore
-        ManaClubPackLoader
-        ManaClubWorld
-        ManaClubRules
+        ManaClubStates
         labrador_strict_warnings
     INCLUDE_DIRS "${CMAKE_SOURCE_DIR}"
     WEB_IDBFS_SAVES
@@ -361,29 +412,6 @@ endif()
 if(NOT EMSCRIPTEN AND TARGET ManaClub)
     target_link_libraries(ManaClub PRIVATE lodepng)
 endif()
-
-if(WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
-    target_link_libraries(ManaClub PRIVATE comdlg32)
-elseif(NOT WIN32 AND NOT EMSCRIPTEN AND TARGET ManaClub)
-    # Explicitly link SDL3::SDL3 when an SDL3 backend is active on POSIX
-    # because platform_transfer.cpp uses SDL3 clipboard APIs and LabradorEngine
-    # links SDL3::SDL3 PRIVATE.
-    if(LABRADOR_AUDIO_BACKEND STREQUAL "sdl3" OR
-       LABRADOR_INPUT_BACKEND STREQUAL "sdl3" OR
-       LABRADOR_WINDOW_BACKEND STREQUAL "sdl3")
-        if(NOT TARGET SDL3::SDL3)
-            if(COMMAND labrador_find_package)
-                labrador_find_package(SDL3 PORT sdl3)
-            else()
-                find_package(SDL3 CONFIG REQUIRED)
-            endif()
-        endif()
-        target_link_libraries(ManaClub PRIVATE SDL3::SDL3)
-        target_compile_definitions(ManaClub PRIVATE MANACLUB_HAS_SDL3_CLIPBOARD=1)
-    endif()
-endif()
-
-labrador_add_material(ManaClub handheld_lcd SOURCE shaders/handheld_lcd.hlsl)
 
 if(TARGET ManaClub_content)
     add_dependencies(ManaClub_content manaclub_stage_content)

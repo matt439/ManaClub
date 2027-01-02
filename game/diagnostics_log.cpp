@@ -1,4 +1,5 @@
 #include "game/diagnostics_log.h"
+#include "rules/compact_sort.h"
 
 #include "engine/app/content_root.h"
 #include "engine/core/diagnostic.h"
@@ -645,7 +646,7 @@ namespace manaclub::game
 			catch (...)
 			{
 			}
-			std::stable_sort(
+			rules::compact_stable_sort(
 				rules.begin(),
 				rules.end(),
 				[](const RedactionRule& a, const RedactionRule& b) noexcept

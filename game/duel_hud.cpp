@@ -331,38 +331,32 @@ namespace manaclub::game
 		return labrador::RectangleF(area_left, 0.0f, std::max(0.0f, area_right - area_left), 0.0f);
 	}
 
-	DuelLandTotals compute_duel_land_totals(
-		const rules::MatchState& match,
-		const rules::CardCatalog& catalog,
-		int controller) noexcept
+	namespace
 	{
-		const rules::ManaSourceTotals totals =
-			rules::compute_mana_source_totals(match, catalog, controller);
-		return DuelLandTotals{
-			totals.open_sources,
-			totals.total_sources,
-			totals.has_any_dual,
-			totals.non_land_open,
-			totals.non_land_total,
-			totals.open_colorless,
-			totals.total_colorless,
-		};
-	}
-
-	std::vector<DuelLandBadge> compute_duel_land_badges(
-		const rules::MatchState& match,
-		const rules::CardCatalog& catalog,
-		int controller,
-		int human_player,
-		const DuelLayoutRects& layout,
-		std::span<const int> auto_tap_preview)
-	{
-		const bool is_human = (controller == human_player);
-		const rules::ManaSourceTotals totals =
-			rules::compute_mana_source_totals(match, catalog, controller);
-		std::array<int, rules::mana_color_count> preview_colored{};
-		if (is_human && !auto_tap_preview.empty())
+		DuelLandTotals to_duel_land_totals(const rules::ManaSourceTotals& totals) noexcept
 		{
+			return DuelLandTotals{
+				totals.open_sources,
+				totals.total_sources,
+				totals.has_any_dual,
+				totals.non_land_open,
+				totals.non_land_total,
+				totals.open_colorless,
+				totals.total_colorless,
+			};
+		}
+
+		std::array<int, rules::mana_color_count> compute_preview_colored(
+			const rules::MatchState& match,
+			const rules::CardCatalog& catalog,
+			int controller,
+			std::span<const int> auto_tap_preview)
+		{
+			std::array<int, rules::mana_color_count> preview_colored{};
+			if (auto_tap_preview.empty())
+			{
+				return preview_colored;
+			}
 			for (const rules::Permanent& perm : match.battlefield)
 			{
 				if (perm.controller != controller ||
@@ -380,66 +374,130 @@ namespace manaclub::game
 					++preview_colored[rules::color_index(mc)];
 				}
 			}
+			return preview_colored;
 		}
 
-		std::size_t badge_count = 0;
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+		std::vector<DuelLandBadge> build_duel_land_badges(
+			const rules::ManaSourceTotals& totals,
+			const std::array<int, rules::mana_color_count>& preview_colored,
+			bool is_human,
+			const DuelLayoutRects* layout)
 		{
-			if (totals.total_colored[c] > 0)
+			std::size_t badge_count = 0;
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (totals.total_colored[c] > 0)
+				{
+					++badge_count;
+				}
+			}
+			if (totals.total_colorless > 0)
 			{
 				++badge_count;
 			}
-		}
-		if (totals.total_colorless > 0)
-		{
-			++badge_count;
-		}
 
-		std::vector<DuelLandBadge> badges;
-		badges.reserve(badge_count);
-		const float badge_w = is_human
-			? (badge_count >= 5u ? 24.0f : 32.0f)
-			: (badge_count >= 6u ? 20.0f : 24.0f);
-		const float badge_h = is_human ? 26.0f : 20.0f;
-		const float gap = is_human ? min_touch_target_gap : 1.0f;
-		const float y = is_human ? layout.player_land_y : layout.opp_land_y;
-		float x = is_human ? 6.0f : 156.0f;
-		for (std::size_t c = 0; c < rules::mana_color_count; ++c)
-		{
-			if (totals.total_colored[c] <= 0)
+			std::vector<DuelLandBadge> badges;
+			badges.reserve(badge_count);
+			const float badge_w = (layout != nullptr)
+				? (is_human
+					? (badge_count >= 5u ? 24.0f : 32.0f)
+					: (badge_count >= 6u ? 20.0f : 24.0f))
+				: 0.0f;
+			const float badge_h = (layout != nullptr) ? (is_human ? 26.0f : 20.0f) : 0.0f;
+			const float gap = (layout != nullptr) ? (is_human ? min_touch_target_gap : 1.0f) : 0.0f;
+			const float y = (layout != nullptr) ? (is_human ? layout->player_land_y : layout->opp_land_y) : 0.0f;
+			float x = (layout != nullptr) ? (is_human ? 6.0f : 156.0f) : 0.0f;
+
+			auto next_rect = [&]() noexcept
 			{
-				continue;
+				if (layout == nullptr)
+				{
+					return labrador::RectangleF{};
+				}
+				const labrador::RectangleF raw_rect(x, y, badge_w, badge_h);
+				x += badge_w + gap;
+				return mirror_rect_x(raw_rect, layout->left_handed);
+			};
+
+			for (std::size_t c = 0; c < rules::mana_color_count; ++c)
+			{
+				if (totals.total_colored[c] <= 0)
+				{
+					continue;
+				}
+				badges.push_back(DuelLandBadge{
+					static_cast<rules::ManaColor>(c),
+					next_rect(),
+					totals.total_colored[c],
+					totals.open_colored[c],
+					preview_colored[c],
+					totals.has_dual[c],
+					false,
+					false,
+					totals.has_non_land[c],
+				});
 			}
-			const labrador::RectangleF raw_rect(x, y, badge_w, badge_h);
-			badges.push_back(DuelLandBadge{
-				static_cast<rules::ManaColor>(c),
-				mirror_rect_x(raw_rect, layout.left_handed),
-				totals.total_colored[c],
-				totals.open_colored[c],
-				preview_colored[c],
-				totals.has_dual[c],
-				false,
-				false,
-				totals.has_non_land[c],
-			});
-			x += badge_w + gap;
+			if (totals.total_colorless > 0)
+			{
+				badges.push_back(DuelLandBadge{
+					rules::ManaColor::white,
+					next_rect(),
+					totals.total_colorless,
+					totals.open_colorless,
+					0,
+					totals.colorless_has_dual,
+					false,
+					true,
+					totals.colorless_has_non_land,
+				});
+			}
+			return badges;
 		}
-		if (totals.total_colorless > 0)
-		{
-			const labrador::RectangleF raw_rect(x, y, badge_w, badge_h);
-			badges.push_back(DuelLandBadge{
-				rules::ManaColor::white,
-				mirror_rect_x(raw_rect, layout.left_handed),
-				totals.total_colorless,
-				totals.open_colorless,
-				0,
-				totals.colorless_has_dual,
-				false,
-				true,
-				totals.colorless_has_non_land,
-			});
-		}
-		return badges;
+	}
+
+	DuelManaSources compute_duel_mana_sources(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int player_index,
+		const std::vector<int>& auto_tap_preview)
+	{
+		const rules::ManaSourceTotals totals =
+			rules::compute_mana_source_totals(match, catalog, player_index);
+		const std::array<int, rules::mana_color_count> preview_colored =
+			compute_preview_colored(match, catalog, player_index, auto_tap_preview);
+		return DuelManaSources{
+			build_duel_land_badges(totals, preview_colored, false, nullptr),
+			to_duel_land_totals(totals),
+		};
+	}
+
+	DuelLandTotals compute_duel_land_totals(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int controller) noexcept
+	{
+		return to_duel_land_totals(
+			rules::compute_mana_source_totals(match, catalog, controller));
+	}
+
+	std::vector<DuelLandBadge> compute_duel_land_badges(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int controller,
+		int human_player,
+		const DuelLayoutRects& layout,
+		std::span<const int> auto_tap_preview)
+	{
+		const bool is_human = (controller == human_player);
+		const rules::ManaSourceTotals totals =
+			rules::compute_mana_source_totals(match, catalog, controller);
+		const std::array<int, rules::mana_color_count> preview_colored =
+			compute_preview_colored(
+				match,
+				catalog,
+				controller,
+				is_human ? auto_tap_preview : std::span<const int>{});
+		return build_duel_land_badges(totals, preview_colored, is_human, &layout);
 	}
 
 	void draw_duel_top_bar(

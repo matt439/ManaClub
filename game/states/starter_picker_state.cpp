@@ -1,4 +1,5 @@
 #include "game/states/starter_picker_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
@@ -729,7 +730,7 @@ namespace manaclub::game
 			? compute_fallback_summary(fallback_archetype)
 			: deck->summary;
 
-		std::sort(
+		rules::compact_sort(
 			candidates.begin(), candidates.end(),
 			[](const Candidate& a, const Candidate& b)
 			{
@@ -745,7 +746,7 @@ namespace manaclub::game
 			this->key_card_ids_.push_back(std::move(candidates[i].id));
 		}
 
-		std::sort(
+		rules::compact_sort(
 			this->full_deck_entries_.begin(), this->full_deck_entries_.end(),
 			[&pack](const DeckListEntry& a, const DeckListEntry& b)
 			{

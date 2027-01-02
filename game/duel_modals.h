@@ -470,6 +470,7 @@ namespace manaclub::game
 		none,
 		stack_popup,
 		stack_picker,
+		ability_picker,
 		graveyard,
 		support,
 		log,
@@ -499,8 +500,16 @@ namespace manaclub::game
 		PagedListModalState list{};
 	};
 
+	struct AbilityPickerModalData
+	{
+		int perm_id = -1;
+		std::vector<std::size_t> indices;
+		PagedListModalState list{};
+	};
+
 	struct GraveyardModalData
 	{
+		bool show_exile = false;
 		PagedListModalState list{};
 	};
 
@@ -578,6 +587,7 @@ namespace manaclub::game
 	using DuelModalPayload = std::variant<
 		StackPopupModalData,
 		StackPickerModalData,
+		AbilityPickerModalData,
 		GraveyardModalData,
 		SupportModalData,
 		LogModalData,
@@ -666,7 +676,18 @@ namespace manaclub::game
 			StackPickerMode mode,
 			std::string card_id,
 			std::vector<int> ids);
-		GraveyardModalData& open_graveyard(int owner);
+		AbilityPickerModalData& open_ability_picker(
+			int perm_id,
+			std::vector<std::size_t> indices);
+		AbilityPickerModalData* ability_picker() noexcept
+		{
+			return this->find<AbilityPickerModalData>();
+		}
+		const AbilityPickerModalData* ability_picker() const noexcept
+		{
+			return this->find<AbilityPickerModalData>();
+		}
+		GraveyardModalData& open_graveyard(int owner, bool show_exile = false);
 		SupportModalData& open_support(int owner);
 		LogModalData& open_log();
 		RulesHelpModalData& open_rules_help();

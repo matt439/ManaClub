@@ -1,4 +1,5 @@
 #include "game/states/pack_select_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/app/content_root.h"
 #include "engine/assets/json.h"
@@ -1069,7 +1070,7 @@ namespace manaclub::game
 		}
 
 		// Sort active pack first (then valid before quarantined, alphabetical by display name/id).
-		std::sort(
+		rules::compact_sort(
 			this->entries_.begin(),
 			this->entries_.end(),
 			[](const PackSummaryEntry& a, const PackSummaryEntry& b)

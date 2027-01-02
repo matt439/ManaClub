@@ -1,4 +1,5 @@
 #include "game/zip_import.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/file_path.h"
 #include "game/hardened_fs.h"
@@ -1788,7 +1789,7 @@ namespace manaclub::game
 				static_cast<std::size_t>(entry.local_header_offset),
 				entry.local_end);
 		}
-		std::sort(intervals.begin(), intervals.end());
+		rules::compact_sort(intervals.begin(), intervals.end());
 		for (std::size_t i = 1u; i < intervals.size(); ++i)
 		{
 			if (intervals[i].first < intervals[i - 1u].second)

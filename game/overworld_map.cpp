@@ -1,4 +1,5 @@
 #include "game/overworld_map.h"
+#include "rules/compact_sort.h"
 
 #include "world/modifiers.h"
 
@@ -1722,7 +1723,7 @@ namespace manaclub::game
 		}
 
 		// Keep wall-row props ordered before lower-row props for overhang rendering.
-		std::stable_sort(
+		rules::compact_stable_sort(
 			room.props.begin(),
 			room.props.end(),
 			[](const RoomProp& a, const RoomProp& b) noexcept

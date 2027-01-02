@@ -1,4 +1,5 @@
 #include "game/states/limited_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
@@ -399,6 +400,7 @@ namespace manaclub::game
 		this->selected_cube_id_.clear();
 		this->last_aria_focus_.clear();
 		this->seen_reload_generation_ = this->session_->reload_generation();
+		this->search_index_.rebuild(this->session_->pack, this->seen_reload_generation_);
 		this->last_large_text_mode_ = large_text_mode();
 		this->filter_.reset(OwnershipFilter::all);
 		this->sort_mode_ = DeckSortMode::mana_cost;
@@ -1080,31 +1082,35 @@ namespace manaclub::game
 	void LimitedState::rebuild_basic_lands()
 	{
 		this->land_tiles_.clear();
-		std::vector<const rules::CardDef*> candidates;
-		for (const rules::CardDef& card : this->session_->pack.cards)
+		const world::PackData& pack = this->session_->pack;
+		this->search_index_.ensure_fresh(pack, this->session_->reload_generation());
+
+		std::vector<const CardSearchEntry*> candidates;
+		for (const CardSearchEntry& entry : this->search_index_.entries())
 		{
-			if (world::is_unlimited_land(card) && !card.is_token)
+			if (entry.is_unlimited_land)
 			{
-				candidates.push_back(&card);
+				candidates.push_back(&entry);
 			}
 		}
-		std::sort(
+		rules::compact_sort(
 			candidates.begin(),
 			candidates.end(),
-			[](const rules::CardDef* a, const rules::CardDef* b)
+			[&pack](const CardSearchEntry* a, const CardSearchEntry* b)
 			{
-				const bool a_mono = (rules::card_mana_colors(*a).size() == 1u);
-				const bool b_mono = (rules::card_mana_colors(*b).size() == 1u);
+				const rules::CardDef& ca_def = pack.cards[a->card_index];
+				const rules::CardDef& cb_def = pack.cards[b->card_index];
+				const bool a_mono = (rules::card_mana_colors(ca_def).size() == 1u);
+				const bool b_mono = (rules::card_mana_colors(cb_def).size() == 1u);
 				if (a_mono != b_mono) return a_mono;
-				const int ca = card_primary_color_index(*a);
-				const int cb = card_primary_color_index(*b);
-				if (ca != cb) return ca < cb;
-				return a->id < b->id;
+				if (a->primary_color != b->primary_color) return a->primary_color < b->primary_color;
+				return ca_def.id < cb_def.id;
 			});
 		std::array<const rules::CardDef*, rules::mana_color_count> by_color{};
-		for (const rules::CardDef* card : candidates)
+		for (const CardSearchEntry* entry : candidates)
 		{
-			const std::vector<rules::ManaColor> colors = rules::card_mana_colors(*card);
+			const rules::CardDef& card = pack.cards[entry->card_index];
+			const auto colors = rules::card_mana_colors(card);
 			if (colors.empty())
 			{
 				continue;
@@ -1112,7 +1118,7 @@ namespace manaclub::game
 			const std::size_t idx = rules::color_index(colors.front());
 			if (idx < by_color.size() && by_color[idx] == nullptr)
 			{
-				by_color[idx] = card;
+				by_color[idx] = &card;
 			}
 		}
 		std::vector<const rules::CardDef*> basics;
@@ -1169,105 +1175,75 @@ namespace manaclub::game
 	void LimitedState::rebuild_filtered_cards()
 	{
 		this->filtered_card_ids_.clear();
-		std::vector<const rules::CardDef*> candidates;
+		const world::PackData& pack = this->session_->pack;
+		this->search_index_.ensure_fresh(pack, this->session_->reload_generation());
 
-		if (this->deck_mode_ == DeckListMode::deck)
-		{
-			for (const world::DeckEntry& entry : this->deck_entries_)
-			{
-				if (entry.count <= 0)
-				{
-					continue;
-				}
-				if (const rules::CardDef* def = world::find_card(this->session_->pack, entry.card_id))
-				{
-					candidates.push_back(def);
-				}
-			}
-		}
-		else
-		{
-			for (const auto& [card_id, count] : this->pool_counts_)
-			{
-				if (count <= 0)
-				{
-					continue;
-				}
-				if (const rules::CardDef* def = world::find_card(this->session_->pack, card_id))
-				{
-					if (!def->is_token)
-					{
-						candidates.push_back(def);
-					}
-				}
-			}
-			for (const rules::CardDef& card : this->session_->pack.cards)
-			{
-				if (!world::is_unlimited_land(card) || card.is_token)
-				{
-					continue;
-				}
-				if (this->pool_counts_.contains(card.id))
-				{
-					continue;
-				}
-				candidates.push_back(&card);
-			}
-		}
+		const auto& entries = this->search_index_.entries();
+		const auto& order = this->search_index_.sorted_order();
+		std::vector<const CardSearchEntry*> matches;
+		matches.reserve(entries.size());
 
-		for (const rules::CardDef* def : candidates)
+		for (const std::size_t entry_idx : order)
 		{
-			if (!card_matches_facets(*def, this->filter_))
+			const CardSearchEntry& entry = entries[entry_idx];
+			const rules::CardDef& def = pack.cards[entry.card_index];
+			if (this->deck_mode_ == DeckListMode::deck)
+			{
+				if (this->count_in_deck(def.id) <= 0)
+				{
+					continue;
+				}
+			}
+			else
+			{
+				if (!entry.is_unlimited_land && this->count_in_pool(def.id) <= 0)
+				{
+					continue;
+				}
+			}
+
+			if (!this->search_index_.matches_facets(entry, this->filter_))
 			{
 				continue;
 			}
-			this->filtered_card_ids_.push_back(def->id);
+			matches.push_back(&entry);
 		}
 
-		std::sort(
-			this->filtered_card_ids_.begin(),
-			this->filtered_card_ids_.end(),
-			[this](const std::string& a_id, const std::string& b_id)
+		rules::compact_sort(
+			matches.begin(),
+			matches.end(),
+			[this, &pack](const CardSearchEntry* a, const CardSearchEntry* b)
 			{
-				const rules::CardDef* a = world::find_card(this->session_->pack, a_id);
-				const rules::CardDef* b = world::find_card(this->session_->pack, b_id);
-				if (a == nullptr || b == nullptr)
+				if (a->is_land != b->is_land)
 				{
-					return a_id < b_id;
+					return !a->is_land;
 				}
-				const int a_land = (a->type == rules::CardType::land) ? 1 : 0;
-				const int b_land = (b->type == rules::CardType::land) ? 1 : 0;
-				if (a_land != b_land)
-				{
-					return a_land < b_land;
-				}
-				const int a_mv = a->cost.total();
-				const int b_mv = b->cost.total();
-				const int a_col = card_primary_color_index(*a);
-				const int b_col = card_primary_color_index(*b);
-				const int a_rar = card_rarity_sort_rank(a->rarity);
-				const int b_rar = card_rarity_sort_rank(b->rarity);
-
 				switch (this->sort_mode_)
 				{
 				case DeckSortMode::color:
-					if (a_col != b_col) return a_col < b_col;
-					if (a_mv != b_mv) return a_mv < b_mv;
-					if (a_rar != b_rar) return a_rar < b_rar;
+					if (a->primary_color != b->primary_color) return a->primary_color < b->primary_color;
+					if (a->mana_value != b->mana_value) return a->mana_value < b->mana_value;
+					if (a->rarity_rank != b->rarity_rank) return a->rarity_rank < b->rarity_rank;
 					break;
 				case DeckSortMode::rarity:
-					if (a_rar != b_rar) return a_rar < b_rar;
-					if (a_mv != b_mv) return a_mv < b_mv;
-					if (a_col != b_col) return a_col < b_col;
+					if (a->rarity_rank != b->rarity_rank) return a->rarity_rank < b->rarity_rank;
+					if (a->mana_value != b->mana_value) return a->mana_value < b->mana_value;
+					if (a->primary_color != b->primary_color) return a->primary_color < b->primary_color;
 					break;
 				case DeckSortMode::mana_cost:
-					if (a_mv != b_mv) return a_mv < b_mv;
-					if (a_col != b_col) return a_col < b_col;
-					if (a_rar != b_rar) return a_rar < b_rar;
+					if (a->mana_value != b->mana_value) return a->mana_value < b->mana_value;
+					if (a->primary_color != b->primary_color) return a->primary_color < b->primary_color;
+					if (a->rarity_rank != b->rarity_rank) return a->rarity_rank < b->rarity_rank;
 					break;
 				}
-				return a->name < b->name;
+				return pack.cards[a->card_index].name < pack.cards[b->card_index].name;
 			});
+
+		this->filtered_card_ids_.reserve(matches.size());
+		for (const CardSearchEntry* entry : matches)
+		{
+			this->filtered_card_ids_.push_back(pack.cards[entry->card_index].id);
+		}
 
 		this->clamp_deck_page();
 	}
@@ -1830,6 +1806,7 @@ namespace manaclub::game
 		if (reloaded)
 		{
 			this->seen_reload_generation_ = reload_gen;
+			this->search_index_.rebuild(this->session_->pack, reload_gen);
 			this->refresh_view();
 			this->rebuild_basic_lands();
 			if (!this->selected_cube_id_.empty() && this->selected_cube() == nullptr)

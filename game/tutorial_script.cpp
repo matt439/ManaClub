@@ -1,4 +1,5 @@
 #include "game/tutorial_script.h"
+#include "rules/compact_sort.h"
 
 #include <algorithm>
 #include <array>
@@ -151,7 +152,7 @@ namespace manaclub::game
 					ranked.push_back({ counts[i], static_cast<rules::ManaColor>(i) });
 				}
 			}
-			std::sort(ranked.begin(), ranked.end(),
+			rules::compact_sort(ranked.begin(), ranked.end(),
 				[](const auto& a, const auto& b)
 				{
 					if (a.first != b.first) return a.first > b.first;
@@ -291,15 +292,15 @@ namespace manaclub::game
 				return a->name < b->name;
 			};
 
-			std::sort(pool.lands.begin(), pool.lands.end(), by_preferred_land);
-			std::sort(pool.creatures.begin(), pool.creatures.end(), by_low_cost);
-			std::sort(pool.keyword_creatures.begin(), pool.keyword_creatures.end(), by_low_cost);
-			std::sort(pool.evasion_or_reach.begin(), pool.evasion_or_reach.end(), by_low_cost);
-			std::sort(pool.combat_keyword_creatures.begin(), pool.combat_keyword_creatures.end(), by_low_cost);
-			std::sort(pool.token_creators.begin(), pool.token_creators.end(), by_low_cost);
-			std::sort(pool.instants.begin(), pool.instants.end(), by_low_cost);
-			std::sort(pool.spells.begin(), pool.spells.end(), by_low_cost);
-			std::sort(pool.ability_permanents.begin(), pool.ability_permanents.end(), by_low_cost);
+			rules::compact_sort(pool.lands.begin(), pool.lands.end(), by_preferred_land);
+			rules::compact_sort(pool.creatures.begin(), pool.creatures.end(), by_low_cost);
+			rules::compact_sort(pool.keyword_creatures.begin(), pool.keyword_creatures.end(), by_low_cost);
+			rules::compact_sort(pool.evasion_or_reach.begin(), pool.evasion_or_reach.end(), by_low_cost);
+			rules::compact_sort(pool.combat_keyword_creatures.begin(), pool.combat_keyword_creatures.end(), by_low_cost);
+			rules::compact_sort(pool.token_creators.begin(), pool.token_creators.end(), by_low_cost);
+			rules::compact_sort(pool.instants.begin(), pool.instants.end(), by_low_cost);
+			rules::compact_sort(pool.spells.begin(), pool.spells.end(), by_low_cost);
+			rules::compact_sort(pool.ability_permanents.begin(), pool.ability_permanents.end(), by_low_cost);
 			return pool;
 		}
 
@@ -2339,7 +2340,7 @@ namespace manaclub::game
 				}
 			}
 
-			std::sort(equips.begin(), equips.end(),
+			rules::compact_sort(equips.begin(), equips.end(),
 				[](const rules::CardDef* a, const rules::CardDef* b) noexcept
 				{
 					if (a->equip_cost.total() != b->equip_cost.total())
@@ -2352,7 +2353,7 @@ namespace manaclub::game
 					}
 					return a->name < b->name;
 				});
-			std::sort(auras.begin(), auras.end(),
+			rules::compact_sort(auras.begin(), auras.end(),
 				[](const rules::CardDef* a, const rules::CardDef* b) noexcept
 				{
 					if (a->cost.total() != b->cost.total())

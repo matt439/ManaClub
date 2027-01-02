@@ -1,4 +1,5 @@
 #include "world/limited.h"
+#include "rules/compact_sort.h"
 
 #include <algorithm>
 #include <array>
@@ -1140,7 +1141,7 @@ namespace manaclub::world
 
 		// Identify seat's top 2 committed colors.
 		std::array<std::size_t, rules::mana_color_count> ranked_colors = { 0, 1, 2, 3, 4 };
-		std::stable_sort(
+		rules::compact_stable_sort(
 			ranked_colors.begin(),
 			ranked_colors.end(),
 			[&color_commitment](std::size_t a, std::size_t b)
@@ -1382,7 +1383,7 @@ namespace manaclub::world
 					}
 				}
 
-				std::sort(playable_scores.begin(), playable_scores.end(), std::greater<double>{});
+				rules::compact_sort(playable_scores.begin(), playable_scores.end(), std::greater<double>{});
 				const std::size_t take = std::min(
 					playable_scores.size(),
 					static_cast<std::size_t>(max_non_lands));
@@ -1409,7 +1410,7 @@ namespace manaclub::world
 		const std::uint8_t best_pair_mask =
 			static_cast<std::uint8_t>((1U << best_c1) | (1U << best_c2));
 
-		std::sort(
+		rules::compact_sort(
 			non_lands.begin(),
 			non_lands.end(),
 			[](const PoolCard& a, const PoolCard& b)
@@ -1460,7 +1461,7 @@ namespace manaclub::world
 					remaining.push_back(i);
 				}
 			}
-			std::sort(
+			rules::compact_sort(
 				remaining.begin(),
 				remaining.end(),
 				[&non_lands, best_pair_mask](std::size_t a, std::size_t b)

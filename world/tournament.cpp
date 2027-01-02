@@ -1,4 +1,5 @@
 #include "world/tournament.h"
+#include "rules/compact_sort.h"
 
 #include "rules/catalog.h"
 #include "world/modifiers.h"
@@ -1468,7 +1469,7 @@ namespace manaclub::world
 			s.omw_pct = e.omw_pct;
 			standings.push_back(std::move(s));
 		}
-		std::sort(
+		rules::compact_sort(
 			standings.begin(),
 			standings.end(),
 			[](const TournamentStanding& a, const TournamentStanding& b)
@@ -1529,7 +1530,7 @@ namespace manaclub::world
 				non_lands.push_back(card);
 			}
 		}
-		std::sort(
+		rules::compact_sort(
 			non_lands.begin(),
 			non_lands.end(),
 			[](const rules::CardDef* a, const rules::CardDef* b)

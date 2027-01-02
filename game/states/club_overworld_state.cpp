@@ -1,4 +1,5 @@
 #include "game/states/club_overworld_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/math/rectanglef.h"
@@ -4907,7 +4908,7 @@ namespace manaclub::game
 				vi
 			});
 		}
-		std::sort(actors.begin(), actors.end(),
+		rules::compact_sort(actors.begin(), actors.end(),
 			[](const DrawActor& a, const DrawActor& b)
 			{
 				return a.sort_y < b.sort_y;

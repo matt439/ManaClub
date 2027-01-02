@@ -4,8 +4,8 @@
 #include "engine/render/camera.h"
 #include "engine/render/renderer.h"
 #include "engine/render/viewport.h"
+#include "game/card_filter_sheet.h"
 #include "game/game_session.h"
-#include "game/states/deck_builder_state.h"
 #include "game/ui_theme.h"
 
 #include <cstddef>
@@ -70,6 +70,7 @@ namespace manaclub::game
 		ViewMode view_mode_ = ViewMode::card;
 		CardFilterState filter_{};
 		CardFilterSheet filter_sheet_;
+		CardSearchIndex search_index_;
 		std::vector<std::size_t> filtered_indices_;
 		std::size_t filtered_pos_ = 0;
 		std::size_t list_page_ = 0;

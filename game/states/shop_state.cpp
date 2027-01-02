@@ -1,4 +1,5 @@
 #include "game/states/shop_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/input/gamepads.h"
@@ -1234,7 +1235,7 @@ namespace manaclub::game
 			}
 		}
 
-		std::sort(this->filtered_singles_.begin(), this->filtered_singles_.end(),
+		rules::compact_sort(this->filtered_singles_.begin(), this->filtered_singles_.end(),
 			[&pack](std::size_t a_idx, std::size_t b_idx)
 			{
 				const rules::CardDef& a = pack.cards[a_idx];
@@ -1329,7 +1330,7 @@ namespace manaclub::game
 				}
 				foil_cards.push_back(i);
 			}
-			std::sort(foil_cards.begin(), foil_cards.end(),
+			rules::compact_sort(foil_cards.begin(), foil_cards.end(),
 				[&pack, &save](std::size_t a_idx, std::size_t b_idx)
 				{
 					const rules::CardDef& a = pack.cards[a_idx];

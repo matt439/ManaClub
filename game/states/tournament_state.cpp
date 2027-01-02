@@ -1,4 +1,5 @@
 #include "game/states/tournament_state.h"
+#include "rules/compact_sort.h"
 
 #include "engine/core/state_context.h"
 #include "engine/input/keyboard.h"
@@ -363,7 +364,7 @@ namespace manaclub::game
 					non_lands.push_back(card);
 				}
 			}
-			std::sort(
+			rules::compact_sort(
 				non_lands.begin(),
 				non_lands.end(),
 				[](const rules::CardDef* a, const rules::CardDef* b)

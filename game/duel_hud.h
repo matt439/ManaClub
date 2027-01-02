@@ -44,6 +44,12 @@ namespace manaclub::game
 		int colorless_total = 0;
 	};
 
+	struct DuelManaSources
+	{
+		std::vector<DuelLandBadge> badges;
+		DuelLandTotals totals{};
+	};
+
 	struct DuelHudTopBarModel
 	{
 		std::string_view opponent_name;
@@ -205,6 +211,12 @@ namespace manaclub::game
 		std::span<const DuelLandBadge> player_lands,
 		bool has_any_dual,
 		bool has_undo) noexcept;
+
+	DuelManaSources compute_duel_mana_sources(
+		const rules::MatchState& match,
+		const rules::CardCatalog& catalog,
+		int player_index,
+		const std::vector<int>& auto_tap_preview = {});
 
 	DuelLandTotals compute_duel_land_totals(
 		const rules::MatchState& match,

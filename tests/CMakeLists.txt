@@ -156,6 +156,23 @@ else()
     target_compile_definitions(ManaClubGameTests PRIVATE
         MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
     )
+    add_executable(ManaClubStudioCoreTests
+        doctest_main.cpp
+        studio_core_tests.cpp
+    )
+    target_link_libraries(ManaClubStudioCoreTests PRIVATE
+        ManaClubStudioCoreLib
+        doctest::doctest
+        labrador_settings
+        labrador_strict_warnings
+    )
+    target_compile_definitions(ManaClubStudioCoreTests PRIVATE
+        MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
+    )
+    if(COMMAND manaclub_enable_clang_tidy)
+        manaclub_enable_clang_tidy(ManaClubStudioCoreTests)
+    endif()
+    add_test(NAME ManaClubStudioCoreTests COMMAND ManaClubStudioCoreTests)
     add_executable(ManaClubStatesTests
         game_states_tests.cpp
     )

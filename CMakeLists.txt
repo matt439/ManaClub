@@ -304,7 +304,57 @@ add_subdirectory(world)
 add_dependencies(ManaClubRules manaclub_check_layer_includes)
 add_dependencies(ManaClubWorld manaclub_check_layer_includes)
 add_subdirectory(game)
-if(NOT EMSCRIPTEN)
+if(NOT TARGET lodepng)
+    find_package(lodepng CONFIG REQUIRED)
+endif()
+if(EMSCRIPTEN)
+    add_executable(ManaClubStudioCore
+        tools/studio_core.cpp
+    )
+    target_include_directories(ManaClubStudioCore PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(ManaClubStudioCore PRIVATE
+        ManaClubPackLoader
+        ManaClubWorld
+        ManaClubRules
+        lodepng
+        labrador_strict_warnings
+    )
+    set_target_properties(ManaClubStudioCore PROPERTIES
+        SUFFIX ".js"
+    )
+    target_link_options(ManaClubStudioCore PRIVATE
+        "--no-entry"
+        "-sNO_FILESYSTEM=0"
+        "-sMODULARIZE=1"
+        "-sEXPORT_ES6=1"
+        "-sENVIRONMENT=web,worker"
+        "-sEXPORTED_FUNCTIONS=_studio_validate_pack_json,_studio_solve_puzzles_json,_studio_run_quick_balance_json,_studio_scaffold_starter_pack_json,_studio_free_string,_malloc,_free"
+        "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8"
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-Oz"
+        "-fno-rtti"
+        "-flto"
+    )
+else()
+    add_library(ManaClubStudioCoreLib STATIC
+        tools/studio_core.cpp
+    )
+    target_include_directories(ManaClubStudioCoreLib PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(ManaClubStudioCoreLib
+        PUBLIC
+            ManaClubPackLoader
+            ManaClubWorld
+            ManaClubRules
+            lodepng
+        PRIVATE
+            labrador_strict_warnings
+    )
+    manaclub_enable_clang_tidy(ManaClubStudioCoreLib)
+
     add_executable(ManaClubBalanceTool
         tools/balance_sim.cpp
     )
@@ -319,9 +369,6 @@ if(NOT EMSCRIPTEN)
     )
     manaclub_enable_clang_tidy(ManaClubBalanceTool)
 
-    if(NOT TARGET lodepng)
-        find_package(lodepng CONFIG REQUIRED)
-    endif()
     add_executable(ManaClubPackValidator
         tools/pack_validator.cpp
     )

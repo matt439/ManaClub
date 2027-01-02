@@ -1401,21 +1401,6 @@ namespace manaclub::game
 			}
 			return progress;
 		}
-
-		bool can_advance_master_league(
-			const world::CampaignSave& save,
-			const world::PackData& pack) noexcept
-		{
-			if (!world::can_enter_master_league(save))
-			{
-				return false;
-			}
-			if (save.master_league_tier <= 0)
-			{
-				return true;
-			}
-			return compute_ng_plus_badge_progress(save, pack).complete();
-		}
 	}
 
 	ClubOverworldState::ClubOverworldState(std::shared_ptr<GameSession> session)
@@ -2994,7 +2979,7 @@ namespace manaclub::game
 			return;
 		}
 		if (this->session_->save.master_league_tier > 0 &&
-			!can_advance_master_league(this->session_->save, this->session_->pack))
+			!world::can_advance_master_league(this->session_->save, this->session_->pack))
 		{
 			this->master_confirm_next_tier_ = false;
 			this->session_->audio.play_sfx(SfxId::ui_back);
@@ -3851,7 +3836,7 @@ namespace manaclub::game
 		{
 			const bool in_master = (this->session_->save.master_league_tier > 0);
 			const bool can_advance = in_master &&
-				can_advance_master_league(this->session_->save, this->session_->pack);
+				world::can_advance_master_league(this->session_->save, this->session_->pack);
 			if (!can_advance)
 			{
 				if (this->master_focus_ == 2)
@@ -5644,7 +5629,7 @@ namespace manaclub::game
 		const NgPlusBadgeProgress ng_progress_counts =
 			compute_ng_plus_badge_progress(save, pack);
 		const bool below_max_tier = world::can_enter_master_league(save);
-		const bool can_advance = can_advance_master_league(save, pack);
+		const bool can_advance = world::can_advance_master_league(save, pack);
 		const std::string ng_progress =
 			"NG+ Badges: " + std::to_string(ng_progress_counts.earned) +
 			"/" + std::to_string(ng_progress_counts.total);

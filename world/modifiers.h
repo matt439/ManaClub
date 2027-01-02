@@ -59,4 +59,10 @@ namespace manaclub::world
 		const std::vector<DeckEntry>& entries,
 		const PackData& pack,
 		rules::ModifierFlags modifiers);
+
+	ModifierLegalityResult validate_deck_for_modifiers(
+		const std::vector<DeckEntry>& maindeck,
+		const std::vector<DeckEntry>& sideboard,
+		const PackData& pack,
+		rules::ModifierFlags modifiers);
 }

@@ -315,6 +315,15 @@ namespace manaclub::world
 		const PackData& pack,
 		rules::ModifierFlags modifiers)
 	{
+		return validate_deck_for_modifiers(entries, {}, pack, modifiers);
+	}
+
+	ModifierLegalityResult validate_deck_for_modifiers(
+		const std::vector<DeckEntry>& maindeck,
+		const std::vector<DeckEntry>& sideboard,
+		const PackData& pack,
+		rules::ModifierFlags modifiers)
+	{
 		ModifierLegalityResult result;
 		if (modifiers.empty())
 		{
@@ -337,14 +346,37 @@ namespace manaclub::world
 			return result;
 		}
 
-		std::map<std::string, int> merged_counts;
-		for (const DeckEntry& entry : entries)
+		auto accumulate_counts = [](
+			std::map<std::string, int>& counts,
+			const std::vector<DeckEntry>& deck_entries)
 		{
-			if (entry.count <= 0)
+			for (const DeckEntry& entry : deck_entries)
 			{
-				continue;
+				if (entry.count <= 0)
+				{
+					continue;
+				}
+				counts[entry.card_id] += entry.count;
 			}
-			merged_counts[entry.card_id] += entry.count;
+		};
+
+		std::map<std::string, int> maindeck_counts;
+		std::map<std::string, int> merged_counts;
+		if (check_tribal)
+		{
+			accumulate_counts(maindeck_counts, maindeck);
+		}
+		if (check_pauper || check_peasant || check_singleton)
+		{
+			if (check_tribal)
+			{
+				merged_counts = maindeck_counts;
+			}
+			else
+			{
+				accumulate_counts(merged_counts, maindeck);
+			}
+			accumulate_counts(merged_counts, sideboard);
 		}
 
 		int pauper_offending = 0;
@@ -358,11 +390,6 @@ namespace manaclub::world
 		int singleton_offending = 0;
 		std::string singleton_first_label;
 		int singleton_first_count = 0;
-
-		int total_creatures = 0;
-		std::map<std::string, int> subtype_nonlands;
-		std::map<std::string, int> subtype_creatures;
-		std::map<std::string, std::string> subtype_display;
 
 		for (const auto& [card_id, count] : merged_counts)
 		{
@@ -409,9 +436,22 @@ namespace manaclub::world
 				}
 				++singleton_offending;
 			}
+		}
 
-			if (check_tribal && card->type != rules::CardType::land)
+		int total_creatures = 0;
+		std::map<std::string, int> subtype_nonlands;
+		std::map<std::string, int> subtype_creatures;
+		std::map<std::string, std::string> subtype_display;
+
+		if (check_tribal)
+		{
+			for (const auto& [card_id, count] : maindeck_counts)
 			{
+				const rules::CardDef* card = find_card(pack, card_id);
+				if (card == nullptr || card->type == rules::CardType::land)
+				{
+					continue;
+				}
 				if (card->type == rules::CardType::creature)
 				{
 					total_creatures += count;

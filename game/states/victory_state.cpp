@@ -33,37 +33,6 @@ namespace manaclub::game
 			return pack.clubs.empty() ? nullptr : &pack.clubs.front();
 		}
 
-		bool can_advance_master_league(
-			const world::CampaignSave& save,
-			const world::PackData& pack) noexcept
-		{
-			if (!world::can_enter_master_league(save))
-			{
-				return false;
-			}
-			if (save.master_league_tier > 0)
-			{
-				int eligible_clubs = 0;
-				for (const world::ClubDef& club : pack.clubs)
-				{
-					if (club.npcs.empty())
-					{
-						continue;
-					}
-					++eligible_clubs;
-					if (!world::has_ng_plus_badge(save, club.id))
-					{
-						return false;
-					}
-				}
-				if (eligible_clubs == 0)
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-
 		std::string master_league_label(int current_tier)
 		{
 			return (current_tier == 0)
@@ -140,7 +109,7 @@ namespace manaclub::game
 		this->session_->stop_rumble();
 		this->session_->victory_shown_this_session = true;
 		this->last_reload_generation_ = this->session_->reload_generation();
-		const bool can_master = can_advance_master_league(this->session_->save, this->session_->pack);
+		const bool can_master = world::can_advance_master_league(this->session_->save, this->session_->pack);
 		this->focus_index_ = can_master ? 0 : 1;
 		this->session_->audio.request_bgm(BgmTrack::victory);
 		this->session_->audio.play_sfx(SfxId::victory_fanfare);
@@ -207,7 +176,7 @@ namespace manaclub::game
 			this->anim_time_ += dt;
 		}
 
-		const bool can_master = can_advance_master_league(this->session_->save, this->session_->pack);
+		const bool can_master = world::can_advance_master_league(this->session_->save, this->session_->pack);
 		if (this->session_->reload_generation() != this->last_reload_generation_)
 		{
 			this->last_reload_generation_ = this->session_->reload_generation();
@@ -500,7 +469,7 @@ namespace manaclub::game
 			ng_line, 236.0f, palette.accent);
 
 		// Footer hint + buttons
-		const bool can_master = can_advance_master_league(session.save, session.pack);
+		const bool can_master = world::can_advance_master_league(session.save, session.pack);
 		const bool needs_ng_badges =
 			world::can_enter_master_league(session.save) &&
 			session.save.master_league_tier > 0 &&

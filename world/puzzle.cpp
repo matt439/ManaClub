@@ -413,6 +413,13 @@ namespace manaclub::world
 				{
 					const rules::TriggerDef& tr = emb.triggers[ti];
 					const std::string tf = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
+					if (!rules::is_supported_emblem_trigger_event(tr.event))
+					{
+						throw std::runtime_error(
+							"Puzzle '" + puzzle_id + "' field '" + tf +
+							".event' emblem trigger does not support event '" +
+							std::string(rules::to_string(tr.event)) + "'.");
+					}
 					if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())
 					{
 						throw std::runtime_error(

@@ -118,6 +118,14 @@ namespace manaclub::world
 		int hit_milestone = 0; // 3, 6, 10, or 0 if no milestone was crossed.
 	};
 
+	struct BountyRollContext
+	{
+		bool has_puzzles = true;
+		bool has_unsolved_puzzles = true;
+		bool has_cycling_or_flashback = true;
+		std::vector<std::string> solved_puzzle_ids{};
+	};
+
 	std::string bounty_label(BountyKind kind, int target_value);
 
 	// Returns milestone bonus currency for reaching `streak` (repeatable every 10 claims
@@ -136,7 +144,8 @@ namespace manaclub::world
 	void ensure_active_bounties(
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
-		const std::vector<BountyTemplateDef>& extra_templates = {});
+		const std::vector<BountyTemplateDef>& extra_templates = {},
+		const BountyRollContext& roll_ctx = {});
 
 	// Advances bounty progress from report, marks newly completed bounties as
 	// visible/claimable (without replacing them), records their pending reward sum,
@@ -146,7 +155,8 @@ namespace manaclub::world
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
 		const BountyMatchReport& report,
-		const std::vector<BountyTemplateDef>& extra_templates = {});
+		const std::vector<BountyTemplateDef>& extra_templates = {},
+		const BountyRollContext& roll_ctx = {});
 
 	// Claims active[slot_index] if completed, increments bounty_streak, awards any
 	// 3/6/10 milestone bonus, and rotates in a fresh distinct replacement bounty.
@@ -155,7 +165,8 @@ namespace manaclub::world
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
 		int& bounty_streak,
-		const std::vector<BountyTemplateDef>& extra_templates = {});
+		const std::vector<BountyTemplateDef>& extra_templates = {},
+		const BountyRollContext& roll_ctx = {});
 
 	// Claims every completed slot in active, summing base rewards and milestone bonuses,
 	// incrementing bounty_streak per claimed slot, and rotating fresh replacements.
@@ -163,7 +174,8 @@ namespace manaclub::world
 		std::vector<ActiveBounty>& active,
 		std::uint64_t& rotation_seed,
 		int& bounty_streak,
-		const std::vector<BountyTemplateDef>& extra_templates = {});
+		const std::vector<BountyTemplateDef>& extra_templates = {},
+		const BountyRollContext& roll_ctx = {});
 
 	// Replaces active[slot_index] with a distinct slot if reroll_available
 	// is true, slot_index is in range, and the slot is not completed/claimable.
@@ -172,5 +184,6 @@ namespace manaclub::world
 		std::size_t slot_index,
 		std::uint64_t& rotation_seed,
 		bool& reroll_available,
-		const std::vector<BountyTemplateDef>& extra_templates = {});
+		const std::vector<BountyTemplateDef>& extra_templates = {},
+		const BountyRollContext& roll_ctx = {});
 }

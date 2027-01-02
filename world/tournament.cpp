@@ -1359,9 +1359,39 @@ namespace manaclub::world
 
 		if (!challenge_seed_already_cleared)
 		{
-			const int reward = knockout_round_reward(bracket.format, round_idx);
-			summary.currency_earned = reward;
-			add_saturated(save.currency, reward);
+			std::uint64_t* paid_seed = nullptr;
+			std::uint32_t* paid_mask = nullptr;
+			if (bracket.challenge_seed != 0 && round_idx >= 0 && round_idx < 32)
+			{
+				if (bracket.format == TournamentFormat::daily_cup)
+				{
+					paid_seed = &save.daily_paid_seed;
+					paid_mask = &save.daily_paid_rounds_mask;
+				}
+				else if (bracket.format == TournamentFormat::weekly_cup)
+				{
+					paid_seed = &save.weekly_paid_seed;
+					paid_mask = &save.weekly_paid_rounds_mask;
+				}
+			}
+			bool round_already_paid = false;
+			if (paid_seed != nullptr && paid_mask != nullptr)
+			{
+				if (*paid_seed != bracket.challenge_seed)
+				{
+					*paid_seed = bracket.challenge_seed;
+					*paid_mask = 0u;
+				}
+				const std::uint32_t round_bit = 1u << static_cast<unsigned>(round_idx);
+				round_already_paid = (*paid_mask & round_bit) != 0u;
+				*paid_mask |= round_bit;
+			}
+			if (!round_already_paid)
+			{
+				const int reward = knockout_round_reward(bracket.format, round_idx);
+				summary.currency_earned = reward;
+				add_saturated(save.currency, reward);
+			}
 		}
 		save.best_tournament_round = std::max(save.best_tournament_round, round_idx + 1);
 

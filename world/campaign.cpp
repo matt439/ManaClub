@@ -776,7 +776,10 @@ namespace manaclub::world
 		}
 		sync_unlocked_foil_cosmetics(save, pack);
 		ensure_active_bounties(
-			save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties);
+			save.active_bounties,
+			save.bounty_rotation_seed,
+			pack.pack_bounties,
+			make_bounty_roll_context(save, pack));
 		return save;
 	}
 
@@ -1179,8 +1182,23 @@ namespace manaclub::world
 		}
 		save.unlocked_secret_npc_ids = std::move(valid_secret_npcs);
 
+		constexpr std::uint32_t k_max_challenge_rounds_mask = 0x7u;
+		save.daily_paid_rounds_mask &= k_max_challenge_rounds_mask;
+		if (save.daily_paid_seed == 0)
+		{
+			save.daily_paid_rounds_mask = 0;
+		}
+		save.weekly_paid_rounds_mask &= k_max_challenge_rounds_mask;
+		if (save.weekly_paid_seed == 0)
+		{
+			save.weekly_paid_rounds_mask = 0;
+		}
+
 		ensure_active_bounties(
-			save.active_bounties, save.bounty_rotation_seed, pack.pack_bounties);
+			save.active_bounties,
+			save.bounty_rotation_seed,
+			pack.pack_bounties,
+			make_bounty_roll_context(save, pack));
 	}
 
 	bool is_deck_mono_color(
@@ -1219,6 +1237,41 @@ namespace manaclub::world
 		return color_count == 1;
 	}
 
+	BountyRollContext make_bounty_roll_context(
+		const CampaignSave& save,
+		const PackData& pack)
+	{
+		BountyRollContext ctx;
+		ctx.has_puzzles = false;
+		ctx.has_unsolved_puzzles = false;
+		ctx.has_cycling_or_flashback = false;
+		ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		for (const PuzzleDef& puzzle : pack.puzzles)
+		{
+			if (puzzle.is_lesson)
+			{
+				continue;
+			}
+			ctx.has_puzzles = true;
+			if (!is_puzzle_solved(save, puzzle.id))
+			{
+				ctx.has_unsolved_puzzles = true;
+				break;
+			}
+		}
+		for (const rules::CardDef& card : pack.cards)
+		{
+			if (card.cycling_cost.has_value() ||
+				card.flashback_cost.has_value() ||
+				!card.saga_chapters.empty())
+			{
+				ctx.has_cycling_or_flashback = true;
+				break;
+			}
+		}
+		return ctx;
+	}
+
 	PostDuelProgressionResult apply_post_duel_progression(
 		CampaignSave& save,
 		const PackData& pack,
@@ -1244,7 +1297,8 @@ namespace manaclub::world
 			save.bounty_rotation_seed,
 			save.bounty_reroll_available,
 			enriched_report,
-			pack.pack_bounties);
+			pack.pack_bounties,
+			make_bounty_roll_context(save, pack));
 
 		int total_regular_badges = 0;
 		for (const ClubDef& club : pack.clubs)
@@ -1441,12 +1495,22 @@ namespace manaclub::world
 	{
 		static const std::vector<BountyTemplateDef> k_empty_bounties;
 		static const std::vector<AchievementDef> k_empty_achievements;
+		BountyRollContext roll_ctx;
+		if (pack != nullptr)
+		{
+			roll_ctx = make_bounty_roll_context(save, *pack);
+		}
+		else
+		{
+			roll_ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		}
 		const BountyClaimResult res = claim_bounty(
 			save.active_bounties,
 			slot_index,
 			save.bounty_rotation_seed,
 			save.bounty_streak,
-			pack ? pack->pack_bounties : k_empty_bounties);
+			pack ? pack->pack_bounties : k_empty_bounties,
+			roll_ctx);
 		if (res.claimed)
 		{
 			add_saturated(save.currency, res.total_reward_currency);
@@ -1469,11 +1533,21 @@ namespace manaclub::world
 	{
 		static const std::vector<BountyTemplateDef> k_empty_bounties;
 		static const std::vector<AchievementDef> k_empty_achievements;
+		BountyRollContext roll_ctx;
+		if (pack != nullptr)
+		{
+			roll_ctx = make_bounty_roll_context(save, *pack);
+		}
+		else
+		{
+			roll_ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		}
 		const BountyClaimResult res = claim_completed_bounties(
 			save.active_bounties,
 			save.bounty_rotation_seed,
 			save.bounty_streak,
-			pack ? pack->pack_bounties : k_empty_bounties);
+			pack ? pack->pack_bounties : k_empty_bounties,
+			roll_ctx);
 		if (res.claimed)
 		{
 			add_saturated(save.currency, res.total_reward_currency);
@@ -1656,6 +1730,19 @@ namespace manaclub::world
 		save.crafting_shards -= cost;
 		++save.collection[card->id];
 		return cost;
+	}
+
+	bool can_salvage_card(
+		const CampaignSave& save,
+		const PackData& pack,
+		std::string_view card_id) noexcept
+	{
+		const rules::CardDef* card = find_card(pack, card_id);
+		if (card == nullptr || card->is_token || is_unlimited_land(*card))
+		{
+			return false;
+		}
+		return owned_card_count(save, pack, card_id) > 1;
 	}
 
 	SalvageResult salvage_card_copies(
@@ -3406,9 +3493,9 @@ namespace manaclub::world
 		return save.champion_defeated && save.master_league_tier < k_max_master_league_tier;
 	}
 
-	bool enter_master_league(CampaignSave& save, const PackData& pack)
+	bool can_advance_master_league(const CampaignSave& save, const PackData& pack) noexcept
 	{
-		if (!save.champion_defeated || save.master_league_tier >= k_max_master_league_tier)
+		if (!can_enter_master_league(save))
 		{
 			return false;
 		}
@@ -3431,6 +3518,15 @@ namespace manaclub::world
 			{
 				return false;
 			}
+		}
+		return true;
+	}
+
+	bool enter_master_league(CampaignSave& save, const PackData& pack)
+	{
+		if (!can_advance_master_league(save, pack))
+		{
+			return false;
 		}
 		++save.master_league_tier;
 		save.ng_plus_badge_club_ids.clear();
@@ -3991,6 +4087,19 @@ namespace manaclub::world
 		return combined;
 	}
 
+	int effective_npc_reward(
+		int base_reward,
+		bool rematch_mode,
+		int master_league_tier) noexcept
+	{
+		const std::int64_t base = static_cast<std::int64_t>(std::max(0, base_reward));
+		const std::int64_t scaled = (master_league_tier > 0)
+			? (base * 3LL) / 2LL
+			: (rematch_mode ? (base * 5LL) / 4LL : base);
+		return static_cast<int>(std::clamp<std::int64_t>(
+			scaled, 0LL, static_cast<std::int64_t>(std::numeric_limits<int>::max())));
+	}
+
 	DuelRewardSummary apply_duel_result(
 		CampaignSave& save,
 		const PackData& pack,
@@ -4057,14 +4166,8 @@ namespace manaclub::world
 			return summary;
 		}
 
-		const int base_reward = std::max(0, npc->reward_currency);
-		const std::int64_t scaled_reward = (save.master_league_tier > 0)
-			? (static_cast<std::int64_t>(base_reward) * 3LL) / 2LL
-			: (rematch_mode
-				? (static_cast<std::int64_t>(base_reward) * 5LL) / 4LL
-				: static_cast<std::int64_t>(base_reward));
-		summary.currency_earned = static_cast<int>(std::clamp<std::int64_t>(
-			scaled_reward, 0LL, static_cast<std::int64_t>(std::numeric_limits<int>::max())));
+		summary.currency_earned = effective_npc_reward(
+			npc->reward_currency, rematch_mode, save.master_league_tier);
 		add_saturated(save.currency, summary.currency_earned);
 
 		if (rematch_mode && !contains_string(save.rematch_defeated_npc_ids, npc_id))

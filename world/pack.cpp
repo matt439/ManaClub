@@ -334,24 +334,6 @@ namespace manaclub::world
 			}
 		}
 
-		bool is_emblem_trigger_event(rules::TriggerEvent event) noexcept
-		{
-			switch (event)
-			{
-			case rules::TriggerEvent::at_upkeep:
-			case rules::TriggerEvent::at_end_step:
-			case rules::TriggerEvent::when_cast_creature:
-			case rules::TriggerEvent::when_cast_noncreature:
-			case rules::TriggerEvent::when_gains_life:
-			case rules::TriggerEvent::when_land_enters:
-			case rules::TriggerEvent::when_other_creature_enters:
-			case rules::TriggerEvent::when_any_creature_dies:
-				return true;
-			default:
-				return false;
-			}
-		}
-
 		bool is_non_vanilla_card(const rules::CardDef& card) noexcept
 		{
 			if (card.type == rules::CardType::land)
@@ -3579,7 +3561,7 @@ namespace manaclub::world
 							{
 								const rules::TriggerDef& tr = emb.triggers[ti];
 								const std::string tf = emb_prefix + ".triggers[" + std::to_string(ti) + "]";
-								if (!is_emblem_trigger_event(tr.event))
+								if (!rules::is_supported_emblem_trigger_event(tr.event))
 								{
 									add_diag(
 										out,
@@ -3588,7 +3570,7 @@ namespace manaclub::world
 										npc.id,
 										tf + ".event",
 										"Pack '" + pack.id + "' NPC '" + npc.id + "' " +
-											tf + " emblem cannot use permanent-only trigger '" +
+											tf + " emblem trigger does not support event '" +
 											std::string(rules::to_string(tr.event)) + "'.");
 								}
 								if (tr.effect.kind != rules::EffectKind::none && !tr.effects.empty())

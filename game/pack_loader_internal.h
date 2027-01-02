@@ -1,16 +1,21 @@
 #pragma once
 
 #include "engine/assets/json.h"
+#include "rules/ai.h"
 #include "rules/card.h"
 #include "rules/match.h"
 #include "world/achievements.h"
 #include "world/bounties.h"
 #include "world/club.h"
+#include "world/localization.h"
+#include "world/narrative.h"
 #include "world/pack.h"
 #include "world/puzzle.h"
+#include "world/spire.h"
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace manaclub::game::pack_loader_detail
@@ -34,6 +39,8 @@ rules::CostModifierDef load_cost_modifier(const labrador::JsonValue& node);
 rules::StaticRuleDef load_static_rule(const labrador::JsonValue& node);
 rules::TriggerDef load_trigger(const labrador::JsonValue& node);
 rules::EmblemDef load_emblem(const labrador::JsonValue& node);
+rules::LoyaltyAbilityDef load_loyalty_ability(const labrador::JsonValue& node);
+rules::CardFaceDef load_card_face(const labrador::JsonValue& node, std::string_view card_id);
 rules::MatchSideOverrides load_match_side_overrides(const labrador::JsonValue& node);
 rules::MatchRuleOverrides load_match_rule_overrides(const labrador::JsonValue& node);
 std::vector<rules::CardDef> load_cards(const labrador::JsonDocument& doc,
@@ -48,6 +55,7 @@ world::RoomNpcSlotDef load_room_npc_slot(const labrador::JsonValue& node);
 world::RoomLayoutDef load_room_layout(const labrador::JsonValue& node);
 world::ClubProp load_club_prop(const labrador::JsonValue& node);
 world::NpcUnlockCondition load_unlock_condition(const labrador::JsonValue& node);
+rules::AiProfile load_ai_profile(const labrador::JsonValue& node);
 std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 									   std::vector<world::PackDiagnostic>& diags);
 
@@ -64,4 +72,11 @@ std::vector<world::RivalArcDef> load_rivals(const labrador::JsonDocument& doc,
 											std::vector<world::PackDiagnostic>& diags);
 world::TutorialDef load_tutorial(const labrador::JsonDocument& doc,
 								 std::vector<world::PackDiagnostic>& diags);
+std::vector<world::BeatSheetDef> load_beats(const labrador::JsonDocument& doc,
+											std::vector<world::PackDiagnostic>& diags);
+void load_spire(const labrador::JsonDocument& doc, std::vector<world::SpireRelicDef>& out_relics,
+				std::vector<world::SpireEncounterDef>& out_encounters,
+				std::vector<world::PackDiagnostic>& diags);
+world::LocaleTable load_locale_table(const labrador::JsonDocument& doc,
+									 const world::LocaleManifestEntry& entry);
 } // namespace manaclub::game::pack_loader_detail

@@ -4802,3 +4802,581 @@ TEST_CASE("load_pack_from_directory_diagnosed aggregates multiple card errors wi
 	CHECK(saw_bad_one);
 	CHECK(saw_bad_two);
 }
+
+TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, spire, and branching quests")
+{
+	TempPackDir dir("v5_full_roundtrip");
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v5",
+  "display_name": "Synthetic V5",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v5"],
+  "audio": {
+    "club_bgm": "club_bgm",
+    "duel_bgm": "duel_bgm",
+    "spire_bgm": "spire_bgm",
+    "adaptive_layers": {
+      "duel_bgm": {
+        "tension_stem": "duel_tension_stem",
+        "low_life_stem": "duel_low_life_stem"
+      }
+    }
+  },
+  "locales": [
+    {
+      "code": "es",
+      "display_name": "Espanol",
+      "file": "locales/es.json",
+      "font_file": "fonts/es.ttf"
+    }
+  ]
+})");
+	dir.write_file("palette.json", R"({
+  "name": "Palette V5",
+  "max_colors": 16,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8",
+  "moods": [
+    {
+      "id": "twilight",
+      "name": "Twilight",
+      "strength": 0.6,
+      "quantize_levels": 8,
+      "dither_strength": 0.25,
+      "contrast": 1.15,
+      "saturation": 0.85,
+      "shadow_hex": "0b0e1c",
+      "mid_dark_hex": "243054",
+      "mid_light_hex": "6b7db3",
+      "highlight_hex": "e5e9f5",
+      "accent_preserve": 0.7
+    }
+  ]
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_u", "name": "Island", "cost": "0", "type": "land", "produces": "U" },
+    { "id": "land_r", "name": "Mountain", "cost": "0", "type": "land", "produces": "R" },
+    {
+      "id": "delve_mage",
+      "name": "Delve Mage",
+      "cost": "4U",
+      "type": "creature",
+      "color": "U",
+      "power": 2,
+      "toughness": 3,
+      "has_delve": true,
+      "has_convoke": true,
+      "escape_cost": "2U",
+      "escape_exile_count": 3,
+      "kicker_cost": "1R",
+      "kicked_effects": [{ "kind": "deal_damage", "amount": 2, "target": "any" }],
+      "kicked_plus_counters": 1
+    },
+    {
+      "id": "ally_guide",
+      "name": "Guiding Ally",
+      "cost": "2U",
+      "type": "ally",
+      "color": "U",
+      "starting_loyalty": 3,
+      "loyalty_abilities": [
+        {
+          "label": "Insight",
+          "loyalty_delta": 1,
+          "effects": [{ "kind": "draw_cards", "amount": 1 }]
+        },
+        {
+          "label": "Banner",
+          "loyalty_delta": -4,
+          "creates_emblem": {
+            "id": "banner_emb",
+            "label": "Creatures get +1/+1",
+            "static_buffs": [{ "scope": "friendly_creatures", "power_delta": 1, "toughness_delta": 1 }],
+            "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "adv_scout",
+      "name": "Trail Scout",
+      "cost": "1R",
+      "type": "creature",
+      "color": "R",
+      "power": 2,
+      "toughness": 1,
+      "multi_face_kind": "adventure",
+      "back_face": {
+        "name": "Blaze Path",
+        "cost": "R",
+        "type": "sorcery",
+        "color": "R",
+        "effects": [{ "kind": "deal_damage", "amount": 1, "target": "any" }],
+        "rules_text": "Deal 1 damage."
+      }
+    },
+    {
+      "id": "dfc_flip",
+      "name": "Sleeping Spark",
+      "cost": "1R",
+      "type": "creature",
+      "color": "R",
+      "power": 1,
+      "toughness": 1,
+      "activated_abilities": [
+        { "label": "Flip", "mana_cost": "2R", "effects": [{ "kind": "transform_permanent" }] }
+      ],
+      "multi_face_kind": "transform_dfc",
+      "back_face": {
+        "name": "Waking Flame",
+        "type": "creature",
+        "subtypes": ["Elemental"],
+        "color": "R",
+        "power": 4,
+        "toughness": 3,
+        "ward_cost": 1,
+        "keywords": ["haste", "trample"],
+        "protection_colors": ["U"],
+        "replacements": [{ "kind": "enters_with_plus_counters", "amount": 1, "controller_only": true, "self_only": true }],
+        "rules_text": "Haste, trample",
+        "flavor_text": "Awake.",
+        "art": "v5_spark"
+      }
+    },
+    {
+      "id": "mdfc_shore",
+      "name": "Tidal Bolt",
+      "cost": "U",
+      "type": "instant",
+      "color": "U",
+      "effects": [{ "kind": "scry", "amount": 2 }],
+      "multi_face_kind": "modal_dfc",
+      "back_face": {
+        "name": "Hidden Cove",
+        "type": "land",
+        "produces": "U",
+        "produces_colors": ["U", "R"],
+        "enters_tapped": true
+      }
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_v5",
+      "name": "Starter V5",
+      "cards": [
+        { "card_id": "land_u", "count": 2 },
+        { "card_id": "delve_mage", "count": 1 },
+        { "card_id": "ally_guide", "count": 1 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_v5",
+      "name": "Twilight Hall",
+      "badge_name": "Dusk Crest",
+      "mood_id": "twilight",
+      "npcs": [
+        {
+          "id": "npc_v5",
+          "name": "Mira",
+          "title": "Keeper",
+          "deck_id": "starter_v5",
+          "greeting": "Welcome.",
+          "reward_currency": 30
+        }
+      ]
+    }
+  ]
+})");
+	dir.write_file("quests.json", R"({
+  "quests": [
+    {
+      "id": "q_root",
+      "title": "Root Quest",
+      "club_id": "hall_v5",
+      "objective": { "metric": "spire_floor_reached", "min_value": 3 },
+      "choices": [
+        {
+          "id": "path_a",
+          "label": "Take Lantern",
+          "summary": "Boosts dusk path.",
+          "sets_story_flag": "took_lantern",
+          "next_quest_id": "q_branch",
+          "reward_currency": 40
+        }
+      ]
+    },
+    {
+      "id": "q_branch",
+      "title": "Branch Quest",
+      "club_id": "hall_v5",
+      "prerequisite_quest_id": "q_root",
+      "exclusive_group_id": "dusk_path",
+      "requires_story_flag": "took_lantern",
+      "objective": { "metric": "spire_clears", "min_value": 1 },
+      "reward_currency": 80
+    }
+  ]
+})");
+	dir.write_file("achievements.json", R"({
+  "achievements": [
+    {
+      "id": "ach_spire",
+      "name": "Spire Runner",
+      "predicate": { "metric": "spire_clears", "min_value": 1 }
+    }
+  ]
+})");
+	dir.write_file("bounties.json", R"({
+  "bounties": [
+    {
+      "id": "bnt_duel",
+      "kind": "win_duels",
+      "label": "Win 2 Duels",
+      "target_value": 2,
+      "reward_currency": 25,
+      "predicate": { "metric": "win_duel", "min_value": 2 }
+    }
+  ]
+})");
+	dir.write_file("beats.json", R"({
+  "beats": [
+    {
+      "id": "beat_intro",
+      "club_id": "hall_v5",
+      "priority": 5,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 0,
+        "max_badges": 6,
+        "require_champion": false,
+        "min_spire_clears": 0,
+        "forbids_story_flag": "took_lantern"
+      },
+      "steps": [
+        {
+          "speaker_name": "Mira",
+          "speaker_npc_id": "npc_v5",
+          "line": "The lantern awaits.",
+          "mood_id": "twilight",
+          "choices": [
+            {
+              "id": "accept",
+              "label": "Accept",
+              "response_line": "Wise choice.",
+              "sets_story_flag": "beat_seen",
+              "reward_currency": 15,
+              "unlocks_quest_id": "q_root"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+})");
+	dir.write_file("spire.json", R"({
+  "relics": [
+    {
+      "id": "ember_idol",
+      "name": "Ember Idol",
+      "description": "Draw 1 extra card.",
+      "rarity": "rare",
+      "icon_key": "relic_ember",
+      "life_bonus": 4,
+      "starting_hand_bonus": 1,
+      "shop_price": 120,
+      "emblem": {
+        "id": "idol_emb",
+        "label": "Idol Glow",
+        "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }]
+      }
+    }
+  ],
+  "encounters": [
+    {
+      "id": "spire_boss",
+      "floor_min": 6,
+      "floor_max": 8,
+      "tier": "boss",
+      "name": "Dusk Warden",
+      "title": "Keeper of Ash",
+      "deck_id": "starter_v5",
+      "ai_tier": "master",
+      "ai_profile": { "base_difficulty": "master", "aggression": 0.7 },
+      "modifiers": ["fast_start"],
+      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura" }],
+      "reward_currency": 90,
+      "mood_id": "twilight"
+    }
+  ]
+})");
+	dir.write_file("locales/es.json", R"({
+  "code": "es",
+  "display_name": "Espanol",
+  "ui_strings": { "title_play": "Jugar" },
+  "card_names": { "land_u": "Isla" },
+  "card_rules": { "mdfc_shore": "Adivina 2." },
+  "card_flavors": { "dfc_flip": "Despierta." },
+  "club_names": { "hall_v5": "Salon Crepusculo" },
+  "npc_names": { "npc_v5": "Mira ES" },
+  "npc_greetings": { "npc_v5": "Bienvenido." },
+  "quest_titles": { "q_root": "Mision Raiz" },
+  "quest_descriptions": { "q_root": "Alcanza piso 3." },
+  "beat_lines": { "beat_intro.0": "La linterna espera." }
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	CHECK(pack.audio.spire_bgm == "spire_bgm");
+	REQUIRE(pack.audio.adaptive_layers.contains("duel_bgm"));
+	CHECK(pack.audio.adaptive_layers.at("duel_bgm").tension_stem == "duel_tension_stem");
+	CHECK(pack.audio.adaptive_layers.at("duel_bgm").low_life_stem == "duel_low_life_stem");
+
+	const world::MoodThemeDef* mood = world::find_mood(pack, "twilight");
+	REQUIRE(mood != nullptr);
+	CHECK(mood->name == "Twilight");
+	CHECK(mood->quantize_levels == 8);
+	CHECK(mood->shadow_hex == "0b0e1c");
+	CHECK(mood->accent_preserve == doctest::Approx(0.7f));
+
+	const world::ClubDef* club = world::find_club(pack, "hall_v5");
+	REQUIRE(club != nullptr);
+	CHECK(club->mood_id == "twilight");
+
+	const rules::CardDef* delve = world::find_card(pack, "delve_mage");
+	REQUIRE(delve != nullptr);
+	CHECK(delve->has_delve);
+	CHECK(delve->has_convoke);
+	REQUIRE(delve->escape_cost.has_value());
+	CHECK(delve->escape_exile_count == 3);
+	REQUIRE(delve->kicker_cost.has_value());
+	REQUIRE(delve->kicked_effects.size() == 1);
+	CHECK(delve->kicked_plus_counters == 1);
+
+	const rules::CardDef* ally = world::find_card(pack, "ally_guide");
+	REQUIRE(ally != nullptr);
+	CHECK(ally->type == rules::CardType::ally);
+	CHECK(ally->starting_loyalty == 3);
+	REQUIRE(ally->loyalty_abilities.size() == 2);
+	REQUIRE(ally->loyalty_abilities[1].creates_emblem.has_value());
+	CHECK(ally->loyalty_abilities[1].creates_emblem->id == "banner_emb");
+	CHECK(ally->loyalty_abilities[1].creates_emblem->static_buffs.size() == 1);
+	CHECK(ally->loyalty_abilities[1].creates_emblem->triggers.size() == 1);
+
+	const rules::CardDef* adv = world::find_card(pack, "adv_scout");
+	REQUIRE(adv != nullptr);
+	CHECK(adv->multi_face_kind == rules::MultiFaceKind::adventure);
+	REQUIRE(adv->back_face.has_value());
+	CHECK(adv->back_face->name == "Blaze Path");
+	CHECK(adv->back_face->type == rules::CardType::sorcery);
+
+	const rules::CardDef* dfc = world::find_card(pack, "dfc_flip");
+	REQUIRE(dfc != nullptr);
+	CHECK(dfc->multi_face_kind == rules::MultiFaceKind::transform_dfc);
+	REQUIRE(dfc->activated_abilities.size() == 1);
+	CHECK(dfc->activated_abilities[0].effects[0].kind == rules::EffectKind::transform_permanent);
+	REQUIRE(dfc->back_face.has_value());
+	CHECK(dfc->back_face->ward_cost == 1);
+	CHECK(dfc->back_face->keywords.has(rules::Keyword::haste));
+	CHECK(dfc->back_face->protection_colors.has(rules::ManaColor::blue));
+	CHECK(dfc->back_face->replacements.size() == 1);
+
+	const rules::CardDef* mdfc = world::find_card(pack, "mdfc_shore");
+	REQUIRE(mdfc != nullptr);
+	CHECK(mdfc->multi_face_kind == rules::MultiFaceKind::modal_dfc);
+	REQUIRE(mdfc->back_face.has_value());
+	CHECK(mdfc->back_face->type == rules::CardType::land);
+	CHECK(mdfc->back_face->enters_tapped);
+	CHECK(mdfc->back_face->produces_colors.size() == 2);
+
+	const world::QuestDef* q_root = world::find_quest(pack, "q_root");
+	const world::QuestDef* q_branch = world::find_quest(pack, "q_branch");
+	REQUIRE(q_root != nullptr);
+	REQUIRE(q_branch != nullptr);
+	REQUIRE(q_root->choices.size() == 1);
+	CHECK(q_root->choices[0].sets_story_flag == "took_lantern");
+	CHECK(q_root->choices[0].next_quest_id == "q_branch");
+	CHECK(q_branch->prerequisite_quest_id == "q_root");
+	CHECK(q_branch->exclusive_group_id == "dusk_path");
+	CHECK(q_branch->requires_story_flag == "took_lantern");
+	CHECK(q_branch->objective.metric == world::PredicateMetric::spire_clears);
+
+	REQUIRE(pack.pack_achievements.size() == 1);
+	REQUIRE(pack.pack_achievements[0].predicate.has_value());
+	CHECK(pack.pack_achievements[0].predicate->metric == world::PredicateMetric::spire_clears);
+	REQUIRE(pack.pack_bounties.size() == 1);
+	REQUIRE(pack.pack_bounties[0].predicate.has_value());
+	CHECK(pack.pack_bounties[0].predicate->metric == world::PredicateMetric::win_duel);
+
+	REQUIRE(pack.beat_sheets.size() == 1);
+	CHECK(pack.beat_sheets[0].id == "beat_intro");
+	REQUIRE(pack.beat_sheets[0].steps.size() == 1);
+	CHECK(pack.beat_sheets[0].steps[0].mood_id == "twilight");
+	REQUIRE(pack.beat_sheets[0].steps[0].choices.size() == 1);
+	CHECK(pack.beat_sheets[0].steps[0].choices[0].unlocks_quest_id == "q_root");
+
+	REQUIRE(pack.spire_relics.size() == 1);
+	CHECK(pack.spire_relics[0].life_bonus == 4);
+	CHECK(pack.spire_relics[0].starting_hand_bonus == 1);
+	CHECK(pack.spire_relics[0].emblem.id == "idol_emb");
+	REQUIRE(pack.spire_encounters.size() == 1);
+	CHECK(pack.spire_encounters[0].tier == "boss");
+	CHECK(pack.spire_encounters[0].ai_profile.has_value());
+	CHECK(pack.spire_encounters[0].modifiers.has(rules::ModifierFlag::fast_start));
+	CHECK(pack.spire_encounters[0].enemy_emblems.size() == 1);
+
+	REQUIRE(pack.locale_entries.size() == 1);
+	REQUIRE(pack.locales.contains("es"));
+	const world::LocaleTable& es = pack.locales.at("es");
+	CHECK(es.font_file == "fonts/es.ttf");
+	CHECK(es.ui_strings.at("title_play") == "Jugar");
+	CHECK(es.card_names.at("land_u") == "Isla");
+	CHECK(es.beat_lines.at("beat_intro.0") == "La linterna espera.");
+
+	// codec::write_emblem_def / codec::read_emblem_def roundtrip
+	labrador::JsonWriter w(false);
+	game::codec::write_emblem_def(w, pack.spire_relics[0].emblem);
+	const labrador::JsonDocument emb_doc = labrador::parse_json(w.finish(), "emblem_roundtrip");
+	const rules::EmblemDef emb_rt = game::codec::read_emblem_def(emb_doc.root());
+	CHECK(emb_rt == pack.spire_relics[0].emblem);
+}
+
+TEST_CASE("pack loader v5 rejects unknown keys, locale traversal, and aggregates multi-errors")
+{
+	auto has_error_diag = [](const std::vector<world::PackDiagnostic>& diags,
+							 std::string_view file_substr, std::string_view msg_substr) -> bool
+	{
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			if (diag.severity == world::PackDiagnosticSeverity::error &&
+				diag.file.find(file_substr) != std::string::npos &&
+				diag.message.find(msg_substr) != std::string::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	auto expect_load_error_contains = [](const TempPackDir& dir, std::string_view needle)
+	{
+		bool threw = false;
+		try
+		{
+			static_cast<void>(game::load_pack_from_directory(dir.path().string()));
+		}
+		catch (const std::exception& err)
+		{
+			threw = true;
+			CHECK(std::string_view(err.what()).find(needle) != std::string_view::npos);
+		}
+		CHECK(threw);
+	};
+
+	SUBCASE("locale file traversal and absolute paths rejected")
+	{
+		const std::array<std::string_view, 5> bad_paths = {
+			"../outside.json",
+			"locales/../../outside.json",
+			"/etc/passwd",
+			"locales\\\\es.json",
+			"C:es.json",
+		};
+		for (const std::string_view bad : bad_paths)
+		{
+			CAPTURE(bad);
+			TempPackDir dir("v5_loc_trav");
+			write_base_v1_pack(dir);
+			dir.write_file("pack.json", std::string(R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "locales": [{ "code": "es", "display_name": "ES", "file": ")") +
+											std::string(bad) + R"(" }]
+})");
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			const bool saw_err = has_error_diag(res.diagnostics, "es.json", "relative") ||
+								 has_error_diag(res.diagnostics, "outside.json", "relative") ||
+								 has_error_diag(res.diagnostics, "passwd", "relative");
+			CHECK(saw_err);
+		}
+	}
+
+	SUBCASE("multi-error diagnostics aggregate across moods, beats, spire, and cards")
+	{
+		TempPackDir dir("v5_multi_diag");
+		write_base_v1_pack(dir);
+		dir.write_file("palette.json", R"({
+  "name": "P",
+  "max_colors": 16,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8",
+  "moods": [{ "id": "bad_mood", "name": "Bad", "unknown_mood_key": 1 }]
+})");
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "bad_back", "name": "Bad Back", "cost": "1W", "type": "creature", "multi_face_kind": "transform_dfc", "back_face": { "name": "X", "bogus_face_key": true } },
+    { "id": "bad_esc", "name": "Bad Esc", "cost": "1W", "type": "creature", "escape_cost": "1W", "escape_exile_count": -1 }
+  ]
+})");
+		dir.write_file("beats.json", R"({
+  "beats": [{ "id": "bad_beat", "unknown_beat_key": true }]
+})");
+		dir.write_file("spire.json", R"({
+  "relics": [{ "id": "bad_relic", "name": "Bad", "unknown_relic_key": true }],
+  "encounters": [{ "id": "bad_enc", "name": "Bad", "unknown_enc_key": true }]
+})");
+
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(has_error_diag(res.diagnostics, "palette.json", "unknown_mood_key"));
+		CHECK(has_error_diag(res.diagnostics, "cards.json", "bogus_face_key"));
+		CHECK(has_error_diag(res.diagnostics, "cards.json", "escape_exile_count"));
+		CHECK(has_error_diag(res.diagnostics, "beats.json", "unknown_beat_key"));
+		CHECK(has_error_diag(res.diagnostics, "spire.json", "unknown_relic_key"));
+		CHECK(has_error_diag(res.diagnostics, "spire.json", "unknown_enc_key"));
+	}
+
+	SUBCASE("codec rejects unknown keys in adaptive_layers and empty locale keys")
+	{
+		TempPackDir dir("v5_bad_adaptive");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": { "adaptive_layers": { "duel_bgm": { "bogus_stem": "x" } } }
+})");
+		expect_load_error_contains(dir, "bogus_stem");
+
+		const labrador::JsonDocument empty_key_doc =
+			labrador::parse_json(R"({"ui_strings":{"":"bad"}})", "empty_key_test");
+		CHECK_THROWS_AS(game::codec::read_string_string_map(empty_key_doc.root(), "ui_strings"),
+						std::runtime_error);
+	}
+}

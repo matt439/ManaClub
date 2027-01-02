@@ -5,9 +5,14 @@ static bundle under `out/build/wasm-release/web-dist/manaclub/` (`index.html`,
 `shell.css`, `shell.js` + flat ES modules `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`,
 `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
 `sw.js`, `_headers`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`,
-`NOTICE.txt`, `BUILD.json`, plus flat lazy-loaded mode BGM files:
-`duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, and
-`victory_bgm.ogg`).
+`NOTICE.txt`, `BUILD.json`, plus 8 flat lazy-loaded mode BGM / stem files:
+`duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`,
+`victory_bgm.ogg`, `spire_bgm.ogg`, `duel_tension_stem.ogg`, and
+`duel_low_life_stem.ogg`). An isolated zero-backend **Browser Pack Studio** is
+staged separately under `studio/` (`index.html`, `studio.css`, `studio.js`,
+`studio_worker.js`, `studio_zip.js`, `ManaClubStudioCore.js`,
+`ManaClubStudioCore.wasm`) and is excluded from player PWA `ManaClub.data`,
+`sw.js` precache, and root `BUILD.json` Brotli budgets.
 
 It deploys as an assets-only Cloudflare Worker named `manaclub` using
 Cloudflare's official **`cf` CLI (v1.3+)** configured by
@@ -38,18 +43,27 @@ cmake --preset wasm-release
 cmake --build --preset wasm-release --target ManaClub_web_dist
 ```
 
-The public `demo` bundle packages **192 cards (188 collectible, 4 tokens), 46
-decks, 6 clubs (18 NPCs: 16 regular + 2 secret challengers, 8 NPCs with
-`ai_profile`/`ai_tells`, 13 `ClubProp` lore props, 1 Champion `EmblemDef`), 9
-boosters, 32 verified Duel Puzzles (10 easy, 11 medium, 11 hard; 29 lethal, 3
-survive), 5 quests, 5 bounties, 5 pack achievements, 1 recurring rival arc (3
-stages, all with `ai_profile`/`ai_tells`), optional `tutorial.json` (12
-declarative hints, `tutorial_coach_rowan`, seed `1001`), 13 cosmetics (2
-`quest_only`), and 1 curated 120-card singleton cube (`dusk_showcase_cube`)**.
+The public `demo` bundle packages **version `"3.0.0"`: 208 cards (204
+collectible, 4 tokens; 16 v5 cards: 2 Delve, 2 Escape, 2 Convoke, 2 Kicker, 2
+Loyalty Allies with Emblem ultimates, 2 Adventures, 2 Transform DFCs, 2 Modal
+DFCs; 20/20 `v5_*` art keys, 212 `card_art` frames, 42 `overworld` frames incl.
+`station_spire`), 50 decks (4 new v5 showcase decks), 6 clubs (18 NPCs: 16
+regular + 2 secret challengers, 8 NPCs with `ai_profile`/`ai_tells`, 13
+`ClubProp` lore props, 1 Champion `EmblemDef`, all 6 clubs with `mood_id`), 9
+boosters, 35 verified Duel Puzzles (10 easy, 14 medium, 11 hard; 32 lethal, 3
+survive), 7 quests (1 branching pair), 5 bounties, 5 pack achievements, 1
+recurring rival arc (3 stages, all with `ai_profile`/`ai_tells`), optional
+`tutorial.json` (12 declarative hints, `tutorial_coach_rowan`, seed `1001`), 5
+clubhouse beat sheets (`beats.json`), 12 `EmblemDef`-powered Relic Spire relics
++ 9 encounters (`spire.json`), 4 palette moods (`dusk_warm`, `crimson_tension`,
+`astral_spire`, `pocket_green`), 3 locales (`en`, `es`, `ja`), 9 audio tracks
+(incl. `spire_bgm.ogg`, `duel_tension_stem.ogg`, `duel_low_life_stem.ogg`), 13
+cosmetics (2 `quest_only`), and 1 curated 120-card singleton cube
+(`dusk_showcase_cube`)**.
 
 Confirm `ManaClub.js` only preloads `/manifest.json`, `/active_pack.json`,
 `/fonts/*`, and `/packs/demo/*` under `/packs/` (with no other pack IDs and
-none of the 5 lazy mode BGM `.ogg` files):
+none of the 8 lazy mode BGM / stem `.ogg` files):
 
 ```powershell
 $js = Get-Content out/build/wasm-release/web-dist/manaclub/ManaClub.js -Raw
@@ -67,10 +81,13 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
 |---|---|
 | `/`, `/index.html` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff`, strict `Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; frame-ancestors 'none'`) |
 | `/sw.js` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff` |
-| `/shell.css`, `/shell.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/shell.css`, `/shell.js`, `/shell_{app,dom,idbfs,audio,overlays,bridge,zip,sw}.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json`, `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 | `/ManaClub.wasm`, `/ManaClub.data`, `/ManaClub.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
-| `/duel_bgm.ogg`, `/boss_bgm.ogg`, `/cup_bgm.ogg`, `/puzzle_bgm.ogg`, `/victory_bgm.ogg` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/duel_bgm.ogg`, `/boss_bgm.ogg`, `/cup_bgm.ogg`, `/puzzle_bgm.ogg`, `/victory_bgm.ogg`, `/spire_bgm.ogg`, `/duel_tension_stem.ogg`, `/duel_low_life_stem.ogg` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
+| `/studio/`, `/studio/index.html` | `Cache-Control: no-cache, must-revalidate`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, strict `Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; frame-ancestors 'none'`) |
+| `/studio/studio_worker.js` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff`, strict `Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'`) |
+| `/studio/{studio.css,studio.js,studio_zip.js,ManaClubStudioCore.js,ManaClubStudioCore.wasm}` | `Cache-Control: public, max-age=0, must-revalidate`, `X-Content-Type-Options: nosniff` |
 
 ## PWA offline bundle, boot splash & shell resilience
 
@@ -97,12 +114,14 @@ Content-Security-Policy headers (zero `'unsafe-inline'`, `frame-ancestors 'none'
   `visibilitychange`/`pagehide`/`freeze` audio pause + IDBFS flush.
 - **Atomic precaching (`game/web/sw.js` + `cmake/stamp_sw.cmake`):**
   `PRECACHE_URLS` covers `./`, `./index.html`, `./shell.css`, `./shell.js`,
+  all 8 flat ES modules (`shell_{app,dom,idbfs,audio,overlays,bridge,zip,sw}.js`),
   `./ManaClub.js`, `./ManaClub.wasm`, `./ManaClub.data`,
   `./manifest.webmanifest`, and all 3 icon PNGs; `OPTIONAL_AUDIO_URLS` warms
-  the 5 lazy `.ogg` BGM tracks asynchronously after load. `stamp_sw.cmake`
+  the 8 lazy `.ogg` BGM & stem tracks asynchronously after load. `stamp_sw.cmake`
   stamps `CACHE_NAME` with a 12-hex SHA-256 over `sw.js`,
-  `ManaClub.html`/`index.html`, `shell.css`, `shell.js`, `ManaClub.js`,
-  `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`, and all 3 icons.
+  `ManaClub.html`/`index.html`, `shell.css`, `shell.js`, `shell_*.js`,
+  `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
+  all 3 icons, and staged lazy BGMs (`/studio/` is excluded).
 - **Web Audio & Safari persistence:** handles `interrupted` recovery via
   `#mc-audio-toast`, requests `navigator.storage.persist()`, and displays a
   dismissible non-standalone WebKit storage warning banner (`#mc-storage-banner`)
@@ -133,8 +152,9 @@ Run the zero-dependency Node 22+ CDP test against
 
 ```powershell
 node tools/web_e2e_smoke.mjs            # fast smoke test
-node tools/web_e2e_smoke.mjs --full-e2e # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal, zip-import UI & rotate checks
-node tools/web_e2e_smoke.mjs --golden   # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
+node tools/web_e2e_smoke.mjs --full-e2e    # CSP, splash, campaign, IDBFS, offline PWA, touch-drag, modal, zip-import UI & rotate checks
+node tools/web_e2e_smoke.mjs --golden      # compare WebGL2 288x512 Title, Settings & StarterPicker against desktop golden PNGs
+node tools/web_e2e_smoke.mjs --studio-only # verify isolated /studio/ Browser Pack Studio & ManaClubStudioCore.wasm
 ```
 
 - **Desktop golden regression harness (`game/golden_capture.*`):** non-null
@@ -188,13 +208,19 @@ Before calling `cf deploy`, [scripts/deploy_web.ps1](../scripts/deploy_web.ps1)
 enforces 6 gates:
 
 1. **Public-repo audit:** runs `python tools/audit_public_repo.py`.
-2. **Required bundle files (14) & `_headers` validation:** checks `index.html`,
-   `shell.css`, `shell.js`, `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`,
-   `manifest.webmanifest`, `icon-192.png`, `icon-512.png`,
-   `apple-touch-icon.png`, `sw.js`, `_headers`, `NOTICE.txt`, and `BUILD.json`;
-   verifies `must-revalidate`, `nosniff`, `application/manifest+json`, strict
-   CSP (no `'unsafe-inline'`, requires `frame-ancestors 'none'`), and headers
-   for any staged lazy BGM `.ogg` files.
+2. **Required bundle files (22 player + 7 `/studio/`) & `_headers` validation:**
+   checks `index.html`, `shell.css`, `shell.js`, all 8 `shell_*.js` ES modules,
+   `ManaClub.js`, `ManaClub.wasm`, `ManaClub.data`, `manifest.webmanifest`,
+   `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `sw.js`, `_headers`,
+   `NOTICE.txt`, and `BUILD.json`, plus separately staged `studio/index.html`,
+   `studio/studio.css`, `studio/studio.js`, `studio/studio_worker.js`,
+   `studio/studio_zip.js`, `studio/ManaClubStudioCore.js`, and
+   `studio/ManaClubStudioCore.wasm` (excluded from `ManaClub.data`, `sw.js`,
+   and root `BUILD.json` budgets); verifies `must-revalidate`, `nosniff`,
+   `application/manifest+json`, strict CSP (no `'unsafe-inline'`, requires
+   `frame-ancestors 'none'`, `script-src 'self' 'wasm-unsafe-eval'` and
+   `worker-src 'self'` on `/studio/`), and headers for any of the 8 staged lazy
+   BGM / stem `.ogg` files.
 3. **Exact `sw.js` SHA-256 stamp:** rejects unstamped `CACHE_PREFIX + "v1"` or
    mismatched hash against `stamp_sw.cmake` inputs.
 4. **`BUILD.json` verification:** requires exact file list (no subdirs), byte

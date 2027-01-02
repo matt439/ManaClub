@@ -2,11 +2,13 @@
 
 This guide walks through creating, validating, balancing, and optionally
 illustrating a brand-new ManaClub content pack from scratch. For the complete
-field-by-field reference (including v4.0 card mechanics, `replacements`,
-`protection_colors`, v4.0 counters, combinable `ModifierFlags`, `EmblemDef`,
-`cosmetics`, `limited_cubes`, per-club `room`/`props`/`master_modifier`/BGM,
-secret NPC `unlock_condition`/`rule_overrides`, `achievements.json`,
-`bounties.json`, `quests.json`, `rivals.json`, `tutorial.json`, and survival
+field-by-field reference (including v5.0 alt-cost/ally/multi-face and v4.0
+card mechanics, `replacements`, `protection_colors`, v4.0 counters, combinable
+`ModifierFlags`, `EmblemDef`, `palette.moods`, `cosmetics`, `limited_cubes`,
+per-club `room`/`props`/`mood_id`/`master_modifier`/BGM, secret NPC
+`unlock_condition`/`rule_overrides`, `achievements.json`, `bounties.json`,
+branching `quests.json`, `rivals.json`, `beats.json`, `spire.json`,
+`locales/*.json`, `tutorial.json`, adaptive audio layers, and survival
 `puzzles.json`), see [docs/pack-schema.md](pack-schema.md).
 
 ## 1. Where to place your pack
@@ -32,9 +34,12 @@ must match `"id"` in `pack.json`.
     ├── puzzles.json       # optional
     ├── achievements.json  # optional
     ├── bounties.json      # optional
-    ├── quests.json        # optional
+    ├── quests.json        # optional (supports branching quests)
     ├── rivals.json        # optional
-    └── tutorial.json      # optional
+    ├── beats.json         # optional (clubhouse beat sheets)
+    ├── spire.json         # optional (Relic Spire roguelite relics & encounters)
+    ├── tutorial.json      # optional
+    └── locales/           # optional (per-locale JSON translation tables)
 ```
 
 ## 2. Create the minimal 5-file pack
@@ -322,16 +327,18 @@ cleanly to procedural rendering and fallback BGM.
    ```
 
 4. Frame names match card `id`/`art`, NPC `id`/`portrait`, rival `portrait`,
-   and club `id`/`badge_art`. For `overworld`, supply the 41 standard frames
-   (32 character walk frames + 9 `station_*` Hub frames) plus any optional
-   `room.floor_tile_key` / `room.table_tile_key` keys.
+   and club `id`/`badge_art`. For `overworld`, supply the 42 standard frames
+   (32 character walk frames + 10 `station_*` Hub frames incl. `station_spire`)
+   plus any optional `room.floor_tile_key` / `room.table_tile_key` keys.
 5. Re-run `ManaClubPackValidator --strict`.
 
 ### Ogg Vorbis music (`audio/<stem>.ogg`)
 
 1. Wire stems under `pack.json` `audio` (`club_bgm`, `duel_bgm`, `boss_bgm`,
-   `cup_bgm`, `puzzle_bgm`, `victory_bgm`), and optionally per-club
-   `room_bgm`/`duel_bgm`, per-NPC `duel_bgm`, or per-rival-stage `duel_bgm`.
+   `cup_bgm`, `puzzle_bgm`, `victory_bgm`, `spire_bgm`, plus optional
+   `adaptive_layers` mapping a track stem to `tension_stem` / `low_life_stem`),
+   and optionally per-club `room_bgm`/`duel_bgm`, per-NPC `duel_bgm`, or
+   per-rival-stage `duel_bgm`.
 2. Export compact looping **Ogg Vorbis (`.ogg`)** tracks so web bundles stay
    within Brotli budgets. Playback unlocks automatically on the first user tap.
 
@@ -398,10 +405,13 @@ out/build/x64-debug-packs/game/ManaClub.exe
 Use **`PackSelectState`** (accessible from `Title`; `Settings` -> `DATA`
 provides pack cycling, refresh, and desktop reload) to switch, rescan, delete,
 and `.zip`-import packs at runtime (selection persists in `active_pack.json`, and
-each pack keeps isolated `save_<pack_id>.json` [v9] and `resume_<pack_id>.json`
-[v4] files). Press **`F5`** on desktop to transactionally hot-reload the active pack
-while iterating on JSON, PNG, or Ogg files. `ManaClubPackLoaderTests`
-automatically validates every pack under `MANACLUB_EXTRA_PACKS_DIR`.
+each pack keeps isolated `save_<pack_id>.json` [v10], `resume_<pack_id>.json`
+[v5], `spire_run_<pack_id>.json` [v1], and `replays/<pack_id>/` [v1] files).
+Press **`F5`** on desktop to transactionally hot-reload the active pack while
+iterating on JSON, PNG, or Ogg files. You can also validate, solve puzzles, and
+run quick balance checks in the zero-backend **Browser Pack Studio** at
+`/studio/`. `ManaClubPackLoaderTests` automatically validates every pack under
+`MANACLUB_EXTRA_PACKS_DIR`.
 
 ## 7. Importing `.zip` packs (Web IDBFS & Desktop)
 

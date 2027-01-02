@@ -332,7 +332,13 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 	CHECK(session->theme_ctx().tr("title.packs", "PACKS") == "Paquetes");
 	CHECK(session->theme_ctx().tr("missing.key", "FALLBACK") == "FALLBACK");
 
-	// Japanese locale expands dynamic glyph atlas with non-ASCII code points.
+	// Synthetic Japanese locale expands dynamic glyph atlas with non-ASCII code points.
+	// (Demo pack ships en + es only; CJK fallback remains supported via pack locales.)
+	world::LocaleTable synth_ja;
+	synth_ja.code = "ja";
+	synth_ja.display_name = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";
+	synth_ja.ui_strings["title.settings"] = "\xE8\xA8\xAD\xE5\xAE\x9A";
+	session->pack.locales["ja"] = synth_ja;
 	const std::size_t pre_ja_glyphs = session->glyph_atlas().glyph_count();
 	session->set_active_locale("ja");
 	REQUIRE(session->active_locale_table() != nullptr);

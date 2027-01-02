@@ -641,7 +641,8 @@ namespace
 						   "spell effect."});
 		}
 
-		if (!source.is_trigger && effect.target == rules::EffectTarget::self)
+		if (!source.is_trigger && effect.target == rules::EffectTarget::self &&
+			(source.is_spell || effect.kind != rules::EffectKind::transform_permanent))
 		{
 			err(".target", {" non-trigger spell cannot use target 'self'."});
 		}
@@ -3942,6 +3943,10 @@ namespace
 								 {"spire encounter '", enc.id, "' tier '", enc.tier,
 								  "' must be 'standard', 'elite', or 'boss'."});
 				}
+				if (!enc.deck_id.empty())
+				{
+					referenced_decks.insert(enc.deck_id);
+				}
 				if (!enc.deck_id.empty() && !deck_ids.contains(enc.deck_id))
 				{
 					add_pack_err(out, pack.id, "spire.json", enc.id, field + ".deck_id",
@@ -4524,6 +4529,11 @@ namespace
 					card_art_refs.insert(key);
 					card_entity_refs.emplace_back(card.id, key);
 				}
+				if (card.back_face.has_value() && !card.back_face->art.empty())
+				{
+					card_art_refs.insert(card.back_face->art);
+					card_entity_refs.emplace_back(card.id, card.back_face->art);
+				}
 			}
 			check_sprite_sheet_role(out, *inventory, aggregated_sheet_usage,
 									pack.art_sheets.card_art, "card_art", card_art_refs,
@@ -4621,7 +4631,8 @@ namespace
 				constexpr const char* stations[] = {
 					"station_shop",	   "station_deck",		"station_tournament",
 					"station_trophy",  "station_directory", "station_limited",
-					"station_puzzles", "station_bounties",	"station_skirmish"};
+					"station_puzzles", "station_bounties",	"station_skirmish",
+					"station_spire"};
 				for (const char* st : stations)
 				{
 					overworld_refs.insert(st);

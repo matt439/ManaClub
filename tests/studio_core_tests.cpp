@@ -41,10 +41,12 @@ std::string read_text_file(const std::filesystem::path& path)
 std::string load_demo_files_map_json()
 {
 	const std::filesystem::path root(MANACLUB_DEMO_PACK_DIR);
-	constexpr std::array<const char*, 12> k_files = {
-		"pack.json",		 "palette.json",	 "cards.json",	 "decks.json",
-		"clubs.json",		 "boosters.json",	 "puzzles.json", "achievements.json",
-		"bounties.json",	 "quests.json",		 "rivals.json",	 "tutorial.json",
+	constexpr std::array<const char*, 17> k_files = {
+		"pack.json",		 "palette.json",	 "cards.json",	   "decks.json",
+		"clubs.json",		 "boosters.json",	 "puzzles.json",   "achievements.json",
+		"bounties.json",	 "quests.json",		 "rivals.json",	   "tutorial.json",
+		"beats.json",		 "spire.json",		 "locales/en.json", "locales/es.json",
+		"locales/ja.json",
 	};
 
 	labrador::JsonWriter w(false);
@@ -89,10 +91,10 @@ TEST_CASE("studio_core validates demo pack and returns accurate stats")
 	CHECK_FALSE(root.string("display_name").empty());
 
 	const labrador::JsonValue stats = root.object("stats");
-	CHECK(stats.integer("cards") == 192);
-	CHECK(stats.integer("decks") == 46);
+	CHECK(stats.integer("cards") == 208);
+	CHECK(stats.integer("decks") == 50);
 	CHECK(stats.integer("clubs") == 6);
-	CHECK(stats.integer("puzzles") == 32);
+	CHECK(stats.integer("puzzles") == 35);
 	CHECK(stats.integer("boosters") == 9);
 
 	const labrador::JsonValue diags = root.array("diagnostics");
@@ -114,7 +116,7 @@ TEST_CASE("studio_core solves demo puzzles deterministically")
 	CHECK(root.boolean("all_solved"));
 
 	const labrador::JsonValue results = root.array("results");
-	CHECK(results.size() == 32u);
+	CHECK(results.size() == 35u);
 	for (std::size_t i = 0; i < results.size(); ++i)
 	{
 		const labrador::JsonValue item = results.at(i);

@@ -318,7 +318,7 @@
       "name": "Sable's Shade",
       "title": "Briar Sentry",
       "portrait": "npc_sable",
-      "deck_id": "sable_grove_deck",
+      "deck_id": "v5_shifting_paths",
       "ai_tier": "veteran",
       "reward_currency": 45,
       "mood_id": "pocket_green"

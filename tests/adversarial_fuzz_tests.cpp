@@ -576,7 +576,7 @@ TEST_CASE("Adversarial resume snapshots reject corrupted, legacy, deep, oversize
 		oversized_resume,
 		R"({"schema_version":0,"pack_id":"demo"})",
 		R"({"schema_version":1,"pack_id":"demo"})",
-		R"({"schema_version":5,"pack_id":"demo"})",
+		R"({"schema_version":6,"pack_id":"demo"})",
 		R"({"schema_version":2147483647,"pack_id":"demo"})",
 		R"({"schema_version":-1,"pack_id":"demo"})",
 		R"({"schema_version":4,"pack_id":"../demo"})",

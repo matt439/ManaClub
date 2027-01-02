@@ -931,7 +931,7 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 TEST_CASE("All 46 demo decks complete headless veteran AI-vs-AI soak cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	REQUIRE(pack.decks.size() == 46);
+	REQUIRE(pack.decks.size() == 50);
 	const rules::CardCatalog catalog(pack.cards);
 
 	auto count_non_token_cards = [&catalog](const rules::MatchState& m) -> int
@@ -1137,7 +1137,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 
 	// 2) Verify all 32 demo puzzles (10 easy, 11 medium, 11 hard, incl. 3 survive puzzles) with
 	// progressive hints and par_actions.
-	REQUIRE(pack.puzzles.size() == 32);
+	REQUIRE(pack.puzzles.size() == 35);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
@@ -1162,7 +1162,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		CHECK(p.par_actions >= 1);
 	}
 	CHECK(easy_count == 10);
-	CHECK(medium_count == 11);
+	CHECK(medium_count == 14);
 	CHECK(hard_count == 11);
 	CHECK(survive_count == 3);
 
@@ -2192,6 +2192,26 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			}
 			REQUIRE(guard < 200);
 		}
+		else if (p.id == "pz_v5_kicker_convoke_lethal")
+		{
+			cast_and_resolve(m, "v5_kicker_bolt", {rules::TargetKind::player, 1}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_v5_delve_escape_lethal")
+		{
+			cast_and_resolve(m, "v5_delve_archive", {}, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", {rules::TargetKind::player, 1}, {}, tier);
+		}
+		else if (p.id == "pz_v5_mdfc_adv_lethal")
+		{
+			const int duelist_id = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "v5_mdfc_grove", {rules::TargetKind::permanent, duelist_id}, {},
+							 tier);
+			cast_and_resolve(m, "v5_mdfc_spark", {rules::TargetKind::player, 1}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
@@ -2221,14 +2241,14 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		++solved_count;
 	}
 
-	CHECK(solved_count == 32);
+	CHECK(solved_count == 35);
 }
 
 TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and champion emblem")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	CHECK(pack.cards.size() == 192);
-	CHECK(pack.decks.size() == 46);
+	CHECK(pack.cards.size() == 208);
+	CHECK(pack.decks.size() == 50);
 
 	bool has_enters_plus = false;
 	bool has_prevent_next = false;
@@ -2347,7 +2367,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.author == "ManaClub");
-	CHECK(pack.version == "2.0.0");
+	CHECK(pack.version == "3.0.0");
 	CHECK_FALSE(pack.description.empty());
 	CHECK(pack.icon == "badge_citadel");
 	CHECK(pack.crafting_shards.cost_common > pack.crafting_shards.refund_common);
@@ -2357,7 +2377,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 	CHECK(pack.limited_entry_fees.keeper_draft_fee == 200);
 	CHECK(pack.limited_entry_fees.keeper_sealed_fee == 250);
 
-	CHECK(pack.cards.size() == 192);
+	CHECK(pack.cards.size() == 208);
 	bool has_cost_modifier = false;
 	bool has_static_rule = false;
 	bool has_red_ward = false;
@@ -2459,7 +2479,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 
 	CHECK(pack.pack_achievements.size() == 5);
 	CHECK(pack.pack_bounties.size() == 5);
-	CHECK(pack.quests.size() == 5);
+	CHECK(pack.quests.size() == 7);
 	REQUIRE(pack.rival_arcs.size() == 1);
 	CHECK(pack.rival_arcs[0].stages.size() == 3);
 
@@ -2947,7 +2967,7 @@ TEST_CASE("demo booster coverage covers all 14 colorless cards and 10 dual lands
 			}
 		}
 	}
-	CHECK(colorless_count == 14);
+	CHECK(colorless_count == 15);
 	CHECK(dual_count == 10);
 	CHECK(basic_count == 5);
 

@@ -261,13 +261,16 @@ inline void copy_demo_pack_with_id(const std::filesystem::path& dest_dir,
 	pack_json.replace(pos, needle.size(), "\"id\": \"" + pack_id + "\"");
 	write_text_file(dest_dir / "pack.json", pack_json);
 
-	constexpr std::array<const char*, 6> copy_files = {{
+	constexpr std::array<const char*, 9> copy_files = {{
 		"palette.json",
 		"cards.json",
 		"decks.json",
 		"clubs.json",
 		"boosters.json",
 		"puzzles.json",
+		"quests.json",
+		"beats.json",
+		"spire.json",
 	}};
 	for (const char* name : copy_files)
 	{
@@ -276,6 +279,20 @@ inline void copy_demo_pack_with_id(const std::filesystem::path& dest_dir,
 		if (std::filesystem::exists(src_file, ec) && !ec)
 		{
 			write_text_file(dest_dir / name, read_text_file(src_file));
+		}
+	}
+	const std::filesystem::path src_locales = src_dir / "locales";
+	std::error_code loc_ec;
+	if (std::filesystem::is_directory(src_locales, loc_ec) && !loc_ec)
+	{
+		std::filesystem::create_directories(dest_dir / "locales");
+		for (const auto& entry : std::filesystem::directory_iterator(src_locales))
+		{
+			if (entry.is_regular_file())
+			{
+				write_text_file(dest_dir / "locales" / entry.path().filename(),
+								read_text_file(entry.path()));
+			}
 		}
 	}
 }

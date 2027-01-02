@@ -601,6 +601,27 @@ def verify_demo_assets(
         report.errors.append("pack.json: missing or non-object 'audio' section")
     else:
         for role, stem in audio_cfg.items():
+            if role == "adaptive_layers":
+                if not isinstance(stem, dict):
+                    report.errors.append("pack.json: audio.adaptive_layers must be an object")
+                    continue
+                for base_stem, layer in stem.items():
+                    if not isinstance(layer, dict):
+                        report.errors.append(
+                            f"pack.json: audio.adaptive_layers.{base_stem} must be an object"
+                        )
+                        continue
+                    for layer_role in ("tension_stem", "low_life_stem"):
+                        layer_stem = layer.get(layer_role)
+                        if layer_stem is not None and layer_stem != "":
+                            _check_audio_stem(
+                                f"pack.json: audio.adaptive_layers.{base_stem}.{layer_role}",
+                                layer_stem,
+                                audio_dir,
+                                checked_audio_stems,
+                                report,
+                            )
+                continue
             _check_audio_stem(f"pack.json: audio.{role}", stem, audio_dir, checked_audio_stems, report)
 
     card_art_stem = resolved_stems.get("card_art")
@@ -614,6 +635,11 @@ def verify_demo_assets(
             art_key = card.get("art") or card.get("id")
             if isinstance(art_key, str) and art_key:
                 card_art_keys.add(art_key)
+            back_face = card.get("back_face")
+            if isinstance(back_face, dict):
+                back_art_key = back_face.get("art")
+                if isinstance(back_art_key, str) and back_art_key:
+                    card_art_keys.add(back_art_key)
         report.errors.extend(
             _compare_key_sets(
                 "cards.json",

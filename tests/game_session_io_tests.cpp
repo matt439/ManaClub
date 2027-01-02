@@ -1266,7 +1266,7 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		CHECK(report.find("demo") != std::string::npos);
 		CHECK(report.find("Windows") != std::string::npos);
 		CHECK(report.find("v10") != std::string::npos);
-		CHECK(report.find("v4") != std::string::npos);
+		CHECK(report.find("v5") != std::string::npos);
 		CHECK(report.find("576x1024") != std::string::npos);
 		CHECK(report.find("1.50") != std::string::npos);
 		CHECK(report.find("120 Hz") != std::string::npos);

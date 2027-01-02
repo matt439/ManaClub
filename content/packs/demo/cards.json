@@ -4662,14 +4662,13 @@
           "loyalty_delta": -2,
           "effects": [
             {
-              "kind": "add_plus_counters",
+              "kind": "add_shield_counters",
               "amount": 1,
               "target": "friendly_creature"
             },
             {
-              "kind": "add_shield_counters",
-              "amount": 1,
-              "target": "friendly_creature"
+              "kind": "gain_life",
+              "amount": 2
             }
           ]
         },
@@ -4701,7 +4700,7 @@
           }
         }
       ],
-      "rules_text": "+1: Gain 2 life, make a 1/1 Militia. -2: +1/+1 and shield counter on ally. -6: Emblem (+1/+1, vigilance, upkeep +1 life).",
+      "rules_text": "+1: Gain 2 life, make a 1/1 Militia. -2: Shield counter on ally, gain 2 life. -6: Emblem (+1/+1, vigilance, upkeep +1 life).",
       "flavor_text": "Keep your lamps high and no flank breaks alone.",
       "art": "v5_ally_soren"
     },
@@ -4786,8 +4785,7 @@
         "effects": [
           {
             "kind": "fetch_basic_land",
-            "amount": 1,
-            "enters_tapped": true
+            "amount": 1
           }
         ],
         "rules_text": "Search for a basic land and put it onto the battlefield tapped.",

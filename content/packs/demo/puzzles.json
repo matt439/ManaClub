@@ -1973,8 +1973,8 @@
       "hint": "Cast Echoes of the Archive to draw Cinder Bolt, then finish your opponent with it!",
       "hints": [
         "Your graveyard holds four cards ready to fuel Echoes of the Archive.",
-        "The top card of your library is Cinder Bolt (3 damage for R).",
-        "Cast Echoes of the Archive, then cast Cinder Bolt targeting your opponent for exact 3 lethal!"
+        "The top card of your library is Cinder Bolt (2 damage for R).",
+        "Cast Echoes of the Archive, then cast Cinder Bolt targeting your opponent for exact 2 lethal!"
       ],
       "par_actions": 2,
       "reward_currency": 45,
@@ -2018,7 +2018,7 @@
         ]
       },
       "opponent": {
-        "life": 3,
+        "life": 2,
         "hand": [],
         "battlefield": [],
         "graveyard": [],

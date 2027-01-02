@@ -4564,7 +4564,8 @@ namespace
 				const std::string locale_file = "locales/" + code + ".json";
 				const auto check_locale_map =
 					[&](const char* map_name, const char* kind,
-						const std::map<std::string, std::string>& entries, const auto& is_known)
+						const std::map<std::string, std::string, std::less<>>& entries,
+						const auto& is_known)
 				{
 					for (const auto& [key, value] : entries)
 					{

@@ -1032,7 +1032,7 @@ world::LocaleTable load_locale_table(const labrador::JsonDocument& doc,
 	};
 	root.reject_unknown_keys(allowed);
 
-	auto read_locale_map = [&](std::string_view key)
+	auto read_locale_map = [&](const char* key)
 	{
 		std::map<std::string, std::string, std::less<>> out;
 		for (auto& [k, v] : codec::read_string_string_map(root, key))

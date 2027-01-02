@@ -101,7 +101,7 @@ namespace
 		return fallback;
 	}
 
-	void append_map_values(const std::map<std::string, std::string>& map,
+	void append_map_values(const std::map<std::string, std::string, std::less<>>& map,
 						   std::vector<std::string_view>& out)
 	{
 		for (const auto& [key, value] : map)

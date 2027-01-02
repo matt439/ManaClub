@@ -141,7 +141,7 @@ namespace
 		pool.reserve(catalog.size());
 		for (const CardDef& def : catalog.all())
 		{
-			if (card_matches_color_filter(def, colors))
+			if (!def.is_token && card_matches_color_filter(def, colors))
 			{
 				pool.push_back(def.id);
 			}
@@ -150,7 +150,10 @@ namespace
 		{
 			for (const CardDef& def : catalog.all())
 			{
-				pool.push_back(def.id);
+				if (!def.is_token)
+				{
+					pool.push_back(def.id);
+				}
 			}
 		}
 		return pool;
@@ -545,7 +548,7 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 				std::string fallback_basic;
 				for (const CardDef& def : catalog.all())
 				{
-					if (!is_basic_land_def(def))
+					if (def.is_token || !is_basic_land_def(def))
 					{
 						continue;
 					}
@@ -718,10 +721,16 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 				advance_shallow_ismcts_rollout(job.sim_scratch, catalog, job.ai_player);
 				const int eval =
 					evaluate_board(job.sim_scratch, catalog, job.ai_player, &profile);
-				if (job.sim_scratch.winner.has_value() &&
-					*job.sim_scratch.winner == job.ai_player)
+				if (job.sim_scratch.winner.has_value())
 				{
-					++job.beam_win_counts[ci];
+					if (*job.sim_scratch.winner == job.ai_player)
+					{
+						++job.beam_win_counts[ci];
+					}
+					else
+					{
+						--job.beam_win_counts[ci];
+					}
 				}
 				// Clamp non-terminal noise cleanly while still rewarding wins and
 				// heavily penalizing losses.
@@ -738,22 +747,34 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 		++job.beam_det_cursor;
 	}
 
-	// Pick the best candidate across determinizations (guaranteed wins first,
-	// then highest combined heuristic + mean determinized board delta).
+	// Pick the best evaluated candidate across determinizations (net wins
+	// minus losses first, then combined heuristic + determinized board delta).
+	// Skip candidates with eval_cnt == 0 so unverified/illegal actions never
+	// win on a stale base_score.
+	bool found_valid = false;
 	std::size_t best_idx = 0;
-	int best_wins = -1;
+	int best_wins = std::numeric_limits<int>::min();
 	std::int64_t best_combined = std::numeric_limits<std::int64_t>::min();
 	for (std::size_t i = 0; i < beam_size; ++i)
 	{
 		const int eval_cnt = job.beam_eval_counts[i];
+		if (eval_cnt <= 0)
+		{
+			continue;
+		}
 		const int wins = job.beam_win_counts[i];
 		const std::int64_t mean_delta =
-			(eval_cnt > 0) ? (job.beam_score_sums[i] / static_cast<std::int64_t>(eval_cnt)) : 0;
+			job.beam_score_sums[i] / static_cast<std::int64_t>(eval_cnt);
+		// base_score from evaluate_card_mode already bakes in single-world
+		// delta / 2; weight mean_delta by 1/2 so the rollout delta is not
+		// double-counted against base_score.
 		const std::int64_t combined =
-			static_cast<std::int64_t>(job.top_candidates[i].base_score) + mean_delta;
-		const bool better = (wins > best_wins) || (wins == best_wins && combined > best_combined);
+			static_cast<std::int64_t>(job.top_candidates[i].base_score) + (mean_delta / 2);
+		const bool better = !found_valid || (wins > best_wins) ||
+							(wins == best_wins && combined > best_combined);
 		if (better)
 		{
+			found_valid = true;
 			best_wins = wins;
 			best_combined = combined;
 			best_idx = i;
@@ -762,7 +783,7 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 
 	// Preserve any higher-scoring baseline decision only if the beam itself
 	// found zero valid evaluations; otherwise adopt the beam winner.
-	if (job.beam_eval_counts[best_idx] > 0)
+	if (found_valid)
 	{
 		const AiBeamCandidate& winner = job.top_candidates[best_idx];
 		job.best_decision = winner.decision;

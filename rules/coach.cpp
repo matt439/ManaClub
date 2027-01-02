@@ -17,7 +17,9 @@ namespace
 {
 	constexpr int coach_eval_scale = 10;
 	constexpr int coach_terminal_eval = 10000;
+	constexpr int coach_nonterminal_eval_cap = 8000;
 	constexpr int coach_lethal_threshold = 9000;
+	constexpr int coach_max_sims_per_decision = 24;
 
 	std::uint64_t hash_u64(std::uint64_t h, std::uint64_t v) noexcept
 	{
@@ -57,7 +59,7 @@ namespace
 		const std::int64_t scaled =
 			static_cast<std::int64_t>(raw) * static_cast<std::int64_t>(coach_eval_scale);
 		return static_cast<int>(std::clamp<std::int64_t>(
-			scaled, -(coach_terminal_eval - 1000), (coach_terminal_eval - 1000)));
+			scaled, -coach_nonterminal_eval_cap, coach_nonterminal_eval_cap));
 	}
 
 	bool has_any_legal_attacker(const MatchState& state, const CardCatalog& catalog,
@@ -236,6 +238,7 @@ namespace
 		fast_profile.max_instant_lookahead_sims = 0;
 
 		const int start_turn = sim.turn_number;
+		bool opp_responded = false;
 		for (int step = 0; step < 32 && !match_over(sim); ++step)
 		{
 			if (sim.turn_number != start_turn)
@@ -366,10 +369,12 @@ namespace
 				}
 				break;
 			}
-			// Non-combat command: allow the opponent to respond briefly, then stop
-			// once stack and pending choices are clear.
-			if (sim.priority_player == opp && step == 0)
+			// Non-combat command: allow the opponent one symmetric response
+			// window once stack and pending choices are clear, regardless of
+			// how many steps the player's own stack took to resolve.
+			if (sim.priority_player == opp && !opp_responded)
 			{
+				opp_responded = true;
 				const AiDecision d =
 					choose_ai_action(sim, catalog, opp, AiDifficulty::rookie, &fast_profile);
 				if (d.kind == AiActionKind::pass)
@@ -524,10 +529,13 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 	AiProfile coach_profile = AiProfile::from_difficulty(AiDifficulty::master);
 	coach_profile.search_beam_width = 4;
 	coach_profile.ismcts_determinizations = 2;
+	coach_profile.max_instant_lookahead_sims = 4;
 
 	MatchState det_state;
 	MatchState played_sim;
 	MatchState rec_sim;
+	AiThinkJob think_job;
+	std::optional<BlunderMoment> divergence_notice;
 
 	for (std::size_t i = 0; i < commands.size(); ++i)
 	{
@@ -541,6 +549,8 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 			const PlayerMatchView view = make_player_view(state, analyzed_player, &catalog);
 			const std::uint64_t seed = view_coach_seed(view, i);
 			sample_determinization(view, catalog, {}, seed, det_state);
+			det_state.players[0].adventure_exile = state.players[0].adventure_exile;
+			det_state.players[1].adventure_exile = state.players[1].adventure_exile;
 
 			const int eval_before =
 				evaluate_coach_score(det_state, catalog, analyzed_player, coach_profile);
@@ -554,30 +564,36 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 				const int eval_after =
 					evaluate_coach_score(played_sim, catalog, analyzed_player, coach_profile);
 
-				const AiDecision rec = choose_ai_action(det_state, catalog, analyzed_player,
-														AiDifficulty::master, &coach_profile);
-				copy_for_sim(det_state, rec_sim);
-				if (apply_ai_decision(rec_sim, catalog, analyzed_player, rec))
+				begin_ai_think(think_job, det_state, analyzed_player, AiDifficulty::master,
+							   &coach_profile);
+				const bool finished = step_ai_think(think_job, det_state, catalog,
+													coach_max_sims_per_decision, &coach_profile);
+				if (finished || think_job.has_best_decision)
 				{
-					advance_coach_sim(rec_sim, catalog, analyzed_player, resolve_combat);
-					const int best_alt_eval =
-						evaluate_coach_score(rec_sim, catalog, analyzed_player, coach_profile);
-					const int swing = best_alt_eval - eval_after;
-					if (swing >= min_swing)
+					const AiDecision& rec = think_job.best_decision;
+					copy_for_sim(det_state, rec_sim);
+					if (apply_ai_decision(rec_sim, catalog, analyzed_player, rec))
 					{
-						BlunderMoment moment;
-						moment.command_index = i;
-						moment.turn_number = view.turn_number;
-						moment.phase = view.phase;
-						moment.eval_before = eval_before;
-						moment.eval_after = eval_after;
-						moment.best_alt_eval = best_alt_eval;
-						moment.swing = swing;
-						moment.played_summary = summarize_command(det_state, catalog, cmd);
-						moment.recommended_summary = clean_ai_summary(rec.summary);
-						moment.category = classify_blunder(cmd.kind, stack_was_empty, rec,
-														   eval_after, best_alt_eval);
-						moments.push_back(std::move(moment));
+						advance_coach_sim(rec_sim, catalog, analyzed_player, resolve_combat);
+						const int best_alt_eval =
+							evaluate_coach_score(rec_sim, catalog, analyzed_player, coach_profile);
+						const int swing = best_alt_eval - eval_after;
+						if (swing >= min_swing)
+						{
+							BlunderMoment moment;
+							moment.command_index = i;
+							moment.turn_number = view.turn_number;
+							moment.phase = view.phase;
+							moment.eval_before = eval_before;
+							moment.eval_after = eval_after;
+							moment.best_alt_eval = best_alt_eval;
+							moment.swing = swing;
+							moment.played_summary = summarize_command(det_state, catalog, cmd);
+							moment.recommended_summary = clean_ai_summary(rec.summary);
+							moment.category = classify_blunder(cmd.kind, stack_was_empty, rec,
+															   eval_after, best_alt_eval);
+							moments.push_back(std::move(moment));
+						}
 					}
 				}
 			}
@@ -585,6 +601,18 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 
 		if (!apply_command(state, catalog, cmd))
 		{
+			BlunderMoment div;
+			div.command_index = i;
+			div.turn_number = state.turn_number;
+			div.phase = state.phase;
+			div.swing = 0;
+			div.played_summary =
+				"Replay diverged at command " + std::to_string(i) + " (" +
+				summarize_command(state, catalog, cmd) + ")";
+			div.recommended_summary =
+				"Skipped remaining " + std::to_string(commands.size() - i) + " command(s)";
+			div.category = "REPLAY DIVERGENCE";
+			divergence_notice = std::move(div);
 			break;
 		}
 	}
@@ -598,9 +626,15 @@ std::vector<BlunderMoment> analyze_match_blunders(const MatchState& initial_stat
 					 }
 					 return a.command_index < b.command_index;
 				 });
-	if (moments.size() > max_moments)
+	const std::size_t blunder_cap =
+		(divergence_notice.has_value() && max_moments > 0) ? (max_moments - 1) : max_moments;
+	if (moments.size() > blunder_cap)
 	{
-		moments.resize(max_moments);
+		moments.resize(blunder_cap);
+	}
+	if (divergence_notice.has_value())
+	{
+		moments.push_back(std::move(*divergence_notice));
 	}
 	return moments;
 }

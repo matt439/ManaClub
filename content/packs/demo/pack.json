@@ -358,13 +358,8 @@
     },
     {
       "code": "es",
-      "display_name": "Espanol",
+      "display_name": "Español",
       "file": "locales/es.json"
-    },
-    {
-      "code": "ja",
-      "display_name": "日本語",
-      "file": "locales/ja.json"
     }
   ]
 }

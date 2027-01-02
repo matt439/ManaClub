@@ -3,8 +3,12 @@
   "display_name": "English",
   "ui_strings": {
     "title.play": "Play",
+    "title.new_game": "New Game",
+    "title.continue": "Continue",
+    "title.tutorial": "Tutorial",
     "title.settings": "Settings",
     "title.packs": "Packs",
+    "title.quit": "Quit",
     "hub.spire": "Relic Spire",
     "hub.puzzles": "Puzzles",
     "hub.shop": "Shop",
@@ -18,7 +22,8 @@
     "duel.replay": "Replay",
     "common.back": "Back",
     "common.confirm": "Confirm",
-    "common.cancel": "Cancel"
+    "common.cancel": "Cancel",
+    "common.discard": "Discard"
   },
   "card_names": {
     "demo_plains": "Sunfield",

@@ -342,7 +342,8 @@ if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
     # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
     # Use -Oz and -flto (applied to all targets in root CMakeLists.txt), plus
-    # -Oz, -sMALLOC=emmalloc, and -sLZ4=1 at link time for Release size wins;
+    # -Oz, -sMALLOC=emmalloc, -sLZ4=1, -sNO_EXIT_RUNTIME=1, -sSUPPORT_LONGJMP=0,
+    # and -sEVAL_CTORS=2 at link time for Release size wins;
     # avoid --closure 1 because Module.labradorAudio, FS.syncfs, and
     # window.ManaClubBridge are shared across shell.js, JS libraries, and EM_JS hooks.
     target_link_options(ManaClub PRIVATE
@@ -350,6 +351,9 @@ if(EMSCRIPTEN)
         "$<$<CONFIG:Release>:-Oz>"
         "$<$<CONFIG:Release>:-sMALLOC=emmalloc>"
         "$<$<CONFIG:Release>:-sLZ4=1>"
+        "$<$<CONFIG:Release>:-sNO_EXIT_RUNTIME=1>"
+        "$<$<CONFIG:Release>:-sSUPPORT_LONGJMP=0>"
+        "$<$<CONFIG:Release>:-sEVAL_CTORS=2>"
     )
 else()
     install(FILES "${CMAKE_SOURCE_DIR}/LICENSE"

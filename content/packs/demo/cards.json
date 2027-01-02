@@ -4569,7 +4569,7 @@
       "id": "v5_convoke_golem",
       "name": "Foundry Sentinel",
       "cost": "5",
-      "type": "artifact",
+      "type": "creature",
       "rarity": "uncommon",
       "subtypes": [
         "Golem",

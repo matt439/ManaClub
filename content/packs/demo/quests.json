@@ -74,7 +74,7 @@
       "title": "Oath of the Spire",
       "description": "Win a duel with Blue spells to pledge yourself to the high Spire archives.",
       "club_id": "aether_spire",
-      "required_badges": 1,
+      "required_badges": 2,
       "prerequisite_quest_id": "q_founders_warmup",
       "exclusive_group_id": "branch_spire_allegiance",
       "objective": {
@@ -108,7 +108,7 @@
       "title": "Pact of the Vault",
       "description": "Win a duel with Black spells to answer the Vault's sealed summons.",
       "club_id": "obsidian_vault",
-      "required_badges": 1,
+      "required_badges": 3,
       "prerequisite_quest_id": "q_founders_warmup",
       "exclusive_group_id": "branch_spire_allegiance",
       "objective": {

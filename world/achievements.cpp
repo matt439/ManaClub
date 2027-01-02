@@ -217,6 +217,10 @@ std::string_view to_string(PredicateMetric metric) noexcept
 		return "win_rematch";
 	case PredicateMetric::win_with_subtype:
 		return "win_with_subtype";
+	case PredicateMetric::spire_clears:
+		return "spire_clears";
+	case PredicateMetric::spire_floor_reached:
+		return "spire_floor_reached";
 	}
 	return "wins";
 }
@@ -301,6 +305,10 @@ PredicateMetric parse_predicate_metric(std::string_view text)
 		return PredicateMetric::win_rematch;
 	if (text == "win_with_subtype")
 		return PredicateMetric::win_with_subtype;
+	if (text == "spire_clears")
+		return PredicateMetric::spire_clears;
+	if (text == "spire_floor_reached")
+		return PredicateMetric::spire_floor_reached;
 	throw std::invalid_argument("Unknown PredicateMetric '" + std::string(text) + "'.");
 }
 
@@ -561,6 +569,10 @@ int evaluate_predicate_value(const ProgressionPredicate& pred,
 			return 0;
 		}
 		return contains_string(ctx.last_deck_subtypes, pred.subtype) ? 1 : 0;
+	case PredicateMetric::spire_clears:
+		return std::max(0, ctx.spire_clears);
+	case PredicateMetric::spire_floor_reached:
+		return std::max(0, ctx.spire_highest_floor);
 	}
 	return 0;
 }

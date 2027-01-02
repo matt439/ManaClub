@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1595,6 +1596,8 @@ namespace
 							pack.audio.puzzle_bgm);
 		validate_asset_slug(out, pack.id, "pack.json", pack.id, "audio.victory_bgm",
 							pack.audio.victory_bgm);
+		validate_asset_slug(out, pack.id, "pack.json", pack.id, "audio.spire_bgm",
+							pack.audio.spire_bgm);
 		validate_asset_slug(out, pack.id, "pack.json", pack.id, "art_sheets.card_art",
 							pack.art_sheets.card_art);
 		validate_asset_slug(out, pack.id, "pack.json", pack.id, "art_sheets.portraits",
@@ -1630,6 +1633,89 @@ namespace
 				add_pack_err(out, pack.id, "palette.json", pack.id, field,
 							 {"palette '", field, "' value '", value,
 							  "' must be RRGGBB or RRGGBBAA without '#'."});
+			}
+		}
+
+		std::set<std::string> mood_ids;
+		for (std::size_t mi = 0; mi < pack.palette.moods.size(); ++mi)
+		{
+			const MoodThemeDef& mood = pack.palette.moods[mi];
+			const std::string field = "moods[" + std::to_string(mi) + "]";
+			if (mood.id.empty() || !is_valid_slug(mood.id))
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".id",
+							 {"palette ", field, ".id '", mood.id,
+							  "' must be a non-empty ASCII slug."});
+			}
+			else if (!mood_ids.insert(mood.id).second)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".id",
+							 {"palette has duplicate mood id '", mood.id, "'."});
+			}
+			if (mood.name.empty())
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".name",
+							 {"palette mood '", mood.id, "' must have a non-empty name."});
+			}
+			if (!std::isfinite(mood.strength) || mood.strength < 0.0f || mood.strength > 1.0f)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".strength",
+							 {"palette mood '", mood.id, "' strength must be in [0, 1]."});
+			}
+			if (mood.quantize_levels != 0 &&
+				(mood.quantize_levels < 2 || mood.quantize_levels > 64))
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".quantize_levels",
+							 {"palette mood '", mood.id,
+							  "' quantize_levels must be 0 (disabled) or in [2, 64]."});
+			}
+			if (!std::isfinite(mood.dither_strength) || mood.dither_strength < 0.0f ||
+				mood.dither_strength > 1.0f)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".dither_strength",
+							 {"palette mood '", mood.id, "' dither_strength must be in [0, 1]."});
+			}
+			if (!std::isfinite(mood.contrast) || mood.contrast < 0.1f || mood.contrast > 4.0f)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".contrast",
+							 {"palette mood '", mood.id, "' contrast must be in [0.1, 4.0]."});
+			}
+			if (!std::isfinite(mood.saturation) || mood.saturation < 0.0f || mood.saturation > 4.0f)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".saturation",
+							 {"palette mood '", mood.id, "' saturation must be in [0.0, 4.0]."});
+			}
+			if (!std::isfinite(mood.accent_preserve) || mood.accent_preserve < 0.0f ||
+				mood.accent_preserve > 1.0f)
+			{
+				add_pack_err(out, pack.id, "palette.json", mood.id, field + ".accent_preserve",
+							 {"palette mood '", mood.id, "' accent_preserve must be in [0, 1]."});
+			}
+			const std::pair<const char*, std::string_view> ramp_hexes[] = {
+				{"shadow_hex", mood.shadow_hex},
+				{"mid_dark_hex", mood.mid_dark_hex},
+				{"mid_light_hex", mood.mid_light_hex},
+				{"highlight_hex", mood.highlight_hex},
+			};
+			int ramp_set_count = 0;
+			for (const auto& [hex_field, hex_val] : ramp_hexes)
+			{
+				if (!hex_val.empty())
+				{
+					++ramp_set_count;
+					if (!is_valid_hex_string(hex_val))
+					{
+						add_pack_err(out, pack.id, "palette.json", mood.id, field + "." + hex_field,
+									 {"palette mood '", mood.id, "' ", hex_field, " value '",
+									  hex_val, "' must be RRGGBB or RRGGBBAA without '#'."});
+					}
+				}
+			}
+			if (emit_warnings && ramp_set_count > 0 && ramp_set_count < 4)
+			{
+				add_pack_warn(out, pack.id, "palette.json", mood.id, field,
+							  {"palette mood '", mood.id, "' specifies only ", ramp_set_count,
+							   " of 4 ramp hex colors (expected all 4 or none)."});
 			}
 		}
 
@@ -2369,6 +2455,20 @@ namespace
 			validate_asset_slug(out, pack.id, "clubs.json", club.id, "badge_art", club.badge_art);
 			validate_asset_slug(out, pack.id, "clubs.json", club.id, "room_bgm", club.room_bgm);
 			validate_asset_slug(out, pack.id, "clubs.json", club.id, "duel_bgm", club.duel_bgm);
+			if (!club.mood_id.empty())
+			{
+				validate_asset_slug(out, pack.id, "clubs.json", club.id, "mood_id", club.mood_id);
+				if (is_valid_slug(club.mood_id) && !mood_ids.empty() &&
+					!mood_ids.contains(club.mood_id))
+				{
+					add_pack_err(out, pack.id, "clubs.json", club.id, "mood_id",
+								 {"club '", club.id, "' references unknown mood_id '", club.mood_id,
+								  "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(club.mood_id, mood_ids));
+#endif
+				}
+			}
 			{
 				std::string mod_conflict;
 				if (modifiers_conflict(club.effective_modifiers(), &mod_conflict))
@@ -3090,6 +3190,19 @@ namespace
 		}
 
 		std::set<std::string> quest_ids;
+		std::map<std::string, const QuestDef*> quest_map;
+		for (const QuestDef& quest : pack.quests)
+		{
+			if (!quest.id.empty() && is_valid_slug(quest.id))
+			{
+				if (quest_ids.insert(quest.id).second)
+				{
+					quest_map.emplace(quest.id, &quest);
+				}
+			}
+		}
+
+		std::set<std::string> seen_quest_ids;
 		for (const QuestDef& quest : pack.quests)
 		{
 			if (quest.id.empty() || !is_valid_slug(quest.id))
@@ -3097,7 +3210,7 @@ namespace
 				add_pack_err(out, pack.id, "quests.json", quest.id, "id",
 							 {"quest id '", quest.id, "' must be a non-empty ASCII slug."});
 			}
-			else if (!quest_ids.insert(quest.id).second)
+			else if (!seen_quest_ids.insert(quest.id).second)
 			{
 				add_pack_err(out, pack.id, "quests.json", quest.id, "id",
 							 {"has duplicate quest id '", quest.id, "'."});
@@ -3150,10 +3263,103 @@ namespace
 				set_last_suggestion(out, closest_in_set(quest.unlocks_npc_id, npc_ids));
 #endif
 			}
+			if (!quest.prerequisite_quest_id.empty())
+			{
+				if (quest.prerequisite_quest_id == quest.id)
+				{
+					add_pack_err(out, pack.id, "quests.json", quest.id, "prerequisite_quest_id",
+								 {"quest '", quest.id, "' cannot list itself as prerequisite."});
+				}
+				else if (!quest_ids.contains(quest.prerequisite_quest_id))
+				{
+					add_pack_err(out, pack.id, "quests.json", quest.id, "prerequisite_quest_id",
+								 {"quest '", quest.id, "' references unknown prerequisite_quest_id '",
+								  quest.prerequisite_quest_id, "'."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(quest.prerequisite_quest_id, quest_ids));
+#endif
+				}
+				else if (!quest.exclusive_group_id.empty())
+				{
+					const auto prereq_it = quest_map.find(quest.prerequisite_quest_id);
+					if (prereq_it != quest_map.end() &&
+						prereq_it->second->exclusive_group_id == quest.exclusive_group_id)
+					{
+						add_pack_err(out, pack.id, "quests.json", quest.id, "prerequisite_quest_id",
+									 {"quest '", quest.id, "' requires prerequisite '",
+									  quest.prerequisite_quest_id,
+									  "' in the same exclusive_group_id '", quest.exclusive_group_id,
+									  "'."});
+					}
+				}
+			}
+			if (!quest.exclusive_group_id.empty() && !is_valid_slug(quest.exclusive_group_id))
+			{
+				add_pack_err(out, pack.id, "quests.json", quest.id, "exclusive_group_id",
+							 {"quest '", quest.id, "' exclusive_group_id '",
+							  quest.exclusive_group_id, "' must be a valid ASCII slug."});
+			}
+			if (!quest.requires_story_flag.empty() && !is_valid_slug(quest.requires_story_flag))
+			{
+				add_pack_err(out, pack.id, "quests.json", quest.id, "requires_story_flag",
+							 {"quest '", quest.id, "' requires_story_flag '",
+							  quest.requires_story_flag, "' must be a valid ASCII slug."});
+			}
 			validate_predicate_refs(out, pack.id, "quests.json", quest.id, "objective",
 									quest.objective, club_ids, npc_ids, puzzle_ids);
 			validate_predicate_threshold_bounds(out, pack.id, "quests.json", quest.id, "objective",
 												quest.objective);
+		}
+
+		// Detect multi-step cycles in quest prerequisite_quest_id links (3-color DFS).
+		{
+			std::map<std::string, int> visit_state; // 0=unvisited, 1=visiting, 2=done
+			std::set<std::string> cycle_reported;
+			for (const auto& [qid, qptr] : quest_map)
+			{
+				if (visit_state[qid] != 0 || qptr->prerequisite_quest_id.empty() ||
+					qptr->prerequisite_quest_id == qid)
+				{
+					continue;
+				}
+				std::vector<std::string> chain;
+				std::string cur = qid;
+				while (true)
+				{
+					const auto it = quest_map.find(cur);
+					if (it == quest_map.end() || it->second->prerequisite_quest_id.empty())
+					{
+						break;
+					}
+					const std::string& next = it->second->prerequisite_quest_id;
+					if (next == cur)
+					{
+						break;
+					}
+					const int state = visit_state[cur];
+					if (state == 2)
+					{
+						break;
+					}
+					if (state == 1)
+					{
+						if (cycle_reported.insert(cur).second)
+						{
+							add_pack_err(out, pack.id, "quests.json", cur, "prerequisite_quest_id",
+										 {"quest '", cur,
+										  "' prerequisite_quest_id forms a dependency cycle."});
+						}
+						break;
+					}
+					visit_state[cur] = 1;
+					chain.push_back(cur);
+					cur = next;
+				}
+				for (const std::string& done_id : chain)
+				{
+					visit_state[done_id] = 2;
+				}
+			}
 		}
 
 		std::set<std::string> rival_ids;
@@ -3353,6 +3559,89 @@ namespace
 					add_pack_err(out, pack.id, "tutorial.json", "tutorial", field + ".min_turn",
 								 {"tutorial.json field '", field, ".min_turn' (", *rule.min_turn,
 								  ") must be <= max_turn (", *rule.max_turn, ")."});
+				}
+			}
+		}
+
+		// Validate adaptive BGM layers (always check slugs; warn on unused base tracks/empty).
+		if (!pack.audio.adaptive_layers.empty())
+		{
+			std::set<std::string> known_base_stems;
+			const auto add_base = [&](const std::string& stem)
+			{
+				if (!stem.empty())
+				{
+					known_base_stems.insert(stem);
+				}
+			};
+			add_base(pack.audio.club_bgm);
+			add_base(pack.audio.duel_bgm);
+			add_base(pack.audio.boss_bgm);
+			add_base(pack.audio.cup_bgm);
+			add_base(pack.audio.puzzle_bgm);
+			add_base(pack.audio.victory_bgm);
+			add_base(pack.audio.spire_bgm);
+			for (const ClubDef& club : pack.clubs)
+			{
+				add_base(club.room_bgm);
+				add_base(club.duel_bgm);
+				for (const NpcDef& npc : club.npcs)
+				{
+					add_base(npc.duel_bgm);
+				}
+			}
+			for (const RivalArcDef& arc : pack.rival_arcs)
+			{
+				for (const RivalStageDef& stage : arc.stages)
+				{
+					add_base(stage.duel_bgm);
+				}
+			}
+			if (pack.has_tutorial)
+			{
+				add_base(pack.tutorial.tutor_npc.duel_bgm);
+			}
+
+			for (const auto& [base_stem, layer] : pack.audio.adaptive_layers)
+			{
+				if (base_stem.empty() || !is_valid_slug(base_stem))
+				{
+					add_pack_err(out, pack.id, "pack.json", base_stem, "audio.adaptive_layers",
+								 {"audio.adaptive_layers key '", base_stem,
+								  "' must be a non-empty ASCII slug."});
+				}
+				else if (emit_warnings && !known_base_stems.contains(base_stem))
+				{
+					add_pack_warn(out, pack.id, "pack.json", base_stem,
+								  "audio.adaptive_layers." + base_stem,
+								  {"audio.adaptive_layers key '", base_stem,
+								   "' does not match any configured base BGM track."});
+#if !defined(__EMSCRIPTEN__)
+					set_last_suggestion(out, closest_in_set(base_stem, known_base_stems));
+#endif
+				}
+				if (!layer.tension_stem.empty() && !is_valid_slug(layer.tension_stem))
+				{
+					add_pack_err(
+						out, pack.id, "pack.json", base_stem,
+						"audio.adaptive_layers." + base_stem + ".tension_stem",
+						{"audio.adaptive_layers '", base_stem, "' tension_stem '",
+						 layer.tension_stem, "' must be a valid ASCII slug."});
+				}
+				if (!layer.low_life_stem.empty() && !is_valid_slug(layer.low_life_stem))
+				{
+					add_pack_err(
+						out, pack.id, "pack.json", base_stem,
+						"audio.adaptive_layers." + base_stem + ".low_life_stem",
+						{"audio.adaptive_layers '", base_stem, "' low_life_stem '",
+						 layer.low_life_stem, "' must be a valid ASCII slug."});
+				}
+				if (emit_warnings && layer.tension_stem.empty() && layer.low_life_stem.empty())
+				{
+					add_pack_warn(out, pack.id, "pack.json", base_stem,
+								  "audio.adaptive_layers." + base_stem,
+								  {"audio.adaptive_layers '", base_stem,
+								   "' specifies neither tension_stem nor low_life_stem."});
 				}
 			}
 		}
@@ -3986,6 +4275,7 @@ namespace
 				{"cup_bgm", pack.audio.cup_bgm, false},
 				{"puzzle_bgm", pack.audio.puzzle_bgm, false},
 				{"victory_bgm", pack.audio.victory_bgm, false},
+				{"spire_bgm", pack.audio.spire_bgm, false},
 			};
 			for (const auto& [audio_field, stem, fatal_if_missing] : audio_fields)
 			{
@@ -4095,6 +4385,45 @@ namespace
 					set_last_suggestion(out, closest_in_set(pack.tutorial.tutor_npc.duel_bgm,
 															inventory->audio_stems));
 #endif
+				}
+			}
+			for (const auto& [base_stem, layer] : pack.audio.adaptive_layers)
+			{
+				if (!layer.tension_stem.empty())
+				{
+					referenced_audio_stems.insert(layer.tension_stem);
+					if (!inventory->audio_stems.contains(layer.tension_stem))
+					{
+						add_diag_parts(out, PackDiagnosticSeverity::warning,
+									   "audio/" + layer.tension_stem + ".ogg", base_stem,
+									   "audio.adaptive_layers." + base_stem + ".tension_stem",
+									   {"Missing audio file 'audio/", layer.tension_stem,
+										".ogg' referenced by adaptive_layers '", base_stem,
+										"'.tension_stem."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out,
+											closest_in_set(layer.tension_stem,
+														   inventory->audio_stems));
+#endif
+					}
+				}
+				if (!layer.low_life_stem.empty())
+				{
+					referenced_audio_stems.insert(layer.low_life_stem);
+					if (!inventory->audio_stems.contains(layer.low_life_stem))
+					{
+						add_diag_parts(out, PackDiagnosticSeverity::warning,
+									   "audio/" + layer.low_life_stem + ".ogg", base_stem,
+									   "audio.adaptive_layers." + base_stem + ".low_life_stem",
+									   {"Missing audio file 'audio/", layer.low_life_stem,
+										".ogg' referenced by adaptive_layers '", base_stem,
+										"'.low_life_stem."});
+#if !defined(__EMSCRIPTEN__)
+						set_last_suggestion(out,
+											closest_in_set(layer.low_life_stem,
+														   inventory->audio_stems));
+#endif
+					}
 				}
 			}
 			for (const std::string& stem : inventory->audio_stems)
@@ -4312,6 +4641,18 @@ const RivalArcDef* find_rival_arc(const PackData& pack, std::string_view rival_i
 		if (arc.id == rival_id)
 		{
 			return &arc;
+		}
+	}
+	return nullptr;
+}
+
+const MoodThemeDef* find_mood(const PackData& pack, std::string_view mood_id) noexcept
+{
+	for (const MoodThemeDef& mood : pack.palette.moods)
+	{
+		if (mood.id == mood_id)
+		{
+			return &mood;
 		}
 	}
 	return nullptr;

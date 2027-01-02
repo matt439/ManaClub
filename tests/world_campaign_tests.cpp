@@ -495,15 +495,15 @@ TEST_CASE("save v4 -> v5 migration, is_deck_mono_color, and apply_post_duel_prog
 	CHECK(save.currency == prog.total_bonus_currency + claimed.total_reward_currency + 30);
 }
 
-TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
+TEST_CASE("Save v10 defaults and v1 through v9 migration in sanitize_save")
 {
 	const world::PackData pack = make_progression_pack();
-	CHECK(world::current_save_schema_version == 9);
+	CHECK(world::current_save_schema_version == 10);
 	CHECK(world::max_custom_deck_slots == 12);
 	CHECK(world::max_sideboard_cards == 15);
 
 	const world::CampaignSave fresh = world::make_default_save(pack);
-	CHECK(fresh.schema_version == 9);
+	CHECK(fresh.schema_version == 10);
 	CHECK_FALSE(fresh.colorblind_mode);
 	CHECK(fresh.rumble_enabled);
 	CHECK_FALSE(fresh.reduce_motion);
@@ -531,9 +531,18 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 	CHECK(fresh.swiss_leagues_won == 0);
 	CHECK(fresh.unlocked_secret_npc_ids.empty());
 	CHECK(fresh.trader_last_swap_seed == 0);
+	CHECK(fresh.story_flags.empty());
+	CHECK(fresh.seen_beat_ids.empty());
+	CHECK(fresh.quest_branch_choices.empty());
+	CHECK(fresh.spire_runs_completed == 0);
+	CHECK(fresh.spire_highest_floor == 0);
+	CHECK(fresh.spire_clears == 0);
+	CHECK(fresh.active_locale.empty());
+	CHECK(fresh.active_mood_id.empty());
+	CHECK(fresh.adaptive_bgm_enabled);
 	CHECK(fresh.custom_decks.size() == world::max_custom_deck_slots);
 
-	for (int ver = 1; ver <= 8; ++ver)
+	for (int ver = 1; ver <= 9; ++ver)
 	{
 		world::CampaignSave legacy;
 		legacy.schema_version = ver;
@@ -542,6 +551,7 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 		legacy.currency = ver * 15;
 		legacy.wins = ver;
 		legacy.muted = (ver % 2 == 1);
+		legacy.adaptive_bgm_enabled = false;
 		if (ver >= 2)
 		{
 			legacy.collection["r_c"] = 1;
@@ -550,7 +560,11 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 			legacy.custom_decks[0].entries = {{"plains", 3}, {"r_c", 1}};
 		}
 		world::sanitize_save(legacy, pack);
-		CHECK(legacy.schema_version == 9);
+		CHECK(legacy.schema_version == 10);
+		CHECK(legacy.adaptive_bgm_enabled);
+		CHECK(legacy.spire_runs_completed == 0);
+		CHECK(legacy.spire_highest_floor == 0);
+		CHECK(legacy.spire_clears == 0);
 		CHECK(legacy.currency == ver * 15);
 		CHECK(legacy.wins == ver);
 		CHECK_FALSE(legacy.colorblind_mode);
@@ -562,9 +576,10 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 		CHECK(legacy.title_defenses == 0);
 		CHECK(legacy.daily_cup_best_score == 0);
 		CHECK(legacy.swiss_leagues_won == 0);
-		CHECK(legacy.sfx_muted == (ver % 2 == 1));
-		CHECK(legacy.music_muted == (ver % 2 == 1));
-		CHECK(legacy.muted == (ver % 2 == 1));
+		const bool expect_muted = (ver < 8) && (ver % 2 == 1);
+		CHECK(legacy.sfx_muted == expect_muted);
+		CHECK(legacy.music_muted == expect_muted);
+		CHECK(legacy.muted == expect_muted);
 		CHECK(legacy.active_bounties.size() == world::active_bounty_count);
 		CHECK(legacy.custom_decks.size() == world::max_custom_deck_slots);
 		if (ver == 1)
@@ -587,7 +602,7 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 	split_mute.music_muted = false;
 	split_mute.muted = true;
 	world::sanitize_save(split_mute, pack);
-	CHECK(split_mute.schema_version == 9);
+	CHECK(split_mute.schema_version == 10);
 	CHECK(split_mute.sfx_muted);
 	CHECK_FALSE(split_mute.music_muted);
 	CHECK_FALSE(split_mute.muted);
@@ -596,7 +611,7 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 	split_mute.music_muted = true;
 	split_mute.muted = false;
 	world::sanitize_save(split_mute, pack);
-	CHECK(split_mute.schema_version == 9);
+	CHECK(split_mute.schema_version == 10);
 	CHECK(split_mute.muted);
 
 	// Non-empty v8 save with legacy muted=true and both split flags false clears muted without
@@ -608,7 +623,7 @@ TEST_CASE("Save v9 defaults and v1 through v8 migration in sanitize_save")
 	v8_muted_only.sfx_muted = false;
 	v8_muted_only.music_muted = false;
 	world::sanitize_save(v8_muted_only, pack);
-	CHECK(v8_muted_only.schema_version == 9);
+	CHECK(v8_muted_only.schema_version == 10);
 	CHECK_FALSE(v8_muted_only.sfx_muted);
 	CHECK_FALSE(v8_muted_only.music_muted);
 	CHECK_FALSE(v8_muted_only.muted);
@@ -2335,7 +2350,7 @@ TEST_CASE("Wave 2C sanitize_save clamps and filters v9 progression fields")
 									 "ghost_npc"};
 
 	world::sanitize_save(dirty, pack);
-	CHECK(dirty.schema_version == 9);
+	CHECK(dirty.schema_version == 10);
 	CHECK(dirty.master_league_tier == 0);
 	CHECK(dirty.title_defenses == 0);
 	CHECK(dirty.daily_cup_best_score == 0);
@@ -3242,4 +3257,155 @@ TEST_CASE("M12.2: quest_only cosmetics blocked in shop, duplicate quest-cosmetic
 		(void)world::apply_tournament_round_result(save, pack, plain, 1);
 	}
 	CHECK(save.modifier_cups_won == prev_cups + 1);
+}
+
+TEST_CASE("M13: Save v10 sanitization, story flags, branching quests, and Spire metrics")
+{
+	CHECK(world::to_string(world::PredicateMetric::spire_clears) == "spire_clears");
+	CHECK(world::to_string(world::PredicateMetric::spire_floor_reached) == "spire_floor_reached");
+	CHECK(world::parse_predicate_metric("spire_clears") == world::PredicateMetric::spire_clears);
+	CHECK(world::parse_predicate_metric("spire_floor_reached") ==
+		  world::PredicateMetric::spire_floor_reached);
+
+	world::PackData pack = make_v4_test_pack();
+
+	world::CosmeticDef mat;
+	mat.id = "mat_branch";
+	mat.name = "Branch Mat";
+	mat.kind = world::CosmeticKind::playmat;
+	mat.quest_only = true;
+	pack.cosmetics.push_back(mat);
+
+	world::AchievementDef ach_floor;
+	ach_floor.id = "spire_mid";
+	ach_floor.name = "Spire Climber";
+	ach_floor.reward_currency = 30;
+	ach_floor.predicate =
+		world::ProgressionPredicate{world::PredicateMetric::spire_floor_reached, 5};
+	pack.pack_achievements.push_back(ach_floor);
+
+	world::AchievementDef ach_clear;
+	ach_clear.id = "spire_champ";
+	ach_clear.name = "Spire Conqueror";
+	ach_clear.reward_currency = 100;
+	ach_clear.predicate = world::ProgressionPredicate{world::PredicateMetric::spire_clears, 1};
+	pack.pack_achievements.push_back(ach_clear);
+
+	world::QuestDef q_root;
+	q_root.id = "q_root";
+	q_root.title = "Root";
+	q_root.club_id = pack.clubs[0].id;
+	q_root.objective = {world::PredicateMetric::wins, 1};
+	q_root.reward_currency = 25;
+	pack.quests.push_back(q_root);
+
+	world::QuestDef q_a;
+	q_a.id = "q_branch_a";
+	q_a.title = "Branch A";
+	q_a.club_id = pack.clubs[0].id;
+	q_a.prerequisite_quest_id = "q_root";
+	q_a.exclusive_group_id = "faction_pick";
+	q_a.requires_story_flag = "met_envoy";
+	q_a.objective = {world::PredicateMetric::wins, 1};
+	q_a.reward_currency = 40;
+	pack.quests.push_back(q_a);
+
+	world::QuestDef q_b;
+	q_b.id = "q_branch_b";
+	q_b.title = "Branch B";
+	q_b.club_id = pack.clubs[0].id;
+	q_b.prerequisite_quest_id = "q_root";
+	q_b.exclusive_group_id = "faction_pick";
+	q_b.objective = {world::PredicateMetric::wins, 1};
+	q_b.reward_currency = 50;
+	pack.quests.push_back(q_b);
+
+	world::CampaignSave save = world::make_default_save(pack);
+	save.currency = 10;
+	save.adaptive_bgm_enabled = false;
+	save.story_flags = {"", "alpha", "alpha", "beta"};
+	save.seen_beat_ids = {"", "beat_1", "beat_1"};
+	save.quest_branch_choices["ghost_quest"] = "c1";
+	save.quest_branch_choices["q_root"] = "";
+	save.spire_runs_completed = -3;
+	save.spire_highest_floor = -1;
+	save.spire_clears = -2;
+	save.active_locale = "../bad";
+	save.active_mood_id = "BAD MOOD";
+
+	world::sanitize_save(save, pack);
+	CHECK(save.schema_version == 10);
+	CHECK_FALSE(save.adaptive_bgm_enabled); // preserved on v10 save
+	CHECK(save.story_flags == std::vector<std::string>{"alpha", "beta"});
+	CHECK(save.seen_beat_ids == std::vector<std::string>{"beat_1"});
+	CHECK(save.quest_branch_choices.empty());
+	CHECK(save.spire_runs_completed == 0);
+	CHECK(save.spire_highest_floor == 0);
+	CHECK(save.spire_clears == 0);
+	CHECK(save.active_locale.empty());
+	CHECK(save.active_mood_id.empty());
+
+	// Valid locale codes (mixed case, hyphen) and built-in mood slug preserved.
+	save.active_locale = "en-US";
+	save.active_mood_id = "handheld_sepia";
+	world::sanitize_save(save, pack);
+	CHECK(save.active_locale == "en-US");
+	CHECK(save.active_mood_id == "handheld_sepia");
+
+	// Story flag helpers.
+	CHECK_FALSE(world::has_story_flag(save, "met_envoy"));
+	world::set_story_flag(save, "met_envoy", true);
+	world::set_story_flag(save, "met_envoy", true);
+	CHECK(world::has_story_flag(save, "met_envoy"));
+	CHECK(std::count(save.story_flags.begin(), save.story_flags.end(), "met_envoy") == 1);
+	world::set_story_flag(save, "alpha", false);
+	CHECK_FALSE(world::has_story_flag(save, "alpha"));
+
+	// Branch choice blocked before prerequisite quest completes.
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_a", "ally", "chose_a", 60));
+
+	// Complete root quest via branch choice; awards currency, flag, booster, cosmetic.
+	const std::string booster_id = pack.boosters[0].id;
+	REQUIRE(world::apply_quest_branch_choice(save, pack, "q_root", "accept", "root_done", 60,
+											 booster_id, "mat_branch"));
+	CHECK(save.quest_branch_choices.at("q_root") == "accept");
+	CHECK(world::has_story_flag(save, "root_done"));
+	CHECK(save.currency == 70);
+	CHECK(save.pending_bonus_boosters.size() == 1);
+	CHECK(world::is_cosmetic_unlocked(save, pack, "mat_branch"));
+	// Idempotent: second choice on same quest fails cleanly.
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_root", "reject", "root_bad", 99));
+	CHECK(save.quest_branch_choices.at("q_root") == "accept");
+	CHECK(save.currency == 70);
+
+	// Exclusive group: choosing branch A blocks branch B in both branch choice and progression.
+	REQUIRE(world::apply_quest_branch_choice(save, pack, "q_branch_a", "side_a", "sided_a", 15));
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_b", "side_b", "sided_b", 25));
+	save.wins = 1;
+	const world::PostDuelProgressionResult prog =
+		world::apply_post_duel_progression(save, pack, world::BountyMatchReport{}, true);
+	CHECK(std::find(prog.quests.newly_completed_ids.begin(), prog.quests.newly_completed_ids.end(),
+					"q_branch_b") == prog.quests.newly_completed_ids.end());
+
+	// Spire run progress tracks high-water floor, runs, clears, and unlocks Spire achievements.
+	const int cur_before_spire = save.currency;
+	const auto loss_ach = world::record_spire_run_progress(save, pack, 5, true, false);
+	CHECK(save.spire_runs_completed == 1);
+	CHECK(save.spire_highest_floor == 5);
+	CHECK(save.spire_clears == 0);
+	CHECK(loss_ach.newly_unlocked_ids == std::vector<std::string>{"spire_mid"});
+	CHECK(save.currency == cur_before_spire + 30);
+
+	const auto win_ach = world::record_spire_run_progress(save, pack, 9, true, true);
+	CHECK(save.spire_runs_completed == 2);
+	CHECK(save.spire_highest_floor == 9);
+	CHECK(save.spire_clears == 1);
+	CHECK(win_ach.newly_unlocked_ids == std::vector<std::string>{"spire_champ"});
+	CHECK(save.currency == cur_before_spire + 130);
+
+	// Lower floor on subsequent run does not decrease spire_highest_floor.
+	(void)world::record_spire_run_progress(save, pack, 3, true, false);
+	CHECK(save.spire_runs_completed == 3);
+	CHECK(save.spire_highest_floor == 9);
+	CHECK(save.spire_clears == 1);
 }

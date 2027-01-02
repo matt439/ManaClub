@@ -184,6 +184,8 @@ namespace
 			return 0.50 + std::min(0.5, static_cast<double>(std::max(0, effect.amount)) * 0.15);
 		case rules::EffectKind::prevent_combat_damage:
 			return 0.45;
+		case rules::EffectKind::transform_permanent:
+			return 0.65;
 		case rules::EffectKind::gain_life:
 		case rules::EffectKind::mill:
 		case rules::EffectKind::add_mana:

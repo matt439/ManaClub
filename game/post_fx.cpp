@@ -1,6 +1,7 @@
 #include "game/post_fx.h"
 
 #include "materials/handheld_lcd.h"
+#include "world/pack.h"
 
 #include <algorithm>
 #include <array>
@@ -56,6 +57,45 @@ namespace
 	float clamp_range_finite(float v, float lo, float hi, float fallback) noexcept
 	{
 		return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+	}
+
+	bool parse_hex_rgb(std::string_view hex, std::array<float, 3>& out_rgb) noexcept
+	{
+		if (!hex.empty() && hex.front() == '#')
+		{
+			hex.remove_prefix(1);
+		}
+		if (hex.size() != 6 && hex.size() != 8)
+		{
+			return false;
+		}
+		auto hex_digit = [](char ch) noexcept -> int
+		{
+			if (ch >= '0' && ch <= '9')
+			{
+				return ch - '0';
+			}
+			if (ch >= 'a' && ch <= 'f')
+			{
+				return 10 + (ch - 'a');
+			}
+			if (ch >= 'A' && ch <= 'F')
+			{
+				return 10 + (ch - 'A');
+			}
+			return -1;
+		};
+		for (std::size_t i = 0; i < 3; ++i)
+		{
+			const int hi = hex_digit(hex[i * 2]);
+			const int lo = hex_digit(hex[i * 2 + 1]);
+			if (hi < 0 || lo < 0)
+			{
+				return false;
+			}
+			out_rgb[i] = static_cast<float>(hi * 16 + lo) / 255.0f;
+		}
+		return true;
 	}
 
 	MoodParams sanitize_mood(const MoodParams& mood)
@@ -177,10 +217,26 @@ MoodParams resolve_mood_params(const world::PackData* pack, std::string_view moo
 	{
 		return presets[0];
 	}
-	// Wave-1 integration hook: check pack->palette.moods once world/pack.h merges
-	// MoodThemeDef and PaletteInfo::moods:
-	//   if (pack != nullptr) { for (const auto& m : pack->palette.moods) { ... } }
-	(void)pack;
+	if (pack != nullptr)
+	{
+		if (const world::MoodThemeDef* theme = world::find_mood(*pack, mood_id); theme != nullptr)
+		{
+			MoodParams resolved = presets[0];
+			resolved.id = theme->id;
+			resolved.name = theme->name;
+			resolved.strength = theme->strength;
+			resolved.quantize_levels = theme->quantize_levels;
+			resolved.dither_strength = theme->dither_strength;
+			resolved.contrast = theme->contrast;
+			resolved.saturation = theme->saturation;
+			resolved.accent_preserve = theme->accent_preserve;
+			(void)parse_hex_rgb(theme->shadow_hex, resolved.shadow);
+			(void)parse_hex_rgb(theme->mid_dark_hex, resolved.mid_dark);
+			(void)parse_hex_rgb(theme->mid_light_hex, resolved.mid_light);
+			(void)parse_hex_rgb(theme->highlight_hex, resolved.highlight);
+			return sanitize_mood(resolved);
+		}
+	}
 	for (const MoodParams& preset : presets)
 	{
 		if (preset.id == mood_id)

@@ -217,6 +217,7 @@ DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match
 		case rules::MatchEventKind::combat_step_resolved:
 		case rules::MatchEventKind::counter_changed:
 		case rules::MatchEventKind::attachment_changed:
+		case rules::MatchEventKind::permanent_transformed:
 			break;
 		}
 

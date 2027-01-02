@@ -467,6 +467,9 @@ namespace
 		case rules::CardType::enchantment:
 			tag = card.is_aura ? "AURA" : "ENCH";
 			break;
+		case rules::CardType::ally:
+			tag = "ALLY " + std::to_string(card.starting_loyalty);
+			break;
 		}
 		tag += " ";
 		tag += rules::format_mana_cost(card.cost);

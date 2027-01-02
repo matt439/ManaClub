@@ -299,12 +299,12 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	save.reduce_motion = true;
 
 	const std::string json = game::serialize_campaign_save(save);
-	CHECK(json.find("\"schema_version\": 9") != std::string::npos);
+	CHECK(json.find("\"schema_version\": 10") != std::string::npos);
 	CHECK(json.find("\"colorblind_mode\": true") != std::string::npos);
 	CHECK(json.find("\"rumble_enabled\": false") != std::string::npos);
 
 	const world::CampaignSave rt = game::parse_campaign_save(json, "save_v9_rt.json");
-	CHECK(rt.schema_version == 9);
+	CHECK(rt.schema_version == world::current_save_schema_version);
 	CHECK(rt.colorblind_mode);
 	CHECK_FALSE(rt.rumble_enabled);
 	CHECK(rt.reduce_motion);
@@ -360,7 +360,7 @@ TEST_CASE("save v6 round-trips accessibility fields, migrates v5 -> v6, and reje
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v5, pack);
-	CHECK(v5.schema_version == 9);
+	CHECK(v5.schema_version == world::current_save_schema_version);
 	CHECK(v5.currency == 88);
 	CHECK(v5.reduce_motion);
 	CHECK_FALSE(v5.colorblind_mode);
@@ -405,7 +405,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	valid.pity_rare = 4;
 	const std::string v7_json = game::serialize_campaign_save(valid);
 	const world::CampaignSave v7_rt = game::parse_campaign_save(v7_json, "v9_rt.json");
-	CHECK(v7_rt.schema_version == 9);
+	CHECK(v7_rt.schema_version == world::current_save_schema_version);
 	CHECK(v7_rt.bounty_streak == 7);
 	CHECK(v7_rt.pity_uncommon == 3);
 	CHECK(v7_rt.pity_rare == 4);
@@ -517,7 +517,7 @@ TEST_CASE("adversarial parse_campaign_save, v7 round-trip, pack_id mismatch, and
 	world::CampaignSave v6 = game::parse_campaign_save(v6_json, "legacy_v6.json");
 	CHECK(v6.schema_version == 6);
 	world::sanitize_save(v6, synth);
-	CHECK(v6.schema_version == 9);
+	CHECK(v6.schema_version == world::current_save_schema_version);
 	CHECK(v6.currency == 123);
 	CHECK(v6.colorblind_mode);
 	CHECK_FALSE(v6.rumble_enabled);
@@ -724,7 +724,7 @@ TEST_CASE(
 
 	const std::string json8 = game::serialize_campaign_save(s8);
 	const world::CampaignSave rt8 = game::parse_campaign_save(json8, "v9_full.json");
-	CHECK(rt8.schema_version == 9);
+	CHECK(rt8.schema_version == world::current_save_schema_version);
 	CHECK(rt8.crafting_shards == 345);
 	CHECK(rt8.shop_rotation_seed == 0xCAFEBABE12345678ULL);
 	CHECK(rt8.duels_since_shop_refresh == 2);
@@ -840,7 +840,7 @@ TEST_CASE("Wave 2C save v8 -> v9 migration, v9 full round-trip, and strict versi
 	write_base_v1_pack(dir);
 	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
 	world::sanitize_save(v8, pack);
-	CHECK(v8.schema_version == 9);
+	CHECK(v8.schema_version == world::current_save_schema_version);
 	CHECK(v8.currency == 310);
 	CHECK(v8.master_league_tier == 0);
 	CHECK(v8.title_defenses == 0);
@@ -878,7 +878,7 @@ TEST_CASE("Wave 2C save v8 -> v9 migration, v9 full round-trip, and strict versi
 
 	const std::string j9 = game::serialize_campaign_save(s9);
 	const world::CampaignSave rt9 = game::parse_campaign_save(j9, "v9_full.json");
-	CHECK(rt9.schema_version == 9);
+	CHECK(rt9.schema_version == world::current_save_schema_version);
 	CHECK(rt9.master_league_tier == 2);
 	CHECK(rt9.title_defenses == 5);
 	CHECK(rt9.ng_plus_badge_club_ids == s9.ng_plus_badge_club_ids);

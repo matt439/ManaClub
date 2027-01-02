@@ -405,6 +405,8 @@ namespace
 			return "artifact";
 		case rules::CardType::enchantment:
 			return "enchantment";
+		case rules::CardType::ally:
+			return "enchantment";
 		}
 		return "creature";
 	}

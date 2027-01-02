@@ -298,6 +298,8 @@ std::uint8_t card_type_filter_bit(rules::CardType type) noexcept
 		return static_cast<std::uint8_t>(CardTypeFilterBit::enchantment);
 	case rules::CardType::land:
 		return static_cast<std::uint8_t>(CardTypeFilterBit::land);
+	case rules::CardType::ally:
+		return 0u;
 	}
 	return 0u;
 }
@@ -462,6 +464,8 @@ std::string compact_card_meta_text(const rules::CardDef& card)
 		return card.is_equipment ? "EQP" : "ART";
 	case rules::CardType::enchantment:
 		return card.is_aura ? "AURA" : "ENCH";
+	case rules::CardType::ally:
+		return "ALLY " + std::to_string(card.starting_loyalty);
 	}
 	return "";
 }

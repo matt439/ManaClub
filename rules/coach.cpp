@@ -208,6 +208,10 @@ namespace
 		case CommandKind::set_phase_stop:
 		case CommandKind::set_auto_pass_mode:
 			return false;
+		case CommandKind::cast_escape:
+		case CommandKind::cast_adventure_exile:
+		case CommandKind::activate_loyalty_ability:
+			return true;
 		}
 		return false;
 	}
@@ -459,6 +463,9 @@ namespace
 		case CommandKind::discard_card:
 		case CommandKind::set_phase_stop:
 		case CommandKind::set_auto_pass_mode:
+		case CommandKind::cast_escape:
+		case CommandKind::cast_adventure_exile:
+		case CommandKind::activate_loyalty_ability:
 			return std::string(to_string(cmd.kind));
 		}
 		return "Play";

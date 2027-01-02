@@ -104,6 +104,8 @@ namespace
 			return "ART";
 		case rules::CardType::enchantment:
 			return "ENC";
+		case rules::CardType::ally:
+			return "ALY";
 		}
 		return "CRD";
 	}
@@ -142,6 +144,8 @@ namespace
 			return 4;
 		case rules::CardType::land:
 			return 5;
+		case rules::CardType::ally:
+			return 4;
 		}
 		return 6;
 	}

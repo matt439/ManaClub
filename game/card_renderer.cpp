@@ -924,6 +924,8 @@ namespace
 			if (rules::is_saga(def))
 				return "SAGA";
 			return def.is_aura ? "AURA" : "ENCH";
+		case rules::CardType::ally:
+			return "LYL " + std::to_string(def.starting_loyalty);
 		}
 		return "";
 	}
@@ -1707,6 +1709,8 @@ std::string format_card_effect_hint(const rules::CardDef& def)
 		return "STN +" + amount_text();
 	case rules::EffectKind::add_charge_counters:
 		return "CHG +" + amount_text();
+	case rules::EffectKind::transform_permanent:
+		return "FLIP";
 	case rules::EffectKind::none:
 		return !def.activated_abilities.empty() ? "ACT" : "";
 	}

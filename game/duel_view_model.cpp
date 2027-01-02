@@ -261,6 +261,8 @@ namespace
 			return "Stun +" + std::to_string(std::max(1, effect.amount));
 		case rules::EffectKind::add_charge_counters:
 			return "Charge +" + std::to_string(std::max(1, effect.amount));
+		case rules::EffectKind::transform_permanent:
+			return "Transform";
 		case rules::EffectKind::none:
 			return "";
 		}

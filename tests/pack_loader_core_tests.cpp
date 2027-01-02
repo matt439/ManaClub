@@ -98,6 +98,7 @@ TEST_CASE("built-in demo pack covers all v1-v1.4 keywords and effects and finish
 			case rules::EffectKind::add_keyword_counter:
 			case rules::EffectKind::add_stun_counters:
 			case rules::EffectKind::add_charge_counters:
+			case rules::EffectKind::transform_permanent:
 			case rules::EffectKind::none:
 				break;
 			}
@@ -3488,7 +3489,7 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		CHECK(json.find("\"purchased_shop_deals\"") != std::string::npos);
 
 		const world::CampaignSave rt = game::parse_campaign_save(json, "rt_deals.json");
-		CHECK(rt.schema_version == 9);
+		CHECK(rt.schema_version == world::current_save_schema_version);
 		CHECK(rt.purchased_shop_deals == save.purchased_shop_deals);
 
 		// Explicit v8 save JSON omitting optional purchased_shop_deals loads cleanly.
@@ -3578,7 +3579,7 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 
 		const world::CampaignSave loaded_legacy =
 			game::parse_campaign_save(legacy_v9, "legacy_v9_no_deals.json");
-		CHECK(loaded_legacy.schema_version == 9);
+		CHECK(loaded_legacy.schema_version == world::current_save_schema_version);
 		CHECK(loaded_legacy.purchased_shop_deals.empty());
 
 		// sanitize_save filters bogus entries and deduplicates valid ones.

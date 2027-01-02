@@ -4,7 +4,10 @@
 #include "world/achievements.h"
 #include "world/bounties.h"
 #include "world/club.h"
+#include "world/localization.h"
+#include "world/narrative.h"
 #include "world/puzzle.h"
+#include "world/spire.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -275,6 +278,11 @@ struct PackData
 	std::vector<BountyTemplateDef> pack_bounties;
 	std::vector<QuestDef> quests;
 	std::vector<RivalArcDef> rival_arcs;
+	std::vector<SpireRelicDef> spire_relics;
+	std::vector<SpireEncounterDef> spire_encounters;
+	std::vector<BeatSheetDef> beat_sheets;
+	std::vector<LocaleManifestEntry> locale_entries;
+	std::map<std::string, LocaleTable> locales;
 	bool has_tutorial = false;
 	TutorialDef tutorial;
 	std::string author;

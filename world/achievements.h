@@ -2,6 +2,7 @@
 
 #include "rules/mana.h"
 #include "rules/match.h"
+#include "world/narrative.h"
 
 #include <array>
 #include <cstdint>
@@ -99,6 +100,7 @@ struct QuestDef
 	std::string prerequisite_quest_id;
 	std::string exclusive_group_id;
 	std::string requires_story_flag;
+	std::vector<QuestChoiceDef> choices;
 };
 
 struct QuestUpdateResult

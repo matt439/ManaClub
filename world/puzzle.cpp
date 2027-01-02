@@ -341,6 +341,13 @@ namespace
 				fail(field + ".target", "'buff_until_eot' cannot use target 'any'.");
 			}
 			break;
+		case rules::EffectKind::transform_permanent:
+			if (effect.target != rules::EffectTarget::default_target &&
+				effect.target != rules::EffectTarget::self)
+			{
+				fail(field + ".target", "'transform_permanent' must use default or 'self' target.");
+			}
+			break;
 		case rules::EffectKind::none:
 			break;
 		}

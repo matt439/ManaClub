@@ -367,10 +367,10 @@ TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 	base.unlocked_secret_npc_ids = {"secret_rival_1"};
 	base.trader_last_swap_seed = 0xCAFEBABE11223344ULL;
 	const std::string exported_v9 = game::serialize_campaign_save(base);
-	CHECK(exported_v9.find("\"schema_version\": 9") != std::string::npos);
+	CHECK(exported_v9.find("\"schema_version\": 10") != std::string::npos);
 
 	const world::CampaignSave roundtrip = game::parse_campaign_save(exported_v9, "export_v9.json");
-	CHECK(roundtrip.schema_version == 9);
+	CHECK(roundtrip.schema_version == world::current_save_schema_version);
 	CHECK(roundtrip.currency == 321);
 	CHECK(roundtrip.skirmishes_played == 4);
 	CHECK(roundtrip.modifier_cups_won == 2);
@@ -475,7 +475,7 @@ TEST_CASE("save_io exports v9 and migrates v1 through v8 backup JSONs cleanly")
 	std::string load_warn;
 	const world::CampaignSave recovered_v8 = game::load_campaign_save(bak_pack, &load_warn);
 	CHECK(load_warn.find("restored backup") != std::string::npos);
-	CHECK(recovered_v8.schema_version == 9);
+	CHECK(recovered_v8.schema_version == world::current_save_schema_version);
 	CHECK(recovered_v8.currency == 88);
 	CHECK(recovered_v8.wins == 8);
 	CHECK(recovered_v8.master_league_tier == 0);
@@ -1265,7 +1265,7 @@ TEST_CASE("diagnostics_log ring buffer, rotation, fatal capture, and report form
 		const std::string report = game::format_diagnostics_report(snap);
 		CHECK(report.find("demo") != std::string::npos);
 		CHECK(report.find("Windows") != std::string::npos);
-		CHECK(report.find("v9") != std::string::npos);
+		CHECK(report.find("v10") != std::string::npos);
 		CHECK(report.find("v4") != std::string::npos);
 		CHECK(report.find("576x1024") != std::string::npos);
 		CHECK(report.find("1.50") != std::string::npos);

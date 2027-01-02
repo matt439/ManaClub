@@ -10,6 +10,7 @@
 #include "game/diagnostics_log.h"
 #include "game/json_codec.h"
 #include "game/replay_io.h"
+#include "game/states/replay_state.h"
 #include "game/states/settings_state.h"
 #include "game/tutorial_script.h"
 #include "rules/ai.h"
@@ -2706,6 +2707,18 @@ void DuelState::announce_modal_state_if_changed()
 		case DuelModalKind::inspector:
 			// Detailed inspector announcement is emitted by open_inspector().
 			break;
+		case DuelModalKind::cast_choice:
+			this->session_->announce_accessibility("Cast choice dialog opened", false);
+			break;
+		case DuelModalKind::alt_cost_picker:
+			this->session_->announce_accessibility("Alternate cost picker opened", false);
+			break;
+		case DuelModalKind::loyalty_picker:
+			this->session_->announce_accessibility("Loyalty ability picker opened", false);
+			break;
+		case DuelModalKind::adventure_exile:
+			this->session_->announce_accessibility("Adventure exile zone opened", false);
+			break;
 		case DuelModalKind::none:
 			break;
 		}
@@ -3516,6 +3529,10 @@ void DuelState::on_activated()
 {
 	if (this->session_ != nullptr)
 	{
+		if (!this->active_duel_mood_id_.empty())
+		{
+			this->session_->set_mood_override(this->active_duel_mood_id_);
+		}
 		this->session_->set_focus_muted(false);
 	}
 }
@@ -3524,6 +3541,7 @@ void DuelState::on_deactivated()
 {
 	if (this->session_ != nullptr)
 	{
+		this->session_->clear_mood_override();
 		this->session_->audio.set_adaptive_intensity(0.0f, 0.0f);
 		this->session_->set_focus_muted(true);
 	}
@@ -5599,6 +5617,7 @@ void DuelState::leave_to_club_hall()
 	}
 	this->exit_or_push_queued_ = true;
 	this->clear_drag();
+	this->session_->clear_mood_override();
 	this->session_->audio.set_adaptive_intensity(0.0f, 0.0f);
 	this->session_->stop_rumble();
 	this->session_->audio.play_sfx(SfxId::ui_back);
@@ -15780,6 +15799,11 @@ void DuelState::open_saved_replay()
 	if (replay_launch_callback_slot())
 	{
 		replay_launch_callback_slot()(this->saved_replay_id_);
+	}
+	else if (this->context() != nullptr)
+	{
+		this->context()->push(
+			std::make_unique<ReplayState>(this->session_, this->saved_replay_id_));
 	}
 	else
 	{

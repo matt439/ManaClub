@@ -5,6 +5,7 @@
 #include "engine/render/render_resources.h"
 #include "game/duel_hud.h"
 #include "game/duel_layout.h"
+#include "game/states/duel_state.h"
 
 #include <algorithm>
 #include <cmath>
@@ -544,6 +545,17 @@ void ReplayState::trigger_what_if()
 		return;
 	}
 	this->session_->audio.play_sfx(SfxId::ui_tap);
+	if (this->context() != nullptr)
+	{
+		DuelState::set_pending_what_if_match(branch_state, this->envelope_.meta.opp_name,
+											 this->envelope_.meta.opp_deck_name,
+											 this->envelope_.meta.replay_id);
+		if (auto pending = DuelState::consume_pending_what_if_match())
+		{
+			this->context()->push(DuelState::create_what_if(this->session_, std::move(*pending)));
+			return;
+		}
+	}
 	this->session_->show_status_banner(
 		"What-If branch ready (T" + std::to_string(this->current_match_.turn_number) + " cmd " +
 			std::to_string(this->current_cmd_) + ")",

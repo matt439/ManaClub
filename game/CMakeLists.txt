@@ -254,6 +254,8 @@ add_library(ManaClubStates STATIC
     states/profile_state.cpp
     states/bounty_board_state.cpp
     states/skirmish_state.cpp
+    states/replay_state.cpp
+    states/spire_state.cpp
     states/duel_state.cpp
 )
 target_include_directories(ManaClubStates PUBLIC

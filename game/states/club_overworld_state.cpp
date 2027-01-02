@@ -1455,6 +1455,14 @@ void ClubOverworldState::on_activated()
 {
 	if (this->session_ != nullptr)
 	{
+		if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
+		{
+			const std::string& mood_id = this->session_->pack.clubs[this->club_index_].mood_id;
+			if (!mood_id.empty())
+			{
+				this->session_->set_mood_override(mood_id);
+			}
+		}
 		this->session_->set_focus_muted(false);
 	}
 }
@@ -1463,6 +1471,7 @@ void ClubOverworldState::on_deactivated()
 {
 	if (this->session_ != nullptr)
 	{
+		this->session_->clear_mood_override();
 		this->session_->set_focus_muted(true);
 	}
 }

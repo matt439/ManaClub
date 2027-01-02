@@ -5,6 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/spire_io.h"
+#include "game/states/duel_state.h"
 #include "rules/card.h"
 #include "rules/mana.h"
 #include "world/campaign.h"
@@ -363,6 +364,14 @@ void SpireState::on_resume()
 	this->last_reload_generation_ = this->session_->reload_generation();
 	this->fallback_encounters_ = world::default_spire_encounters(this->session_->pack);
 	this->session_->stop_rumble();
+	if (const auto battle_res = DuelState::consume_pending_spire_result())
+	{
+		bool run_finished = false;
+		bool run_cleared = false;
+		SpireState::handle_pending_battle_result(*this->session_, battle_res->won,
+												 battle_res->ending_player_hp, &run_finished,
+												 &run_cleared);
+	}
 	this->load_or_reset_state();
 	this->refresh_view();
 	this->session_->audio.request_bgm(BgmTrack::spire);
@@ -373,6 +382,7 @@ void SpireState::on_activated()
 {
 	if (this->session_ != nullptr)
 	{
+		this->session_->set_mood_override("astral_spire");
 		this->session_->set_focus_muted(false);
 	}
 }
@@ -381,6 +391,7 @@ void SpireState::on_deactivated()
 {
 	if (this->session_ != nullptr)
 	{
+		this->session_->clear_mood_override();
 		this->session_->set_focus_muted(true);
 	}
 }
@@ -679,6 +690,44 @@ void SpireState::launch_battle_for_node(int node_index)
 	if (launcher && this->context() != nullptr)
 	{
 		launcher(*this->context(), this->session_, req);
+	}
+	else if (this->context() != nullptr)
+	{
+		SpireDuelLaunchConfig cfg;
+		cfg.spire_encounter_id = req.encounter.id;
+		cfg.spire_mood_id = req.encounter.mood_id.empty() ? "astral_spire" : req.encounter.mood_id;
+		cfg.npc.id = req.encounter.id;
+		cfg.npc.name = req.encounter.name.empty() ? std::string(node_short_label(node.kind))
+												  : req.encounter.name;
+		cfg.npc.title = req.encounter.title;
+		cfg.npc.portrait = req.encounter.portrait;
+		cfg.npc.deck_id = req.encounter.deck_id;
+		cfg.npc.ai_tier = req.encounter.ai_tier;
+		cfg.npc.ai_profile = req.encounter.ai_profile;
+		cfg.player_deck_cards = req.player_deck_cards;
+		if (const world::DeckDef* opp_deck =
+				world::find_deck(this->session_->pack, req.encounter.deck_id))
+		{
+			cfg.opp_deck_cards = world::expand_deck(*opp_deck);
+		}
+		else if (!this->session_->pack.starter_deck_ids.empty())
+		{
+			if (const world::DeckDef* fallback_deck =
+					world::find_deck(this->session_->pack, this->session_->pack.starter_deck_ids[0]))
+			{
+				cfg.opp_deck_cards = world::expand_deck(*fallback_deck);
+			}
+		}
+		cfg.seed = req.seed;
+		cfg.modifiers = req.encounter.modifiers;
+		cfg.rule_overrides = req.rule_overrides;
+		cfg.ai_tier = req.encounter.ai_tier;
+		cfg.boss_bgm = (node.kind == world::SpireNodeKind::boss);
+		DuelState::set_pending_spire_duel(std::move(cfg));
+		if (auto pending = DuelState::consume_pending_spire_duel())
+		{
+			this->context()->push(DuelState::create_spire(this->session_, std::move(*pending)));
+		}
 	}
 	else
 	{

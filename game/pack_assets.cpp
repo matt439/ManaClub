@@ -773,7 +773,8 @@ namespace manaclub::game
 
 	bool PackAssets::poll_lazy_audio(
 		labrador::Application& app,
-		BgmTrack desired_track)
+		BgmTrack desired_track,
+		std::string_view desired_override_stem)
 	{
 #if defined(__EMSCRIPTEN__)
 		const auto stem_for_track = [this](BgmTrack track) -> const std::string&
@@ -799,24 +800,39 @@ namespace manaclub::game
 				!this->failed_lazy_stems_.contains(stem);
 		};
 
-		if (this->allow_lazy_http_fetch_ && desired_track != BgmTrack::none)
+		if (this->allow_lazy_http_fetch_ &&
+			(desired_track != BgmTrack::none || !desired_override_stem.empty()))
 		{
-			const std::string& primary = stem_for_track(desired_track);
-			const bool is_duel_fallback_track =
-				desired_track == BgmTrack::boss ||
-				desired_track == BgmTrack::cup ||
-				desired_track == BgmTrack::puzzle;
 			std::string_view wanted;
-			if (can_fetch_stem(primary))
+			const std::string override_str(desired_override_stem);
+			const bool has_override = !override_str.empty();
+			const bool override_inflight =
+				has_override && this->inflight_lazy_stems_.contains(override_str);
+			const bool override_loaded =
+				has_override && this->music_by_stem_.find(override_str).valid();
+			if (can_fetch_stem(override_str))
 			{
-				wanted = primary;
+				wanted = override_str;
 			}
-			else if (is_duel_fallback_track &&
-				!this->inflight_lazy_stems_.contains(primary) &&
-				!this->music_by_stem_.find(primary).valid() &&
-				can_fetch_stem(this->duel_bgm_stem_))
+			else if (!override_inflight && !override_loaded &&
+				desired_track != BgmTrack::none)
 			{
-				wanted = this->duel_bgm_stem_;
+				const std::string& primary = stem_for_track(desired_track);
+				const bool is_duel_fallback_track =
+					desired_track == BgmTrack::boss ||
+					desired_track == BgmTrack::cup ||
+					desired_track == BgmTrack::puzzle;
+				if (can_fetch_stem(primary))
+				{
+					wanted = primary;
+				}
+				else if (is_duel_fallback_track &&
+					!this->inflight_lazy_stems_.contains(primary) &&
+					!this->music_by_stem_.find(primary).valid() &&
+					can_fetch_stem(this->duel_bgm_stem_))
+				{
+					wanted = this->duel_bgm_stem_;
+				}
 			}
 			if (!wanted.empty())
 			{
@@ -897,6 +913,7 @@ namespace manaclub::game
 #else
 		static_cast<void>(app);
 		static_cast<void>(desired_track);
+		static_cast<void>(desired_override_stem);
 		return false;
 #endif
 	}
@@ -1671,6 +1688,78 @@ namespace manaclub::game
 		const world::RivalStageDef& stage) const noexcept
 	{
 		return this->music_by_stem_.find(stage.duel_bgm);
+	}
+
+	bool PackAssets::is_lazy_music_pending(std::string_view stem) const noexcept
+	{
+		if (!this->allow_lazy_http_fetch_ || stem.empty())
+		{
+			return false;
+		}
+		for (const std::string& pending : this->pending_lazy_stems_)
+		{
+			if (pending == stem)
+			{
+				return true;
+			}
+		}
+		for (const std::string& inflight : this->inflight_lazy_stems_)
+		{
+			if (inflight == stem)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	std::string_view PackAssets::club_room_bgm_stem(
+		const world::ClubDef& club) const noexcept
+	{
+		if (!club.room_bgm.empty() &&
+			(this->music_by_stem_.find(club.room_bgm).valid() ||
+				this->is_lazy_music_pending(club.room_bgm)))
+		{
+			return club.room_bgm;
+		}
+		return {};
+	}
+
+	std::string_view PackAssets::club_duel_bgm_stem(
+		const world::ClubDef& club) const noexcept
+	{
+		if (!club.duel_bgm.empty() &&
+			(this->music_by_stem_.find(club.duel_bgm).valid() ||
+				this->is_lazy_music_pending(club.duel_bgm)))
+		{
+			return club.duel_bgm;
+		}
+		return {};
+	}
+
+	std::string_view PackAssets::npc_duel_bgm_stem(
+		const world::ClubDef& club,
+		const world::NpcDef& npc) const noexcept
+	{
+		if (!npc.duel_bgm.empty() &&
+			(this->music_by_stem_.find(npc.duel_bgm).valid() ||
+				this->is_lazy_music_pending(npc.duel_bgm)))
+		{
+			return npc.duel_bgm;
+		}
+		return this->club_duel_bgm_stem(club);
+	}
+
+	std::string_view PackAssets::rival_stage_duel_bgm_stem(
+		const world::RivalStageDef& stage) const noexcept
+	{
+		if (!stage.duel_bgm.empty() &&
+			(this->music_by_stem_.find(stage.duel_bgm).valid() ||
+				this->is_lazy_music_pending(stage.duel_bgm)))
+		{
+			return stage.duel_bgm;
+		}
+		return {};
 	}
 
 	bool PackAssets::has_card_art(std::string_view art_key) const noexcept

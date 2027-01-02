@@ -1564,6 +1564,14 @@ TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 				if (def != nullptr && !def->is_token) ++total;
 			}
 		}
+		auto count_deferred = [&catalog, &total](const auto* choice)
+		{
+			if (choice != nullptr && choice->defer_spell_move && !choice->deferred_spell_card_id.empty())
+			{
+				const auto* def = catalog.find(choice->deferred_spell_card_id);
+				if (def != nullptr && !def->is_token) ++total;
+			}
+		};
 		if (const rules::PendingScry* scry = m.pending_scry(); scry != nullptr)
 		{
 			for (const auto& cid : scry->cards)
@@ -1571,6 +1579,19 @@ TEST_CASE("All 37 demo decks complete headless veteran AI-vs-AI soak cleanly")
 				const auto* def = catalog.find(cid);
 				if (def != nullptr && !def->is_token) ++total;
 			}
+			count_deferred(scry);
+		}
+		else if (const rules::PendingDiscard* disc = m.pending_discard(); disc != nullptr)
+		{
+			count_deferred(disc);
+		}
+		else if (const rules::PendingSacrifice* sac = m.pending_sacrifice(); sac != nullptr)
+		{
+			count_deferred(sac);
+		}
+		else if (const rules::PendingLandFetch* fetch = m.pending_land_fetch(); fetch != nullptr)
+		{
+			count_deferred(fetch);
 		}
 		return total;
 	};

@@ -211,23 +211,6 @@ namespace manaclub::game
 				 !npc.rematch_deck_id.empty());
 		}
 
-		int effective_npc_reward(
-			int base_reward,
-			bool rematch_mode,
-			int master_league_tier) noexcept
-		{
-			const int safe = std::max(0, base_reward);
-			if (rematch_mode)
-			{
-				return (safe * 5) / 4;
-			}
-			if (master_league_tier > 0)
-			{
-				return (safe * 3) / 2;
-			}
-			return safe;
-		}
-
 		bool club_has_secret_alert(
 			const world::CampaignSave& save,
 			const world::PackData& pack,
@@ -546,6 +529,18 @@ namespace manaclub::game
 				entries.push_back(world::DeckEntry{ cid, count });
 			}
 			return entries;
+		}
+
+		const std::vector<world::DeckEntry>& active_deck_sideboard(
+			const world::CampaignSave& save) noexcept
+		{
+			if (save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+			{
+				return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].sideboard;
+			}
+			static const std::vector<world::DeckEntry> empty;
+			return empty;
 		}
 
 		labrador::RectangleF tile_rect(int tx, int ty) noexcept
@@ -1736,6 +1731,8 @@ namespace manaclub::game
 			return *entries;
 		};
 
+		const std::vector<world::DeckEntry>& sideboard = active_deck_sideboard(save);
+
 		if (!this->hub_mode_ && this->club_index_ < pack.clubs.size())
 		{
 			const rules::ModifierFlags eff_mods =
@@ -1743,7 +1740,8 @@ namespace manaclub::game
 			if (!eff_mods.empty())
 			{
 				this->cached_club_mod_legal_ =
-					world::validate_deck_for_modifiers(get_entries(), pack, eff_mods).legal;
+					world::validate_deck_for_modifiers(
+						get_entries(), sideboard, pack, eff_mods).legal;
 			}
 		}
 
@@ -1754,7 +1752,8 @@ namespace manaclub::game
 			if (!challenger.modifiers.empty())
 			{
 				this->cached_title_defense_mod_legal_ =
-					world::validate_deck_for_modifiers(get_entries(), pack, challenger.modifiers).legal;
+					world::validate_deck_for_modifiers(
+						get_entries(), sideboard, pack, challenger.modifiers).legal;
 			}
 		}
 	}
@@ -1766,7 +1765,8 @@ namespace manaclub::game
 			const auto& club = this->session_->pack.clubs[this->club_index_];
 			this->session_->audio.request_music(
 				this->session_->assets.club_room_bgm(club),
-				BgmTrack::club);
+				BgmTrack::club,
+				this->session_->assets.club_room_bgm_stem(club));
 		}
 		else
 		{
@@ -1988,7 +1988,7 @@ namespace manaclub::game
 		actor.ambient_line = placement.ambient_line;
 		actor.active_deck_id = std::string(
 			world::effective_npc_deck_id(npc, false, save.master_league_tier));
-		actor.effective_reward = effective_npc_reward(
+		actor.effective_reward = world::effective_npc_reward(
 			npc.reward_currency, false, save.master_league_tier);
 		return actor;
 	}
@@ -2935,7 +2935,7 @@ namespace manaclub::game
 
 	void ClubOverworldState::open_master_league_panel()
 	{
-		if (!world::can_enter_master_league(this->session_->save))
+		if (!this->session_->save.champion_defeated)
 		{
 			return;
 		}
@@ -3041,6 +3041,7 @@ namespace manaclub::game
 		{
 			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
 				active_deck_entries(this->session_->save, this->session_->pack),
+				active_deck_sideboard(this->session_->save),
 				this->session_->pack,
 				challenger.modifiers);
 			if (!mod_check.legal)
@@ -3190,6 +3191,7 @@ namespace manaclub::game
 		{
 			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
 				active_deck_entries(this->session_->save, this->session_->pack),
+				active_deck_sideboard(this->session_->save),
 				this->session_->pack,
 				effective_mods);
 			if (!mod_check.legal)
@@ -5288,7 +5290,7 @@ namespace manaclub::game
 		if (unlocked)
 		{
 			const int display_reward = (!actor.is_rival && *this->dialogue_npc_index_ < club.npcs.size())
-				? effective_npc_reward(
+				? world::effective_npc_reward(
 					club.npcs[*this->dialogue_npc_index_].reward_currency,
 					preview_rematch, save.master_league_tier)
 				: actor.reward_currency;

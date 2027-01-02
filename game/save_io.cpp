@@ -358,7 +358,7 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::left_handed_hud, 8>{ "left_handed_hud" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::casual_assist, 8>{ "casual_assist" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::auto_resume_on_launch, 8>{ "auto_resume_on_launch" },
-				// v9 (+10 = 75 fields)
+				// v9 (+14 = 79 fields; paid-round tracking fields are optional/additive)
 				codec::Field<world::CampaignSave, &world::CampaignSave::master_league_tier, 9>{ "master_league_tier" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::title_defenses, 9>{ "title_defenses" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::ng_plus_badge_club_ids, 9>{ "ng_plus_badge_club_ids" },
@@ -368,7 +368,15 @@ namespace manaclub::game
 				codec::Field<world::CampaignSave, &world::CampaignSave::daily_cup_best_score, 9>{ "daily_cup_best_score" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::swiss_leagues_won, 9>{ "swiss_leagues_won" },
 				codec::Field<world::CampaignSave, &world::CampaignSave::unlocked_secret_npc_ids, 9>{ "unlocked_secret_npc_ids" },
-				codec::Field<world::CampaignSave, &world::CampaignSave::trader_last_swap_seed, 9>{ "trader_last_swap_seed" });
+				codec::Field<world::CampaignSave, &world::CampaignSave::trader_last_swap_seed, 9>{ "trader_last_swap_seed" },
+				codec::Field<world::CampaignSave, &world::CampaignSave::daily_paid_seed, 9>{
+					"daily_paid_seed", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::daily_paid_rounds_mask, 9>{
+					"daily_paid_rounds_mask", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_seed, 9>{
+					"weekly_paid_seed", codec::FieldPresence::optional_omit_default },
+				codec::Field<world::CampaignSave, &world::CampaignSave::weekly_paid_rounds_mask, 9>{
+					"weekly_paid_rounds_mask", codec::FieldPresence::optional_omit_default });
 		};
 
 		world::CampaignSave parse_save_root(const labrador::JsonValue& root)

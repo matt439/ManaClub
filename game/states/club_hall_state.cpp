@@ -24,7 +24,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -354,21 +353,6 @@ namespace manaclub::game
 			}
 		}
 
-		int effective_npc_reward(
-			int base_reward,
-			bool rematch_mode,
-			int master_league_tier) noexcept
-		{
-			const int safe = std::max(0, base_reward);
-			const std::int64_t scaled = (master_league_tier > 0)
-				? (static_cast<std::int64_t>(safe) * 3LL) / 2LL
-				: (rematch_mode
-					? (static_cast<std::int64_t>(safe) * 5LL) / 4LL
-					: static_cast<std::int64_t>(safe));
-			return static_cast<int>(std::clamp<std::int64_t>(
-				scaled, 0LL, static_cast<std::int64_t>(std::numeric_limits<int>::max())));
-		}
-
 		void draw_secret_alert_pip(
 			labrador::DrawList& list,
 			const labrador::RenderResources& resources,
@@ -498,6 +482,18 @@ namespace manaclub::game
 				entries.push_back(world::DeckEntry{ cid, count });
 			}
 			return entries;
+		}
+
+		const std::vector<world::DeckEntry>& active_deck_sideboard(
+			const world::CampaignSave& save) noexcept
+		{
+			if (save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+			{
+				return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].sideboard;
+			}
+			static const std::vector<world::DeckEntry> empty;
+			return empty;
 		}
 	}
 
@@ -856,7 +852,8 @@ namespace manaclub::game
 			const auto& club = this->session_->pack.clubs[this->club_index_];
 			this->session_->audio.request_music(
 				this->session_->assets.club_room_bgm(club),
-				BgmTrack::club);
+				BgmTrack::club,
+				this->session_->assets.club_room_bgm_stem(club));
 		}
 		else
 		{
@@ -957,7 +954,7 @@ namespace manaclub::game
 			entry.duel_bgm = npc.duel_bgm;
 			entry.victory_line = npc.victory_line;
 			entry.defeat_line = npc.defeat_line;
-			entry.reward_currency = effective_npc_reward(npc.reward_currency, false, save.master_league_tier);
+			entry.reward_currency = world::effective_npc_reward(npc.reward_currency, false, save.master_league_tier);
 			entry.role = npc.role;
 			entry.ai_tier = world::effective_npc_ai_tier(
 				this->club_index_, npc, false, save.casual_assist, save.master_league_tier);
@@ -1190,6 +1187,7 @@ namespace manaclub::game
 		{
 			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
 				active_deck_entries(this->session_->save, this->session_->pack),
+				active_deck_sideboard(this->session_->save),
 				this->session_->pack,
 				effective_mods);
 			if (!mod_check.legal)
@@ -2262,7 +2260,7 @@ namespace manaclub::game
 					club.npcs[entry.source_npc_index], preview_rematch, save.master_league_tier))
 				: entry.deck_id;
 			const int display_reward = (!entry.is_rival && entry.source_npc_index < club.npcs.size())
-				? effective_npc_reward(
+				? world::effective_npc_reward(
 					club.npcs[entry.source_npc_index].reward_currency,
 					preview_rematch, save.master_league_tier)
 				: entry.reward_currency;
@@ -2363,7 +2361,10 @@ namespace manaclub::game
 			else if (!effective_mods.empty())
 			{
 				const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
-					active_deck_entries(save, pack), pack, effective_mods);
+					active_deck_entries(save, pack),
+					active_deck_sideboard(save),
+					pack,
+					effective_mods);
 				if (!mod_check.legal)
 				{
 					const std::string mod_label = world::format_modifiers_label(effective_mods);

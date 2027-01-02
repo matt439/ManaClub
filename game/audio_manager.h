@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace manaclub::game
 {
@@ -90,9 +92,14 @@ namespace manaclub::game
 		{
 			return this->desired_.override_handle;
 		}
+		std::string_view desired_override_stem() const noexcept
+		{
+			return this->desired_override_stem_;
+		}
 		void request_music(
 			labrador::AudioResources::MusicHandle handle,
-			BgmTrack fallback_track = BgmTrack::club);
+			BgmTrack fallback_track = BgmTrack::club,
+			std::string_view override_stem = {});
 		void reset_bgm_state();
 		void update(float dt);
 
@@ -156,6 +163,7 @@ namespace manaclub::game
 		float duck_release_ = 0.0f;
 
 		TrackSelection desired_;
+		std::string desired_override_stem_;
 		TrackSelection active_;
 		TrackSelection fading_out_;
 		float active_progress_ = 0.0f;

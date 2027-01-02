@@ -254,6 +254,33 @@ namespace manaclub::game
 			return out;
 		}
 
+		std::vector<world::DeckEntry> resolve_seat0_sideboard(
+			bool seat0_is_npc,
+			const world::CampaignSave& save,
+			std::size_t player_slot,
+			const std::vector<world::DeckEntry>& session_main,
+			const std::vector<world::DeckEntry>& session_sideboard)
+		{
+			if (seat0_is_npc)
+			{
+				return {};
+			}
+			if (player_slot < save.custom_decks.size())
+			{
+				if (!session_main.empty() || !session_sideboard.empty())
+				{
+					return session_sideboard;
+				}
+				return save.custom_decks[player_slot].sideboard;
+			}
+			if (save.active_deck_slot >= 0 &&
+				static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
+			{
+				return save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)].sideboard;
+			}
+			return {};
+		}
+
 		std::optional<rules::DuelModifier> single_legacy_modifier(rules::ModifierFlags flags) noexcept
 		{
 			if (flags.empty())
@@ -1077,8 +1104,14 @@ namespace manaclub::game
 
 		if (ok && !this->modifiers_.empty())
 		{
+			const std::vector<world::DeckEntry> s0_sideboard = resolve_seat0_sideboard(
+				this->seat0_category_ == Seat0Category::npc,
+				save,
+				this->player_slot_,
+				this->session_main_entries_,
+				this->session_sideboard_entries_);
 			const world::ModifierLegalityResult mod_check =
-				world::validate_deck_for_modifiers(s0_entries, pack, this->modifiers_);
+				world::validate_deck_for_modifiers(s0_entries, s0_sideboard, pack, this->modifiers_);
 			if (!mod_check.legal)
 			{
 				ok = false;
@@ -1128,8 +1161,20 @@ namespace manaclub::game
 			const std::vector<world::DeckEntry> s1_entries = this->seat1_deck_entries();
 			if (!s1_entries.empty())
 			{
+				std::vector<world::DeckEntry> s1_sideboard;
+				if (this->opponent_category_ == OpponentCategory::custom_deck &&
+					this->custom_deck_index_ < this->custom_deck_opponents_.size())
+				{
+					const std::size_t slot =
+						this->custom_deck_opponents_[this->custom_deck_index_].slot_index;
+					if (slot < save.custom_decks.size())
+					{
+						s1_sideboard = save.custom_decks[slot].sideboard;
+					}
+				}
 				this->seat1_mod_warning_ =
-					!world::validate_deck_for_modifiers(s1_entries, pack, this->modifiers_).legal;
+					!world::validate_deck_for_modifiers(
+						s1_entries, s1_sideboard, pack, this->modifiers_).legal;
 			}
 		}
 
@@ -1283,9 +1328,18 @@ namespace manaclub::game
 		if (!this->can_launch_)
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			const std::vector<world::DeckEntry> s0_sideboard = resolve_seat0_sideboard(
+				this->seat0_category_ == Seat0Category::npc,
+				this->session_->save,
+				this->player_slot_,
+				this->session_main_entries_,
+				this->session_sideboard_entries_);
 			const bool mod_blocked = !this->modifiers_.empty() &&
 				!world::validate_deck_for_modifiers(
-					this->active_player_deck_entries(), this->session_->pack, this->modifiers_).legal;
+					this->active_player_deck_entries(),
+					s0_sideboard,
+					this->session_->pack,
+					this->modifiers_).legal;
 			this->show_toast(
 				mod_blocked ? ("Illegal for " + world::format_modifiers_short(this->modifiers_) + "!") : "Fix deck before launch!",
 				2.2f);

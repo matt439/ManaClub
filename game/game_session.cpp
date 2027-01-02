@@ -1143,10 +1143,14 @@ namespace manaclub::game
 				: BgmTrack::club;
 		const labrador::AudioResources::MusicHandle prev_bgm_override =
 			this->audio.desired_override_handle();
-		const std::string prev_bgm_override_stem =
+		std::string prev_bgm_override_stem =
 			prev_bgm_override.valid()
 				? std::string(this->assets.stem_for_music(prev_bgm_override))
 				: std::string{};
+		if (prev_bgm_override_stem.empty())
+		{
+			prev_bgm_override_stem = std::string(this->audio.desired_override_stem());
+		}
 
 		if (!this->model.reload_active_pack())
 		{
@@ -1195,9 +1199,15 @@ namespace manaclub::game
 		this->sync_post_fx();
 		if (!prev_bgm_override_stem.empty())
 		{
+			const labrador::AudioResources::MusicHandle reloaded_override =
+				this->assets.music_for_stem(prev_bgm_override_stem);
 			this->audio.request_music(
-				this->assets.music_for_stem(prev_bgm_override_stem),
-				prev_bgm_track);
+				reloaded_override,
+				prev_bgm_track,
+				(reloaded_override.valid() ||
+					this->assets.is_lazy_music_pending(prev_bgm_override_stem))
+					? std::string_view(prev_bgm_override_stem)
+					: std::string_view{});
 		}
 		else
 		{
@@ -1690,12 +1700,33 @@ namespace manaclub::game
 		}
 #if defined(__EMSCRIPTEN__)
 		if (this->app != nullptr &&
-			this->assets.poll_lazy_audio(*this->app, this->audio.desired_track()))
+			this->assets.poll_lazy_audio(
+				*this->app,
+				this->audio.desired_track(),
+				this->audio.desired_override_stem()))
 		{
 			this->bind_pack_audio();
+			const std::string override_stem(this->audio.desired_override_stem());
+			if (!override_stem.empty())
+			{
+				const labrador::AudioResources::MusicHandle loaded =
+					this->assets.music_for_stem(override_stem);
+				if (loaded.valid() &&
+					loaded != this->audio.desired_override_handle())
+				{
+					this->audio.request_music(
+						loaded,
+						this->audio.desired_track(),
+						override_stem);
+				}
+			}
 		}
 #endif
 		this->audio.update(dt);
+		if (this->post_fx.needs_retry(this->model.save.display_filter))
+		{
+			this->sync_post_fx();
+		}
 		this->poll_desktop_hotkeys(dt);
 		this->flush_accessibility_announcements();
 	}

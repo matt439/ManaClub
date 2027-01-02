@@ -3289,7 +3289,9 @@ namespace manaclub::game
 					(!this->npc_.duel_bgm.empty() && stage.duel_bgm == this->npc_.duel_bgm))
 				{
 					this->session_->audio.request_music(
-						assets.rival_stage_duel_bgm(stage), fallback);
+						assets.rival_stage_duel_bgm(stage),
+						fallback,
+						assets.rival_stage_duel_bgm_stem(stage));
 					return;
 				}
 			}
@@ -3302,21 +3304,25 @@ namespace manaclub::game
 				if (npc.id == this->npc_.id)
 				{
 					this->session_->audio.request_music(
-						assets.npc_duel_bgm(*club, npc), fallback);
+						assets.npc_duel_bgm(*club, npc),
+						fallback,
+						assets.npc_duel_bgm_stem(*club, npc));
 					return;
 				}
 			}
 			this->session_->audio.request_music(
-				assets.club_duel_bgm(*club), fallback);
+				assets.club_duel_bgm(*club),
+				fallback,
+				assets.club_duel_bgm_stem(*club));
 			return;
 		}
 
 		if (!this->npc_.duel_bgm.empty())
 		{
 			const auto custom = assets.music_for_stem(this->npc_.duel_bgm);
-			if (custom.valid())
+			if (custom.valid() || assets.is_lazy_music_pending(this->npc_.duel_bgm))
 			{
-				this->session_->audio.request_music(custom, fallback);
+				this->session_->audio.request_music(custom, fallback, this->npc_.duel_bgm);
 				return;
 			}
 		}
@@ -7770,7 +7776,8 @@ namespace manaclub::game
 		if (block_reason != rules::CastBlockReason::none)
 		{
 			const rules::ManaShortfall shortfall = (block_reason == rules::CastBlockReason::insufficient_mana)
-				? rules::compute_mana_shortfall(this->match_, this->catalog_, this->human_seat(), def->cost)
+				? rules::compute_cast_mana_shortfall(
+					this->match_, this->catalog_, this->human_seat(), hand_index, false)
 				: rules::ManaShortfall{};
 			this->session_->audio.play_sfx(SfxId::ui_back);
 			this->show_toast(format_cast_block_reason(block_reason, shortfall, def, this->match_), 2.2f);
@@ -8507,7 +8514,7 @@ namespace manaclub::game
 			const auto& hand = this->match_.players[this->human_seat_idx()].hand;
 			for (std::size_t i = 0; i < hand.size(); ++i)
 			{
-				if (contains(ml.card_rect(i), pos))
+				if (contains(ml.card_rect(i, hand.size()), pos))
 				{
 					this->session_->audio.play_sfx(SfxId::ui_tap);
 					this->open_inspector(hand[i]);
@@ -9478,7 +9485,7 @@ namespace manaclub::game
 
 		for (std::size_t i = 0; i < p0.hand.size(); ++i)
 		{
-			if (contains(ml.card_rect(i), pos))
+			if (contains(ml.card_rect(i, p0.hand.size()), pos))
 			{
 				this->session_->audio.play_sfx(SfxId::ui_tap);
 				if (p0.mulligan_kept && p0.bottom_cards_needed > 0)
@@ -10880,8 +10887,8 @@ namespace manaclub::game
 					rules::ManaShortfall sf{};
 					if (reason == rules::CastBlockReason::insufficient_mana)
 					{
-						sf = rules::compute_mana_shortfall(
-							this->match_, this->catalog_, this->human_seat(), sdef->cost);
+						sf = rules::compute_cast_mana_shortfall(
+							this->match_, this->catalog_, this->human_seat(), sidx, false);
 						vc.selected_shortfall_label = format_mana_shortfall(sf);
 						bool need_any_short = false;
 						for (std::size_t c = 0; c < rules::mana_color_count; ++c)
@@ -13386,7 +13393,7 @@ namespace manaclub::game
 				const rules::CardDef* def = this->catalog_.find(p0.hand[i]);
 				if (def == nullptr) continue;
 				this->scratch_hand_batch_.push_back(HandCardTileItem{
-					ml.card_rect(i),
+					ml.card_rect(i, p0.hand.size()),
 					def,
 					can_bottom,
 					false,
@@ -15443,7 +15450,8 @@ namespace manaclub::game
 				else if (!p0.mulligan_kept && pc_cur.mulligan == 1) this->handle_mulligan_tap(rect_center(ml.redraw_btn));
 				else if (pc_cur.mulligan >= 2)
 				{
-					this->handle_mulligan_tap(rect_center(ml.card_rect(static_cast<std::size_t>(pc_cur.mulligan - 2))));
+					this->handle_mulligan_tap(rect_center(ml.card_rect(
+						static_cast<std::size_t>(pc_cur.mulligan - 2), p0.hand.size())));
 				}
 			}
 			return true;
@@ -16014,11 +16022,11 @@ namespace manaclub::game
 			const auto& p0 = this->match_.players[this->human_seat_idx()];
 			if (pc_cur.mulligan == 0 && !p0.mulligan_kept) draw_focus_ring(list, ml.keep_btn, pal, pulse);
 			else if (pc_cur.mulligan == 1 && !p0.mulligan_kept) draw_focus_ring(list, ml.redraw_btn, pal, pulse);
-			else if (p0.mulligan_kept && pc_cur.mulligan < 2 && !p0.hand.empty()) draw_focus_ring(list, ml.card_rect(0), pal, pulse);
+			else if (p0.mulligan_kept && pc_cur.mulligan < 2 && !p0.hand.empty()) draw_focus_ring(list, ml.card_rect(0, p0.hand.size()), pal, pulse);
 			else if (pc_cur.mulligan >= 2)
 			{
 				const std::size_t idx = static_cast<std::size_t>(pc_cur.mulligan - 2);
-				if (idx < p0.hand.size()) draw_focus_ring(list, ml.card_rect(idx), pal, pulse);
+				if (idx < p0.hand.size()) draw_focus_ring(list, ml.card_rect(idx, p0.hand.size()), pal, pulse);
 			}
 			return;
 		}

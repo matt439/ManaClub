@@ -824,7 +824,9 @@ namespace manaclub::game
 			}
 		}
 		if (this->pending_salvage_card_index_.has_value() &&
-			*this->pending_salvage_card_index_ >= pack.cards.size())
+			(*this->pending_salvage_card_index_ >= pack.cards.size() ||
+			!world::can_salvage_card(
+				this->session_->save, pack, pack.cards[*this->pending_salvage_card_index_].id)))
 		{
 			this->cancel_salvage_single();
 		}
@@ -1811,11 +1813,12 @@ namespace manaclub::game
 			this->show_toast("Cannot salvage this card.");
 			return;
 		}
-		const int owned = world::owned_card_count(this->session_->save, pack, card.id);
-		if (owned <= 0)
+		if (!world::can_salvage_card(this->session_->save, pack, card.id))
 		{
+			const int owned = world::owned_card_count(this->session_->save, pack, card.id);
 			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast("No owned copies to salvage.");
+			this->show_toast(
+				owned == 1 ? "Keep at least 1 copy." : "No owned copies to salvage.");
 			return;
 		}
 		this->pending_salvage_card_index_ = pack_card_index;
@@ -1841,6 +1844,14 @@ namespace manaclub::game
 			return;
 		}
 		const rules::CardDef& card = pack.cards[card_index];
+		if (!world::can_salvage_card(this->session_->save, pack, card.id))
+		{
+			const int owned = world::owned_card_count(this->session_->save, pack, card.id);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				owned == 1 ? "Keep at least 1 copy." : "Cannot salvage card.");
+			return;
+		}
 		const world::SalvageResult res = world::salvage_card_copies(
 			this->session_->save, pack, card.id, 1);
 		if (!res.ok || res.cards_salvaged <= 0)
@@ -3067,7 +3078,7 @@ namespace manaclub::game
 			const bool can_buy = card.purchasable_single && price > 0 && !maxed && save.currency >= price;
 			const bool can_craft = card.purchasable_single && craft_cost > 0 && !maxed &&
 				save.crafting_shards >= craft_cost;
-			const bool can_salvage = owned > 0;
+			const bool can_salvage = world::can_salvage_card(save, pack, card.id);
 			const bool foiled = world::is_card_foiled(save, card.id);
 
 			const labrador::RectangleF row = single_row_rect(slot);
@@ -3155,11 +3166,14 @@ namespace manaclub::game
 
 			// SALVAGE column (1 copy -> Coins + Crafting Shards).
 			const labrador::RectangleF slvg_price_rect(row.x + 219.0f, row.y + 3.0f, 41.0f, 13.0f);
+			const bool keep_last_copy = !can_salvage && !card.is_token &&
+				!world::is_unlimited_land(card) && owned == 1;
 			const std::string slvg_price_label = can_salvage
 				? (slvg_shards > 0 ? ("+" + std::to_string(slvg_shards) + "S") : ("+" + std::to_string(slvg_coins)))
-				: "--";
+				: (keep_last_copy ? "KEEP 1" : "--");
 			draw_centered_text(
-				list, resources, small_font, slvg_price_rect, slvg_price_label,
+				list, resources, small_font, slvg_price_rect,
+				truncate_text(resources, small_font, slvg_price_label, slvg_price_rect.width - 2.0f),
 				can_salvage ? palette.success : palette.text_muted);
 			draw_button(
 				list, resources, small_font,
@@ -3679,9 +3693,13 @@ namespace manaclub::game
 			const int craft_cost = world::single_card_craft_cost(pack, card);
 			const bool can_buy = card.purchasable_single && price > 0 && owned < max_copies && save.currency >= price;
 			const bool can_craft = world::can_craft_single_card(save, pack, card.id);
-			const bool can_salvage = !card.is_token && !world::is_unlimited_land(card) && owned > 0;
-			const std::string footer = "Own " + std::to_string(owned) + "/" + std::to_string(max_copies) +
-				"  |  " + std::to_string(save.crafting_shards) + " Crafting Shards";
+			const bool can_salvage = world::can_salvage_card(save, pack, card.id);
+			std::string footer = (!card.is_token && !world::is_unlimited_land(card) && owned == 1)
+				? ("Own 1/" + std::to_string(max_copies) + " | " + std::to_string(save.crafting_shards) + " SH | Keep at least 1 copy")
+				: ("Own " + std::to_string(owned) + "/" + std::to_string(max_copies) +
+					"  |  " + std::to_string(save.crafting_shards) + " Crafting Shards");
+			footer = truncate_text(
+				resources, route_accessible_font(small_font), footer, 244.0f, list.camera().scale);
 
 			draw_card_inspector_overlay(
 				list, resources,
@@ -3751,8 +3769,9 @@ namespace manaclub::game
 				labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 34.0f, modal.panel.width - 16.0f, 16.0f),
 				truncate_text(resources, small_font, card.name, modal.panel.width - 20.0f),
 				palette.text);
+			const bool can_salvage = world::can_salvage_card(save, pack, card.id);
 			const std::string owned_line = owned <= 1
-				? "Owned: 1 -> 0 (Last copy!)"
+				? "Keep at least 1 copy."
 				: ("Owned: " + std::to_string(owned) + " -> " + std::to_string(owned - 1));
 			draw_centered_text(list, resources, small_font,
 				labrador::RectangleF(modal.panel.x + 8.0f, modal.panel.y + 54.0f, modal.panel.width - 16.0f, 16.0f),
@@ -3767,7 +3786,7 @@ namespace manaclub::game
 				truncate_text(resources, small_font, refund_line, modal.panel.width - 18.0f),
 				palette.success);
 
-			draw_button(list, resources, mono_font, modal.confirm_btn, "SALVAGE", palette, true, false, false);
+			draw_button(list, resources, mono_font, modal.confirm_btn, "SALVAGE", palette, can_salvage, false, false);
 			draw_button(list, resources, mono_font, modal.cancel_btn, "CANCEL", palette, true, false, true);
 			if (this->session_->last_ui_input().show_focus_ring())
 			{

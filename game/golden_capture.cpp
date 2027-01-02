@@ -77,12 +77,13 @@ namespace manaclub::game
 			bool compare_against_duel_base;
 		};
 
-		constexpr std::array<GoldenFrameSpec, 6> golden_frames = {{
+		constexpr std::array<GoldenFrameSpec, 7> golden_frames = {{
 			{ "title_288x512", "title_288x512.png", GoldenSceneKind::title, 288, 512, false, world::DisplayFilter::off, false },
 			{ "duel_288x512", "duel_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::off, false },
 			{ "duel_288x640", "duel_288x640.png", GoldenSceneKind::duel, 288, 640, false, world::DisplayFilter::off, false },
 			{ "duel_colorblind_288x512", "duel_colorblind_288x512.png", GoldenSceneKind::duel, 288, 512, true, world::DisplayFilter::off, true },
 			{ "duel_lcd_288x512", "duel_lcd_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::lcd, true },
+			{ "duel_lcd_576x1024", "duel_lcd_576x1024.png", GoldenSceneKind::duel, 576, 1024, false, world::DisplayFilter::lcd, false },
 			{ "duel_crt_288x512", "duel_crt_288x512.png", GoldenSceneKind::duel, 288, 512, false, world::DisplayFilter::crt, true },
 		}};
 

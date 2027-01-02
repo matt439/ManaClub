@@ -974,11 +974,13 @@ namespace manaclub::game
 			return check;
 		}
 		const auto& save = this->session_->save;
+		const world::CustomDeck* active_custom = nullptr;
 		if (save.active_deck_slot >= 0 &&
 			static_cast<std::size_t>(save.active_deck_slot) < save.custom_decks.size())
 		{
+			active_custom = &save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)];
 			const auto custom_check = world::validate_custom_deck(
-				save.custom_decks[static_cast<std::size_t>(save.active_deck_slot)],
+				*active_custom,
 				save,
 				this->session_->pack);
 			if (!custom_check.valid)
@@ -992,10 +994,17 @@ namespace manaclub::game
 		const rules::ModifierFlags mods = this->active_cup_modifiers();
 		if (!mods.empty())
 		{
-			const world::ModifierLegalityResult mod_check = world::validate_deck_for_modifiers(
-				this->active_player_deck_entries(),
-				this->session_->pack,
-				mods);
+			const world::ModifierLegalityResult mod_check = active_custom != nullptr
+				? world::validate_deck_for_modifiers(
+					active_custom->entries,
+					active_custom->sideboard,
+					this->session_->pack,
+					mods)
+				: world::validate_deck_for_modifiers(
+					this->active_player_deck_entries(),
+					{},
+					this->session_->pack,
+					mods);
 			if (!mod_check.legal)
 			{
 				check.legal = false;

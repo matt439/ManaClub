@@ -323,7 +323,10 @@ namespace manaclub::game
 		labrador::RectangleF redraw_btn;
 		labrador::RectangleF hint_rect;
 
-		labrador::RectangleF card_rect(std::size_t index) const noexcept;
+		// For count <= 8, matches the classic 4x2 grid. For count > 8 (up to
+		// starting_hand_size 20), uses an adaptive grid strictly inside the
+		// vertical band between subheader_rect and keep_btn/redraw_btn.
+		labrador::RectangleF card_rect(std::size_t index, std::size_t count = 7) const noexcept;
 	};
 
 	struct HelpOverlayLayout

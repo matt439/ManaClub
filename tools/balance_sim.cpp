@@ -625,7 +625,12 @@ namespace
 		{
 			return 1;
 		}
+#if defined(_WIN32) && defined(_DEBUG)
+		// Cap auto-detected workers in Windows Debug builds to avoid MSVC Debug CRT heap-lock thrashing.
+		return static_cast<int>(std::min<unsigned int>(hw, 4u));
+#else
 		return static_cast<int>(std::min<unsigned int>(hw, static_cast<unsigned int>(k_max_threads)));
+#endif
 	}
 
 	CliOptions parse_args(int argc, char** argv)

@@ -1829,6 +1829,7 @@ namespace manaclub::game
 		{
 			this->format_legalities_[i] = world::validate_deck_for_modifiers(
 				deck->entries,
+				deck->sideboard,
 				this->session_->pack,
 				rules::ModifierFlags{ rules::ModifierFlags::mask(k_deck_format_flags[i]) });
 		}
@@ -1837,7 +1838,7 @@ namespace manaclub::game
 		this->combined_modifier_legality_ = this->active_modifier_flags_.empty()
 			? world::ModifierLegalityResult{}
 			: world::validate_deck_for_modifiers(
-				deck->entries, this->session_->pack, this->active_modifier_flags_);
+				deck->entries, deck->sideboard, this->session_->pack, this->active_modifier_flags_);
 		this->deck_stats_ = world::compute_deck_stats(*deck, this->session_->pack);
 		this->upgrade_suggestions_ = world::suggest_deck_upgrades(
 			*deck,
@@ -3107,10 +3108,11 @@ namespace manaclub::game
 			return;
 		}
 		const int owned = world::owned_card_count(this->session_->save, pack, cid);
-		if (owned <= 0)
+		if (!world::can_salvage_card(this->session_->save, pack, cid))
 		{
 			this->session_->audio.play_sfx(SfxId::ui_back);
-			this->show_toast("No owned copies to salvage");
+			this->show_toast(
+				owned == 1 ? "Keep at least 1 copy" : "No owned copies to salvage");
 			return;
 		}
 		const int coins = salvage_coin_refund(pack, card->rarity);
@@ -3149,6 +3151,16 @@ namespace manaclub::game
 		const world::PackData& pack = this->session_->pack;
 		const rules::CardDef* card = world::find_card(pack, cid);
 		const std::string name = card != nullptr ? card->name : cid;
+		if (!world::can_salvage_card(this->session_->save, pack, cid))
+		{
+			const int owned = world::owned_card_count(this->session_->save, pack, cid);
+			this->session_->audio.play_sfx(SfxId::ui_back);
+			this->show_toast(
+				(card != nullptr && !card->is_token && !world::is_unlimited_land(*card) && owned == 1)
+					? "Keep at least 1 copy"
+					: "Cannot salvage card");
+			return;
+		}
 		const world::SalvageResult res =
 			world::salvage_card_copies(this->session_->save, pack, cid, 1);
 		if (!res.ok || res.cards_salvaged <= 0)
@@ -3629,9 +3641,13 @@ namespace manaclub::game
 			this->confirm_body_, layout.panel.width - 24.0f, list.camera().scale);
 		draw_ui_text(list, body_font, wrapped,
 			labrador::Vector2F(layout.panel.x + 12.0f, layout.panel.y + 36.0f), pal.text);
+		const bool yes_enabled = this->confirm_action_ != ConfirmAction::salvage_card ||
+			(this->pending_salvage_card_id_.has_value() &&
+			world::can_salvage_card(
+				this->session_->save, this->session_->pack, *this->pending_salvage_card_id_));
 		draw_button(list, resources, this->session_->mono_font,
 			layout.yes_btn, this->confirm_ok_label_, pal,
-			true, false, this->confirm_action_ == ConfirmAction::reset_starter);
+			yes_enabled, false, this->confirm_action_ == ConfirmAction::reset_starter);
 		draw_button(list, resources, this->session_->mono_font,
 			layout.cancel_btn, "CANCEL", pal, true, false, true);
 		if (this->session_->last_ui_input().show_focus_ring())
@@ -6308,6 +6324,16 @@ namespace manaclub::game
 					{
 						footer = unowned_inspector_footer(this->session_->pack, *card);
 					}
+					else if (owned == 1)
+					{
+						footer += " | Keep at least 1 copy";
+					}
+					footer = truncate_text(
+						resources,
+						route_accessible_font(this->session_->small_font),
+						footer,
+						244.0f,
+						list.camera().scale);
 				}
 				else
 				{
@@ -6344,7 +6370,8 @@ namespace manaclub::game
 					const int craft_cost = world::single_card_craft_cost(this->session_->pack, *card);
 					const bool can_craft = world::can_craft_single_card(
 						this->session_->save, this->session_->pack, card->id);
-					const bool can_salvage = owned > 0;
+					const bool can_salvage = world::can_salvage_card(
+						this->session_->save, this->session_->pack, card->id);
 					const std::string craft_lbl = craft_cost > 0
 						? ("CRAFT " + std::to_string(craft_cost))
 						: "CRAFT";

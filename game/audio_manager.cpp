@@ -1061,6 +1061,7 @@ namespace manaclub::game
 			this->stop_bgm_tracks();
 			// Avoid holding a stale per-club/NPC handle from a prior pack.
 			this->desired_.override_handle = {};
+			this->desired_override_stem_.clear();
 		}
 		else
 		{
@@ -1269,6 +1270,7 @@ namespace manaclub::game
 	void AudioManager::request_bgm(BgmTrack track)
 	{
 		this->desired_ = TrackSelection{ track, {} };
+		this->desired_override_stem_.clear();
 		if (!this->unlocked_)
 		{
 			return;
@@ -1278,8 +1280,13 @@ namespace manaclub::game
 
 	void AudioManager::request_music(
 		labrador::AudioResources::MusicHandle handle,
-		BgmTrack fallback_track)
+		BgmTrack fallback_track,
+		std::string_view override_stem)
 	{
+		if (this->desired_override_stem_ != override_stem)
+		{
+			this->desired_override_stem_.assign(override_stem);
+		}
 		if (handle.valid())
 		{
 			this->assign_music_group(handle);
@@ -1300,6 +1307,7 @@ namespace manaclub::game
 	{
 		this->stop_bgm_tracks();
 		this->desired_ = {};
+		this->desired_override_stem_.clear();
 		const float prev_duck = this->duck_gain_;
 		this->reset_duck_state();
 		if (this->duck_gain_ != prev_duck)

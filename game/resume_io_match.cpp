@@ -405,7 +405,13 @@ namespace manaclub::game::codec
 				Field<rules::StackItem, &rules::StackItem::chosen_x, 2>{ "chosen_x" },
 				Field<rules::StackItem, &rules::StackItem::chosen_mode, 2>{ "chosen_mode" },
 				Field<rules::StackItem, &rules::StackItem::from_flashback, 2>{ "from_flashback" },
-				Field<rules::StackItem, &rules::StackItem::saga_chapter, 2>{ "saga_chapter" });
+				Field<rules::StackItem, &rules::StackItem::saga_chapter, 2>{ "saga_chapter" },
+				Field<rules::StackItem, &rules::StackItem::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::StackItem, &rules::StackItem::is_emblem_source, 4>{
+					"is_emblem_source", FieldPresence::optional_omit_default },
+				Field<rules::StackItem, &rules::StackItem::source_label, 4>{
+					"source_label", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingTriggerSchema
@@ -420,7 +426,13 @@ namespace manaclub::game::codec
 					"effect", FieldPresence::required, write_spell_effect, read_spell_effect },
 				Field<rules::PendingTrigger, &rules::PendingTrigger::saga_chapter, 2>{ "saga_chapter" },
 				Field<rules::PendingTrigger, &rules::PendingTrigger::extra_effects, 2>{
-					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array });
+					"extra_effects", FieldPresence::required, write_effect_array, read_effect_array },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::is_emblem_source, 4>{
+					"is_emblem_source", FieldPresence::optional_omit_default },
+				Field<rules::PendingTrigger, &rules::PendingTrigger::source_label, 4>{
+					"source_label", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingScrySchema
@@ -440,7 +452,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingScry, &rules::PendingScry::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingScry, &rules::PendingScry::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingScry, &rules::PendingScry::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingScry, &rules::PendingScry::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingDiscardSchema
@@ -463,7 +485,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingDiscard, &rules::PendingDiscard::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingDiscard, &rules::PendingDiscard::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingSacrificeSchema
@@ -486,7 +518,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingSacrifice, &rules::PendingSacrifice::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingSacrifice, &rules::PendingSacrifice::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct PendingLandFetchSchema
@@ -509,7 +551,17 @@ namespace manaclub::game::codec
 				Field<rules::PendingLandFetch, &rules::PendingLandFetch::source_card_id, 2>{
 					"source_card_id", FieldPresence::optional },
 				Field<rules::PendingLandFetch, &rules::PendingLandFetch::is_spell, 2>{
-					"is_spell", FieldPresence::optional });
+					"is_spell", FieldPresence::optional },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::source_keywords, 4>{
+					"source_keywords", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::defer_spell_move, 4>{
+					"defer_spell_move", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_card_id, 4>{
+					"deferred_spell_card_id", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_controller, 4>{
+					"deferred_spell_controller", FieldPresence::optional_omit_default },
+				Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_from_flashback, 4>{
+					"deferred_spell_from_flashback", FieldPresence::optional_omit_default });
 		};
 
 		struct BlockAssignmentSchema
@@ -2420,6 +2472,16 @@ namespace manaclub::game::codec
 			max_stack_id_used = std::max(max_stack_id_used, item.stack_id);
 			validate_target(item.target, prefix + ".target");
 			validate_target(item.secondary_target, prefix + ".secondary_target");
+			if (item.is_emblem_source &&
+				(item.kind != rules::StackItemKind::triggered_ability ||
+					item.source_permanent_id != 0 ||
+					!has_emblem_id(item.controller, item.card_id)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_emblem_source' requires triggered_ability with source_permanent_id == 0 and a matching emblem id '" +
+					item.card_id + "'.");
+			}
 			const bool is_emblem_stack_trigger =
 				item.kind == rules::StackItemKind::triggered_ability &&
 				item.source_permanent_id == 0 &&
@@ -2463,6 +2525,15 @@ namespace manaclub::game::codec
 				throw std::runtime_error(
 					"Resume snapshot field '" + prefix + ".saga_chapter' must be >= 0.");
 			}
+			if (trig.is_emblem_source &&
+				(trig.source_permanent_id != 0 ||
+					!has_emblem_id(trig.controller, trig.source_card_id)))
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".is_emblem_source' requires source_permanent_id == 0 and a matching emblem id '" +
+					trig.source_card_id + "'.");
+			}
 			const bool is_emblem_pending_trigger =
 				trig.source_permanent_id == 0 &&
 				has_emblem_id(trig.controller, trig.source_card_id);
@@ -2500,6 +2571,26 @@ namespace manaclub::game::codec
 			}
 		};
 
+		auto validate_deferred_spell =
+			[&](bool defer_spell_move,
+				const std::string& deferred_spell_card_id,
+				int deferred_spell_controller,
+				const std::string& field_prefix)
+		{
+			require_player_index(
+				deferred_spell_controller, field_prefix + ".deferred_spell_controller");
+			if (defer_spell_move)
+			{
+				require_card(
+					pack, deferred_spell_card_id, field_prefix + ".deferred_spell_card_id");
+			}
+			else
+			{
+				require_optional_card(
+					pack, deferred_spell_card_id, field_prefix + ".deferred_spell_card_id");
+			}
+		};
+
 		if (const rules::PendingScry* scry_ptr = state.pending_scry())
 		{
 			const rules::PendingScry& scry = *scry_ptr;
@@ -2518,6 +2609,11 @@ namespace manaclub::game::codec
 				scry.source_card_id,
 				scry.after_source_permanent_id,
 				scry.is_spell,
+				"match_state.pending_scry");
+			validate_deferred_spell(
+				scry.defer_spell_move,
+				scry.deferred_spell_card_id,
+				scry.deferred_spell_controller,
 				"match_state.pending_scry");
 			validate_target(scry.after_target, "match_state.pending_scry.after_target");
 			validate_target(scry.after_secondary_target, "match_state.pending_scry.after_secondary_target");
@@ -2560,6 +2656,11 @@ namespace manaclub::game::codec
 				discard.after_source_permanent_id,
 				discard.is_spell,
 				"match_state.pending_discard");
+			validate_deferred_spell(
+				discard.defer_spell_move,
+				discard.deferred_spell_card_id,
+				discard.deferred_spell_controller,
+				"match_state.pending_discard");
 			validate_target(discard.after_target, "match_state.pending_discard.after_target");
 			validate_target(discard.after_secondary_target, "match_state.pending_discard.after_secondary_target");
 			require_optional_card(
@@ -2599,6 +2700,11 @@ namespace manaclub::game::codec
 				sacrifice.after_source_permanent_id,
 				sacrifice.is_spell,
 				"match_state.pending_sacrifice");
+			validate_deferred_spell(
+				sacrifice.defer_spell_move,
+				sacrifice.deferred_spell_card_id,
+				sacrifice.deferred_spell_controller,
+				"match_state.pending_sacrifice");
 			validate_target(sacrifice.after_target, "match_state.pending_sacrifice.after_target");
 			validate_target(sacrifice.after_secondary_target, "match_state.pending_sacrifice.after_secondary_target");
 			require_optional_card(
@@ -2625,6 +2731,11 @@ namespace manaclub::game::codec
 				fetch.source_card_id,
 				fetch.after_source_permanent_id,
 				fetch.is_spell,
+				"match_state.pending_land_fetch");
+			validate_deferred_spell(
+				fetch.defer_spell_move,
+				fetch.deferred_spell_card_id,
+				fetch.deferred_spell_controller,
 				"match_state.pending_land_fetch");
 			validate_target(fetch.after_target, "match_state.pending_land_fetch.after_target");
 			validate_target(fetch.after_secondary_target, "match_state.pending_land_fetch.after_secondary_target");

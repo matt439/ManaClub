@@ -313,6 +313,19 @@ namespace manaclub::game
 		commit_cache(world::DisplayFilter::off, std::nullopt);
 	}
 
+	bool PostFxController::needs_retry(world::DisplayFilter requested) const noexcept
+	{
+		if (!this->has_synced_)
+		{
+			return true;
+		}
+		if (requested == world::DisplayFilter::lcd)
+		{
+			return !this->lcd_attempted_ && this->active_filter_ != world::DisplayFilter::lcd;
+		}
+		return this->active_filter_ != requested;
+	}
+
 	labrador::Vector2F PostFxController::unwarp_screen_point(
 		const labrador::Vector2F& screen_px) const noexcept
 	{

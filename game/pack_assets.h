@@ -59,12 +59,15 @@ namespace manaclub::game
 		// all cached tables and active device-restore entries. Idempotent.
 		void release_all() noexcept;
 
-		// On Emscripten, lazily fetches missing mode-specific Ogg BGM tracks from
-		// HTTP/Service-Worker Cache Storage into MEMFS and registers them once
-		// ready. Returns true if at least one newly loaded track was bound.
+		// On Emscripten, lazily fetches missing mode-specific Ogg BGM tracks (or
+		// an active custom override stem such as a stripped duel/boss/cup/puzzle/
+		// victory stem) from HTTP/Service-Worker Cache Storage into MEMFS and
+		// registers them once ready. Returns true if at least one newly loaded
+		// track was bound.
 		bool poll_lazy_audio(
 			labrador::Application& app,
-			BgmTrack desired_track);
+			BgmTrack desired_track,
+			std::string_view desired_override_stem = {});
 
 		static bool draw_cached_frame(
 			labrador::DrawList& list,
@@ -132,6 +135,18 @@ namespace manaclub::game
 			const world::ClubDef& club,
 			const world::NpcDef& npc) const noexcept;
 		labrador::AudioResources::MusicHandle rival_stage_duel_bgm(
+			const world::RivalStageDef& stage) const noexcept;
+		// Returns true when stem is queued for lazy WebGL2 fetch or currently
+		// in flight (false once loaded, permanently failed, or on desktop).
+		bool is_lazy_music_pending(std::string_view stem) const noexcept;
+		// Returns the effective override stem for a club/NPC/rival track when
+		// it is either loaded or pending/in-flight for lazy WebGL2 fetch.
+		std::string_view club_room_bgm_stem(const world::ClubDef& club) const noexcept;
+		std::string_view club_duel_bgm_stem(const world::ClubDef& club) const noexcept;
+		std::string_view npc_duel_bgm_stem(
+			const world::ClubDef& club,
+			const world::NpcDef& npc) const noexcept;
+		std::string_view rival_stage_duel_bgm_stem(
 			const world::RivalStageDef& stage) const noexcept;
 
 		bool has_card_art(std::string_view art_key) const noexcept;

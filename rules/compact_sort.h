@@ -9,90 +9,69 @@
 
 namespace manaclub::rules
 {
-	using CompactSortLessFn = bool (*)(const void* a, const void* b, const void* ctx);
-	using CompactSortSwapFn = void (*)(void* a, void* b);
+using CompactSortLessFn = bool (*)(const void* a, const void* b, const void* ctx);
+using CompactSortSwapFn = void (*)(void* a, void* b);
 
-	void compact_sort_raw(
-		void* base,
-		std::size_t count,
-		std::size_t elem_size,
-		CompactSortLessFn less_fn,
-		CompactSortSwapFn swap_fn,
-		const void* ctx);
+void compact_sort_raw(void* base, std::size_t count, std::size_t elem_size,
+					  CompactSortLessFn less_fn, CompactSortSwapFn swap_fn, const void* ctx);
 
-	void compact_stable_sort_raw(
-		void* base,
-		std::size_t count,
-		std::size_t elem_size,
-		CompactSortLessFn less_fn,
-		CompactSortSwapFn swap_fn,
-		const void* ctx);
+void compact_stable_sort_raw(void* base, std::size_t count, std::size_t elem_size,
+							 CompactSortLessFn less_fn, CompactSortSwapFn swap_fn, const void* ctx);
 
-	namespace compact_sort_detail
+namespace compact_sort_detail
+{
+	template <typename Value> void swap_erased(void* a, void* b)
 	{
-		template <typename Value>
-		void swap_erased(void* a, void* b)
-		{
-			using std::swap;
-			swap(*static_cast<Value*>(a), *static_cast<Value*>(b));
-		}
-
-		template <typename Value, typename Less>
-		bool less_erased(const void* a, const void* b, const void* ctx)
-		{
-			return (*static_cast<const Less*>(ctx))(
-				*static_cast<const Value*>(a),
-				*static_cast<const Value*>(b));
-		}
+		using std::swap;
+		swap(*static_cast<Value*>(a), *static_cast<Value*>(b));
 	}
 
-	template <std::contiguous_iterator It, typename Less>
-	void compact_sort(It first, It last, Less&& less)
+	template <typename Value, typename Less>
+	bool less_erased(const void* a, const void* b, const void* ctx)
 	{
-		const auto diff = last - first;
-		if (diff <= 1)
-		{
-			return;
-		}
-		using Value = std::remove_cv_t<std::iter_value_t<It>>;
-		using LessFn = std::remove_cvref_t<Less>;
-		compact_sort_raw(
-			static_cast<void*>(std::to_address(first)),
-			static_cast<std::size_t>(diff),
-			sizeof(Value),
-			&compact_sort_detail::less_erased<Value, LessFn>,
-			&compact_sort_detail::swap_erased<Value>,
-			static_cast<const void*>(&less));
+		return (*static_cast<const Less*>(ctx))(*static_cast<const Value*>(a),
+												*static_cast<const Value*>(b));
 	}
+} // namespace compact_sort_detail
 
-	template <std::contiguous_iterator It>
-	void compact_sort(It first, It last)
+template <std::contiguous_iterator It, typename Less>
+void compact_sort(It first, It last, Less&& less)
+{
+	const auto diff = last - first;
+	if (diff <= 1)
 	{
-		compact_sort(first, last, std::less<>{});
+		return;
 	}
-
-	template <std::contiguous_iterator It, typename Less>
-	void compact_stable_sort(It first, It last, Less&& less)
-	{
-		const auto diff = last - first;
-		if (diff <= 1)
-		{
-			return;
-		}
-		using Value = std::remove_cv_t<std::iter_value_t<It>>;
-		using LessFn = std::remove_cvref_t<Less>;
-		compact_stable_sort_raw(
-			static_cast<void*>(std::to_address(first)),
-			static_cast<std::size_t>(diff),
-			sizeof(Value),
-			&compact_sort_detail::less_erased<Value, LessFn>,
-			&compact_sort_detail::swap_erased<Value>,
-			static_cast<const void*>(&less));
-	}
-
-	template <std::contiguous_iterator It>
-	void compact_stable_sort(It first, It last)
-	{
-		compact_stable_sort(first, last, std::less<>{});
-	}
+	using Value = std::remove_cv_t<std::iter_value_t<It>>;
+	using LessFn = std::remove_cvref_t<Less>;
+	compact_sort_raw(static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff),
+					 sizeof(Value), &compact_sort_detail::less_erased<Value, LessFn>,
+					 &compact_sort_detail::swap_erased<Value>, static_cast<const void*>(&less));
 }
+
+template <std::contiguous_iterator It> void compact_sort(It first, It last)
+{
+	compact_sort(first, last, std::less<>{});
+}
+
+template <std::contiguous_iterator It, typename Less>
+void compact_stable_sort(It first, It last, Less&& less)
+{
+	const auto diff = last - first;
+	if (diff <= 1)
+	{
+		return;
+	}
+	using Value = std::remove_cv_t<std::iter_value_t<It>>;
+	using LessFn = std::remove_cvref_t<Less>;
+	compact_stable_sort_raw(
+		static_cast<void*>(std::to_address(first)), static_cast<std::size_t>(diff), sizeof(Value),
+		&compact_sort_detail::less_erased<Value, LessFn>, &compact_sort_detail::swap_erased<Value>,
+		static_cast<const void*>(&less));
+}
+
+template <std::contiguous_iterator It> void compact_stable_sort(It first, It last)
+{
+	compact_stable_sort(first, last, std::less<>{});
+}
+} // namespace manaclub::rules

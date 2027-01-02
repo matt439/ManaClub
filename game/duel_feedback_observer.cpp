@@ -4,275 +4,266 @@
 
 namespace manaclub::game
 {
-	namespace
+namespace
+{
+	std::uint64_t fnv1a_hash(std::string_view text) noexcept
 	{
-		std::uint64_t fnv1a_hash(std::string_view text) noexcept
+		std::uint64_t h = 14695981039346656037ULL;
+		h ^= static_cast<std::uint64_t>(text.size());
+		h *= 1099511628211ULL;
+		for (const unsigned char ch : text)
 		{
-			std::uint64_t h = 14695981039346656037ULL;
-			h ^= static_cast<std::uint64_t>(text.size());
+			h ^= static_cast<std::uint64_t>(ch);
 			h *= 1099511628211ULL;
-			for (const unsigned char ch : text)
-			{
-				h ^= static_cast<std::uint64_t>(ch);
-				h *= 1099511628211ULL;
-			}
-			return h;
 		}
+		return h;
+	}
 
-		std::uint64_t current_match_event_cursor(const rules::MatchState& match) noexcept
+	std::uint64_t current_match_event_cursor(const rules::MatchState& match) noexcept
+	{
+		std::uint64_t seq = (match.next_event_seq > 0u) ? (match.next_event_seq - 1u) : 0u;
+		if (!match.events.empty() && match.events.back().seq > seq)
 		{
-			std::uint64_t seq = (match.next_event_seq > 0u) ? (match.next_event_seq - 1u) : 0u;
-			if (!match.events.empty() && match.events.back().seq > seq)
-			{
-				seq = match.events.back().seq;
-			}
-			return seq;
+			seq = match.events.back().seq;
 		}
+		return seq;
+	}
 
-		std::size_t find_new_hash_start(
-			const std::vector<std::uint64_t>& prev,
-			const std::vector<std::uint64_t>& cur,
-			bool& out_reset,
-			std::size_t& out_shift) noexcept
+	std::size_t find_new_hash_start(const std::vector<std::uint64_t>& prev,
+									const std::vector<std::uint64_t>& cur, bool& out_reset,
+									std::size_t& out_shift) noexcept
+	{
+		out_reset = false;
+		out_shift = 0u;
+		if (prev.empty())
 		{
-			out_reset = false;
-			out_shift = 0u;
-			if (prev.empty())
-			{
-				return 0u;
-			}
-			if (cur.size() < prev.size())
-			{
-				out_reset = true;
-				return cur.size();
-			}
-			for (std::size_t shift = 0u; shift <= prev.size(); ++shift)
-			{
-				const std::size_t overlap = prev.size() - shift;
-				if (overlap > cur.size())
-				{
-					continue;
-				}
-				bool matched = true;
-				for (std::size_t i = 0u; i < overlap; ++i)
-				{
-					if (prev[shift + i] != cur[i])
-					{
-						matched = false;
-						break;
-					}
-				}
-				if (matched)
-				{
-					if (overlap == 0u)
-					{
-						out_reset = true;
-						return cur.size();
-					}
-					out_shift = shift;
-					return overlap;
-				}
-			}
+			return 0u;
+		}
+		if (cur.size() < prev.size())
+		{
 			out_reset = true;
 			return cur.size();
 		}
-	}
-
-	void DuelFeedbackObserver::reset() noexcept
-	{
-		this->last_event_seq_ = 0u;
-		this->last_log_hashes_.clear();
-		this->log_trigger_flags_.clear();
-	}
-
-	void DuelFeedbackObserver::reset(const rules::MatchState& match)
-	{
-		this->last_event_seq_ = current_match_event_cursor(match);
-		this->last_log_hashes_.clear();
-		this->last_log_hashes_.reserve(match.action_log.size());
-		for (const std::string& entry : match.action_log)
+		for (std::size_t shift = 0u; shift <= prev.size(); ++shift)
 		{
-			this->last_log_hashes_.push_back(fnv1a_hash(entry));
-		}
-		this->log_trigger_flags_.assign(match.action_log.size(), 0u);
-	}
-
-	DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match)
-	{
-		DuelFeedbackSignals signals;
-
-		// Handle match restart or puzzle-undo rewinding next_event_seq behind our cursor.
-		if (match.next_event_seq <= this->last_event_seq_)
-		{
-			this->reset(match);
-			return signals;
-		}
-
-		for (const rules::MatchEvent& ev : match.events)
-		{
-			if (ev.seq <= this->last_event_seq_)
+			const std::size_t overlap = prev.size() - shift;
+			if (overlap > cur.size())
 			{
 				continue;
 			}
-			this->last_event_seq_ = ev.seq;
-
-			switch (ev.kind)
+			bool matched = true;
+			for (std::size_t i = 0u; i < overlap; ++i)
 			{
-			case rules::MatchEventKind::life_changed:
-				if (ev.life_cause == rules::LifeChangeCause::lifelink && ev.delta > 0)
+				if (prev[shift + i] != cur[i])
 				{
-					signals.has_lifelink_gain = true;
+					matched = false;
+					break;
 				}
-				break;
-			case rules::MatchEventKind::damage_dealt:
-				if (ev.prevented_by_shield)
-				{
-					signals.has_shield_prevent = true;
-				}
-				break;
-			case rules::MatchEventKind::zone_changed:
-				if (ev.zone_reason == rules::ZoneChangeReason::bounce ||
-					(ev.from_zone == rules::MatchZone::battlefield && ev.to_zone == rules::MatchZone::hand))
-				{
-					signals.has_bounce = true;
-				}
-				break;
-			case rules::MatchEventKind::stack_resolved:
-				if (ev.countered_by_stack_id > 0)
-				{
-					signals.has_counter_spell = true;
-				}
-				break;
-			case rules::MatchEventKind::trigger_queued:
-				signals.has_trigger_queued = true;
-				if (ev.saga_chapter > 0)
-				{
-					signals.has_saga_chapter = true;
-				}
-				break;
-			case rules::MatchEventKind::replacement_applied:
-				if (ev.replacement_kind == rules::ReplacementKind::exile_instead_of_graveyard)
-				{
-					signals.has_exile_replacement = true;
-				}
-				else if (ev.replacement_kind == rules::ReplacementKind::none)
-				{
-					// Shield counter absorbing destruction emits replacement_applied with kind none.
-					signals.has_shield_prevent = true;
-				}
-				break;
-			case rules::MatchEventKind::match_ended:
-				signals.has_match_ended = true;
-				break;
-			case rules::MatchEventKind::turn_started:
-			case rules::MatchEventKind::phase_changed:
-			case rules::MatchEventKind::card_drawn:
-			case rules::MatchEventKind::stack_pushed:
-			case rules::MatchEventKind::combat_step_resolved:
-			case rules::MatchEventKind::counter_changed:
-			case rules::MatchEventKind::attachment_changed:
-				break;
 			}
-
-			signals.new_events.push_back(ev);
+			if (matched)
+			{
+				if (overlap == 0u)
+				{
+					out_reset = true;
+					return cur.size();
+				}
+				out_shift = shift;
+				return overlap;
+			}
 		}
+		out_reset = true;
+		return cur.size();
+	}
+} // namespace
 
-		// Keep cursor aligned even if events were disabled or trimmed past max_match_events.
-		const std::uint64_t latest = current_match_event_cursor(match);
-		if (latest > this->last_event_seq_)
-		{
-			this->last_event_seq_ = latest;
-		}
+void DuelFeedbackObserver::reset() noexcept
+{
+	this->last_event_seq_ = 0u;
+	this->last_log_hashes_.clear();
+	this->log_trigger_flags_.clear();
+}
 
-		this->sync_log_cursor(match, signals.has_trigger_queued);
+void DuelFeedbackObserver::reset(const rules::MatchState& match)
+{
+	this->last_event_seq_ = current_match_event_cursor(match);
+	this->last_log_hashes_.clear();
+	this->last_log_hashes_.reserve(match.action_log.size());
+	for (const std::string& entry : match.action_log)
+	{
+		this->last_log_hashes_.push_back(fnv1a_hash(entry));
+	}
+	this->log_trigger_flags_.assign(match.action_log.size(), 0u);
+}
+
+DuelFeedbackSignals DuelFeedbackObserver::consume(const rules::MatchState& match)
+{
+	DuelFeedbackSignals signals;
+
+	// Handle match restart or puzzle-undo rewinding next_event_seq behind our cursor.
+	if (match.next_event_seq <= this->last_event_seq_)
+	{
+		this->reset(match);
 		return signals;
 	}
 
-	bool DuelFeedbackObserver::has_trigger_event_for_log_highlight(std::size_t log_index) const noexcept
+	for (const rules::MatchEvent& ev : match.events)
 	{
-		return log_index < this->log_trigger_flags_.size() &&
-			this->log_trigger_flags_[log_index] != 0u;
+		if (ev.seq <= this->last_event_seq_)
+		{
+			continue;
+		}
+		this->last_event_seq_ = ev.seq;
+
+		switch (ev.kind)
+		{
+		case rules::MatchEventKind::life_changed:
+			if (ev.life_cause == rules::LifeChangeCause::lifelink && ev.delta > 0)
+			{
+				signals.has_lifelink_gain = true;
+			}
+			break;
+		case rules::MatchEventKind::damage_dealt:
+			if (ev.prevented_by_shield)
+			{
+				signals.has_shield_prevent = true;
+			}
+			break;
+		case rules::MatchEventKind::zone_changed:
+			if (ev.zone_reason == rules::ZoneChangeReason::bounce ||
+				(ev.from_zone == rules::MatchZone::battlefield &&
+				 ev.to_zone == rules::MatchZone::hand))
+			{
+				signals.has_bounce = true;
+			}
+			break;
+		case rules::MatchEventKind::stack_resolved:
+			if (ev.countered_by_stack_id > 0)
+			{
+				signals.has_counter_spell = true;
+			}
+			break;
+		case rules::MatchEventKind::trigger_queued:
+			signals.has_trigger_queued = true;
+			if (ev.saga_chapter > 0)
+			{
+				signals.has_saga_chapter = true;
+			}
+			break;
+		case rules::MatchEventKind::replacement_applied:
+			if (ev.replacement_kind == rules::ReplacementKind::exile_instead_of_graveyard)
+			{
+				signals.has_exile_replacement = true;
+			}
+			else if (ev.replacement_kind == rules::ReplacementKind::none)
+			{
+				// Shield counter absorbing destruction emits replacement_applied with kind none.
+				signals.has_shield_prevent = true;
+			}
+			break;
+		case rules::MatchEventKind::match_ended:
+			signals.has_match_ended = true;
+			break;
+		case rules::MatchEventKind::turn_started:
+		case rules::MatchEventKind::phase_changed:
+		case rules::MatchEventKind::card_drawn:
+		case rules::MatchEventKind::stack_pushed:
+		case rules::MatchEventKind::combat_step_resolved:
+		case rules::MatchEventKind::counter_changed:
+		case rules::MatchEventKind::attachment_changed:
+			break;
+		}
+
+		signals.new_events.push_back(ev);
 	}
 
-	bool DuelFeedbackObserver::has_trigger_event_for_turn_phase(
-		const rules::MatchState& match,
-		int turn_number,
-		rules::Phase phase) noexcept
+	// Keep cursor aligned even if events were disabled or trimmed past max_match_events.
+	const std::uint64_t latest = current_match_event_cursor(match);
+	if (latest > this->last_event_seq_)
 	{
-		for (const rules::MatchEvent& ev : match.events)
-		{
-			if (ev.kind == rules::MatchEventKind::trigger_queued &&
-				ev.turn_number == turn_number &&
-				ev.phase == phase)
-			{
-				return true;
-			}
-		}
-		return false;
+		this->last_event_seq_ = latest;
 	}
 
-	bool DuelFeedbackObserver::has_trigger_event_for_permanent(
-		const rules::MatchState& match,
-		int source_permanent_id) noexcept
-	{
-		if (source_permanent_id <= 0)
-		{
-			return false;
-		}
-		for (const rules::MatchEvent& ev : match.events)
-		{
-			if (ev.kind == rules::MatchEventKind::trigger_queued &&
-				ev.source_permanent_id == source_permanent_id)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	void DuelFeedbackObserver::sync_log_cursor(
-		const rules::MatchState& match,
-		bool mark_new_as_trigger)
-	{
-		std::vector<std::uint64_t> cur_hashes;
-		cur_hashes.reserve(match.action_log.size());
-		for (const std::string& entry : match.action_log)
-		{
-			cur_hashes.push_back(fnv1a_hash(entry));
-		}
-
-		bool log_reset = false;
-		std::size_t shift = 0u;
-		const std::size_t new_start = find_new_hash_start(
-			this->last_log_hashes_, cur_hashes, log_reset, shift);
-
-		if (log_reset)
-		{
-			this->log_trigger_flags_.assign(cur_hashes.size(), 0u);
-		}
-		else
-		{
-			if (shift > 0u && shift <= this->log_trigger_flags_.size())
-			{
-				this->log_trigger_flags_.erase(
-					this->log_trigger_flags_.begin(),
-					this->log_trigger_flags_.begin() + static_cast<std::ptrdiff_t>(shift));
-			}
-			if (this->log_trigger_flags_.size() < cur_hashes.size())
-			{
-				this->log_trigger_flags_.resize(
-					cur_hashes.size(),
-					mark_new_as_trigger ? 1u : 0u);
-			}
-			else if (new_start < cur_hashes.size() && mark_new_as_trigger)
-			{
-				for (std::size_t i = new_start; i < cur_hashes.size(); ++i)
-				{
-					this->log_trigger_flags_[i] = 1u;
-				}
-			}
-		}
-
-		this->last_log_hashes_.swap(cur_hashes);
-	}
+	this->sync_log_cursor(match, signals.has_trigger_queued);
+	return signals;
 }
+
+bool DuelFeedbackObserver::has_trigger_event_for_log_highlight(std::size_t log_index) const noexcept
+{
+	return log_index < this->log_trigger_flags_.size() && this->log_trigger_flags_[log_index] != 0u;
+}
+
+bool DuelFeedbackObserver::has_trigger_event_for_turn_phase(const rules::MatchState& match,
+															int turn_number,
+															rules::Phase phase) noexcept
+{
+	for (const rules::MatchEvent& ev : match.events)
+	{
+		if (ev.kind == rules::MatchEventKind::trigger_queued && ev.turn_number == turn_number &&
+			ev.phase == phase)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool DuelFeedbackObserver::has_trigger_event_for_permanent(const rules::MatchState& match,
+														   int source_permanent_id) noexcept
+{
+	if (source_permanent_id <= 0)
+	{
+		return false;
+	}
+	for (const rules::MatchEvent& ev : match.events)
+	{
+		if (ev.kind == rules::MatchEventKind::trigger_queued &&
+			ev.source_permanent_id == source_permanent_id)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void DuelFeedbackObserver::sync_log_cursor(const rules::MatchState& match, bool mark_new_as_trigger)
+{
+	std::vector<std::uint64_t> cur_hashes;
+	cur_hashes.reserve(match.action_log.size());
+	for (const std::string& entry : match.action_log)
+	{
+		cur_hashes.push_back(fnv1a_hash(entry));
+	}
+
+	bool log_reset = false;
+	std::size_t shift = 0u;
+	const std::size_t new_start =
+		find_new_hash_start(this->last_log_hashes_, cur_hashes, log_reset, shift);
+
+	if (log_reset)
+	{
+		this->log_trigger_flags_.assign(cur_hashes.size(), 0u);
+	}
+	else
+	{
+		if (shift > 0u && shift <= this->log_trigger_flags_.size())
+		{
+			this->log_trigger_flags_.erase(this->log_trigger_flags_.begin(),
+										   this->log_trigger_flags_.begin() +
+											   static_cast<std::ptrdiff_t>(shift));
+		}
+		if (this->log_trigger_flags_.size() < cur_hashes.size())
+		{
+			this->log_trigger_flags_.resize(cur_hashes.size(), mark_new_as_trigger ? 1u : 0u);
+		}
+		else if (new_start < cur_hashes.size() && mark_new_as_trigger)
+		{
+			for (std::size_t i = new_start; i < cur_hashes.size(); ++i)
+			{
+				this->log_trigger_flags_[i] = 1u;
+			}
+		}
+	}
+
+	this->last_log_hashes_.swap(cur_hashes);
+}
+} // namespace manaclub::game

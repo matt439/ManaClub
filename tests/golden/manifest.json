@@ -20,48 +20,112 @@
             "file": "duel_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "9cda0770918564da5c9d31de425323ea46b7a024d6a9705fe83a7c95108ce35b",
-            "unique_colors": 2315
+            "sha256": "5edef51cbe6c21245bd0295df639acbf36e38b5e4391cc8ebaa60e4c6e4ad821",
+            "unique_colors": 2276
         },
         {
             "name": "duel_288x640",
             "file": "duel_288x640.png",
             "width": 288,
             "height": 640,
-            "sha256": "27771bf674ffa9c75294d297001364b613c6ad8ba4067ee78f7b14b0d4b46774",
-            "unique_colors": 2311
+            "sha256": "1f4b71c95cbd7a7b81159f5e81ccb9377724eabd9ff8c964d04b59bcb52fe3ef",
+            "unique_colors": 2272
         },
         {
             "name": "duel_colorblind_288x512",
             "file": "duel_colorblind_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "205cb9360845a77abb16068ef2c6044bfc22b5bb2bc2ba0243176cc1aae2d55a",
-            "unique_colors": 2276
+            "sha256": "d08df53f415b74b71c4ee84ca07e60640d3c533bd3eea0a4e2fed084a150f8a5",
+            "unique_colors": 2237
         },
         {
             "name": "duel_lcd_288x512",
             "file": "duel_lcd_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "e290ebb5635551194c9ee40216e1038dee132822c2f111b77b23c9c56e1eba85",
-            "unique_colors": 4789
+            "sha256": "31fd4dbfa368f8266fe51b1ef8816c697e0f1eca31db6597ab48eb6a854b6f86",
+            "unique_colors": 4767
         },
         {
             "name": "duel_lcd_576x1024",
             "file": "duel_lcd_576x1024.png",
             "width": 576,
             "height": 1024,
-            "sha256": "daaefcebe603d8d4c25db26aef68a26ee5fa46124546e74419b5edec94b3405e",
-            "unique_colors": 10602
+            "sha256": "048acbb31789e834d482da8012e8a076cb04c41eea079b752f6a94e443091d5a",
+            "unique_colors": 10552
         },
         {
             "name": "duel_crt_288x512",
             "file": "duel_crt_288x512.png",
             "width": 288,
             "height": 512,
-            "sha256": "e3155e375d591f07efc88ff06dec219a0d9ca155613ae5dfd44ad1a3622acd86",
-            "unique_colors": 38493
+            "sha256": "cf5d0f10c7a504b81792532e25ed0f269796cb36bbcf22220634286da9ed1a5f",
+            "unique_colors": 38479
+        },
+        {
+            "name": "starter_picker_288x512",
+            "file": "starter_picker_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "eace9bd795c75db564bf9791dce51fd8f89f246df38301d9549c8e66985fc846",
+            "unique_colors": 1668
+        },
+        {
+            "name": "club_overworld_288x512",
+            "file": "club_overworld_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "1ce4c6b0153877e8bf0f84acf6c74115a379a1d3cb79fe2a0799689b72538b33",
+            "unique_colors": 2085
+        },
+        {
+            "name": "deck_builder_288x512",
+            "file": "deck_builder_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "34ab83a645d8f64b5baeda6cd7618271fb087fb3866f412ad6b6d618d688ed33",
+            "unique_colors": 1519
+        },
+        {
+            "name": "card_gallery_288x512",
+            "file": "card_gallery_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "411c48485c46fe3d5b8fd0e08446dfd4192cee64a5cec2a9f2d7a9d8819bcf33",
+            "unique_colors": 1398
+        },
+        {
+            "name": "shop_288x512",
+            "file": "shop_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "bfab8a29778b496ba8c549e6365836013154ae880ae98e7dfbd1e3c98dc6fe66",
+            "unique_colors": 1705
+        },
+        {
+            "name": "settings_288x512",
+            "file": "settings_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "eab7266e8f2683aeea61e5a0f557802ffb49768b75bbbd36301f13f0d1a3018c",
+            "unique_colors": 1041
+        },
+        {
+            "name": "puzzle_288x512",
+            "file": "puzzle_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "0aa3a5d1962e78e17b01c3a645c9958546751d4c75b8a513e4cea5bf35b0ced6",
+            "unique_colors": 1482
+        },
+        {
+            "name": "skirmish_288x512",
+            "file": "skirmish_288x512.png",
+            "width": 288,
+            "height": 512,
+            "sha256": "53a66ae2af5ee7c5683ec76ee979f48d289c087965e124b8da179a2ef85744a3",
+            "unique_colors": 1564
         }
     ]
 }

@@ -1,0 +1,1762 @@
+#include "tests/world_test_helpers.h"
+
+#include <doctest/doctest.h>
+
+#include "world/achievements.h"
+#include "world/bounties.h"
+#include "world/campaign.h"
+#include "world/deck_code.h"
+#include "world/limited.h"
+#include "world/modifiers.h"
+#include "world/pack.h"
+#include "world/puzzle.h"
+#include "world/tournament.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+using namespace manaclub;
+using namespace manaclub::test_helpers;
+
+TEST_CASE("valid pack passes validation")
+{
+	const world::PackData pack = make_valid_pack();
+	CHECK_NOTHROW(world::validate_pack(pack));
+	REQUIRE(world::find_deck(pack, "starter") != nullptr);
+	CHECK(world::expand_deck(*world::find_deck(pack, "starter")).size() == 4);
+}
+
+TEST_CASE("NpcRole converts to and from string")
+{
+	CHECK(world::to_string(world::NpcRole::member) == "member");
+	CHECK(world::to_string(world::NpcRole::leader) == "leader");
+	CHECK(world::to_string(world::NpcRole::champion) == "champion");
+	CHECK(world::parse_npc_role("member") == world::NpcRole::member);
+	CHECK(world::parse_npc_role("leader") == world::NpcRole::leader);
+	CHECK(world::parse_npc_role("champion") == world::NpcRole::champion);
+	CHECK_THROWS_AS(world::parse_npc_role("boss"), std::invalid_argument);
+}
+
+TEST_CASE("pack validation rejects broken references and illegal counts")
+{
+	SUBCASE("unknown card in deck")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.decks[0].entries.push_back({"missing_card", 1});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("undersized deck")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.decks[0].entries[1].count = 1;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("too many copies of non-land card")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.decks[0].entries[1].count = 3;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("unknown NPC deck")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.clubs[0].npcs[0].deck_id = "missing_deck";
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("invalid palette color count")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.palette.max_colors = 300;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("negative duplicate refund")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.duplicate_refund.uncommon = -1;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("negative club required_badges")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.clubs[0].required_badges = -1;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("unknown NPC reward_booster_id")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.clubs[0].npcs[0].reward_booster_id = "no_such_booster";
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("pack validation enforces effect and trigger rules")
+{
+	SUBCASE("add_plus_counters requires amount >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_enters,
+			 {{rules::EffectKind::add_plus_counters, 0, 0, 0, rules::EffectTarget::self}}});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("add_plus_counters rejects target any")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_enters,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::any}}});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("add_plus_counters allows self on when_enters")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_enters,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("non-trigger spell cannot target self")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef spell;
+		spell.id = "bolt";
+		spell.name = "Bolt";
+		spell.cost = rules::parse_mana_cost("R");
+		spell.type = rules::CardType::instant;
+		spell.effects = {{rules::EffectKind::gain_life, 2, 0, 0, rules::EffectTarget::self}};
+		pack.cards.push_back(spell);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("when_dies trigger cannot target self")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_dies,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("deal_damage draw_cards gain_life require amount >= 1")
+	{
+		for (const auto kind : {rules::EffectKind::deal_damage, rules::EffectKind::draw_cards,
+								rules::EffectKind::gain_life})
+		{
+			world::PackData pack = make_valid_pack();
+			rules::CardDef spell;
+			spell.id = "spell_bad";
+			spell.name = "Bad Spell";
+			spell.type = rules::CardType::sorcery;
+			spell.effects = {{kind, 0, 0, 0, rules::EffectTarget::default_target}};
+			pack.cards.push_back(spell);
+			CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+		}
+	}
+}
+
+TEST_CASE("max_creature_slots, token validation, and campaign token exclusion")
+{
+	SUBCASE("max_creature_slots must be >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.max_creature_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("forward token reference validates and excludes token from boosters and collection")
+	{
+		world::PackData pack = make_valid_pack();
+		rules::CardDef spawner;
+		spawner.id = "spawn_spell";
+		spawner.name = "Call Militia";
+		spawner.cost = rules::parse_mana_cost("1W");
+		spawner.type = rules::CardType::sorcery;
+		spawner.effects = {{rules::EffectKind::create_tokens, 2, 0, 0,
+							rules::EffectTarget::default_target, "tok_militia"}};
+		pack.cards.push_back(spawner);
+
+		rules::CardDef tok;
+		tok.id = "tok_militia";
+		tok.name = "Militia";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.color = rules::ManaColor::white;
+		tok.power = 1;
+		tok.toughness = 1;
+		pack.cards.push_back(tok);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+		CHECK_FALSE(world::card_matches_booster_slot(tok, {rules::CardRarity::common, 1, {}}));
+
+		world::CampaignSave save = world::make_new_game_save(pack, "starter");
+		CHECK(world::collection_total_unique(pack) ==
+			  2); // imp + spawn_spell (land + token excluded)
+		CHECK(world::owned_card_count(save, pack, "tok_militia") == 0);
+
+		world::CustomDeck bad_deck{"Bad Token", {{"land_r", 2}, {"imp", 1}, {"tok_militia", 1}}};
+		CHECK_FALSE(world::validate_custom_deck(bad_deck, save, pack).valid);
+
+		save.collection["tok_militia"] = 3;
+		save.custom_decks[1] = bad_deck;
+		world::sanitize_save(save, pack);
+		CHECK(save.collection.find("tok_militia") == save.collection.end());
+		CHECK(save.custom_decks[1].entries.size() == 2);
+	}
+
+	SUBCASE("invalid token definitions and create_tokens effects are rejected")
+	{
+		world::PackData non_creature_tok = make_valid_pack();
+		rules::CardDef bad_tok;
+		bad_tok.id = "bad_tok";
+		bad_tok.name = "Bad Token";
+		bad_tok.type = rules::CardType::sorcery;
+		bad_tok.is_token = true;
+		non_creature_tok.cards.push_back(bad_tok);
+		CHECK_THROWS_AS(world::validate_pack(non_creature_tok), std::runtime_error);
+
+		world::PackData missing_tok = make_valid_pack();
+		rules::CardDef s1;
+		s1.id = "s1";
+		s1.name = "Spawn";
+		s1.type = rules::CardType::sorcery;
+		s1.effects = {{rules::EffectKind::create_tokens, 1, 0, 0,
+					   rules::EffectTarget::default_target, "missing"}};
+		missing_tok.cards.push_back(s1);
+		CHECK_THROWS_AS(world::validate_pack(missing_tok), std::runtime_error);
+
+		world::PackData non_tok_ref = make_valid_pack();
+		rules::CardDef s2;
+		s2.id = "s2";
+		s2.name = "Spawn";
+		s2.type = rules::CardType::sorcery;
+		s2.effects = {{rules::EffectKind::create_tokens, 1, 0, 0,
+					   rules::EffectTarget::default_target, "imp"}};
+		non_tok_ref.cards.push_back(s2);
+		CHECK_THROWS_AS(world::validate_pack(non_tok_ref), std::runtime_error);
+
+		world::PackData bad_target = make_valid_pack();
+		rules::CardDef tok;
+		tok.id = "tok_a";
+		tok.name = "Tok";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		bad_target.cards.push_back(tok);
+		rules::CardDef s3;
+		s3.id = "s3";
+		s3.name = "Spawn";
+		s3.type = rules::CardType::sorcery;
+		s3.effects = {
+			{rules::EffectKind::create_tokens, 1, 0, 0, rules::EffectTarget::creature, "tok_a"}};
+		bad_target.cards.push_back(s3);
+		CHECK_THROWS_AS(world::validate_pack(bad_target), std::runtime_error);
+
+		world::PackData tok_in_deck = make_valid_pack();
+		tok_in_deck.cards.push_back(tok);
+		tok_in_deck.decks[0].entries.push_back({"tok_a", 1});
+		CHECK_THROWS_AS(world::validate_pack(tok_in_deck), std::runtime_error);
+
+		world::PackData bad_amount = make_valid_pack();
+		bad_amount.cards.push_back(tok);
+		rules::CardDef s4;
+		s4.id = "s4";
+		s4.name = "Spawn0";
+		s4.type = rules::CardType::sorcery;
+		s4.effects = {{rules::EffectKind::create_tokens, 0, 0, 0,
+					   rules::EffectTarget::default_target, "tok_a"}};
+		bad_amount.cards.push_back(s4);
+		CHECK_THROWS_AS(world::validate_pack(bad_amount), std::runtime_error);
+
+		world::PackData extra_tok_id = make_valid_pack();
+		extra_tok_id.cards.push_back(tok);
+		rules::CardDef s5;
+		s5.id = "s5";
+		s5.name = "HealWithTok";
+		s5.type = rules::CardType::instant;
+		s5.effects = {
+			{rules::EffectKind::gain_life, 2, 0, 0, rules::EffectTarget::default_target, "tok_a"}};
+		extra_tok_id.cards.push_back(s5);
+		CHECK_THROWS_AS(world::validate_pack(extra_tok_id), std::runtime_error);
+	}
+}
+
+TEST_CASE("v1.2-v1.4 validation and collectible dual lands")
+{
+	SUBCASE("max_support_slots must be >= 1")
+	{
+		world::PackData pack = make_valid_pack();
+		pack.max_support_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("equipment, aura, equip_cost, and grants rules")
+	{
+		world::PackData ok = make_valid_pack();
+		rules::CardDef blade;
+		blade.id = "blade";
+		blade.name = "Blade";
+		blade.cost = rules::parse_mana_cost("2");
+		blade.type = rules::CardType::artifact;
+		blade.is_equipment = true;
+		blade.equip_cost = rules::parse_mana_cost("1");
+		blade.grants_power = 2;
+		blade.grants_toughness = 1;
+		blade.grants_keywords.add(rules::Keyword::trample);
+		ok.cards.push_back(blade);
+
+		rules::CardDef aura;
+		aura.id = "aura";
+		aura.name = "Blessing";
+		aura.cost = rules::parse_mana_cost("1W");
+		aura.type = rules::CardType::enchantment;
+		aura.is_aura = true;
+		aura.grants_power = 1;
+		aura.grants_toughness = 1;
+		aura.grants_keywords.add(rules::Keyword::lifelink);
+		ok.cards.push_back(aura);
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		world::PackData bad_eq_type = make_valid_pack();
+		rules::CardDef bad_eq = blade;
+		bad_eq.type = rules::CardType::enchantment;
+		bad_eq_type.cards.push_back(bad_eq);
+		CHECK_THROWS_AS(world::validate_pack(bad_eq_type), std::runtime_error);
+
+		world::PackData bad_aura_type = make_valid_pack();
+		rules::CardDef bad_aura = aura;
+		bad_aura.type = rules::CardType::artifact;
+		bad_aura_type.cards.push_back(bad_aura);
+		CHECK_THROWS_AS(world::validate_pack(bad_aura_type), std::runtime_error);
+
+		world::PackData bad_equip_cost_owner = make_valid_pack();
+		rules::CardDef non_eq_cost;
+		non_eq_cost.id = "non_eq";
+		non_eq_cost.name = "NonEq";
+		non_eq_cost.type = rules::CardType::artifact;
+		non_eq_cost.equip_cost = rules::parse_mana_cost("1");
+		bad_equip_cost_owner.cards.push_back(non_eq_cost);
+		CHECK_THROWS_AS(world::validate_pack(bad_equip_cost_owner), std::runtime_error);
+
+		world::PackData neg_equip_cost = make_valid_pack();
+		rules::CardDef neg_eq = blade;
+		neg_eq.equip_cost.generic = -1;
+		neg_equip_cost.cards.push_back(neg_eq);
+		CHECK_THROWS_AS(world::validate_pack(neg_equip_cost), std::runtime_error);
+
+		world::PackData neg_equip_colored = make_valid_pack();
+		rules::CardDef neg_col = blade;
+		neg_col.equip_cost.colored[0] = -1;
+		neg_equip_colored.cards.push_back(neg_col);
+		CHECK_THROWS_AS(world::validate_pack(neg_equip_colored), std::runtime_error);
+
+		world::PackData bad_grants = make_valid_pack();
+		bad_grants.cards[1].grants_power = 1;
+		CHECK_THROWS_AS(world::validate_pack(bad_grants), std::runtime_error);
+
+		world::PackData bad_grants_kw = make_valid_pack();
+		bad_grants_kw.cards[1].grants_keywords.add(rules::Keyword::reach);
+		CHECK_THROWS_AS(world::validate_pack(bad_grants_kw), std::runtime_error);
+	}
+
+	SUBCASE("land produces_colors and non-land restrictions")
+	{
+		world::PackData empty_land = make_valid_pack();
+		empty_land.cards[0].produces_colors.clear();
+		CHECK_THROWS_AS(world::validate_pack(empty_land), std::runtime_error);
+
+		world::PackData non_land_produces = make_valid_pack();
+		non_land_produces.cards[1].produces_colors = {rules::ManaColor::red};
+		CHECK_THROWS_AS(world::validate_pack(non_land_produces), std::runtime_error);
+
+		world::PackData non_land_colors = make_valid_pack();
+		non_land_colors.cards[1].produces_colors = {rules::ManaColor::red};
+		CHECK_THROWS_AS(world::validate_pack(non_land_colors), std::runtime_error);
+
+		world::PackData dual_pack = make_valid_pack();
+		rules::CardDef dual;
+		dual.id = "dual_wg";
+		dual.name = "Sunlit Hollow";
+		dual.type = rules::CardType::land;
+		dual.rarity = rules::CardRarity::uncommon;
+		dual.produces_colors = {rules::ManaColor::white, rules::ManaColor::green};
+		dual.enters_tapped = true;
+		dual_pack.cards.push_back(dual);
+		CHECK_NOTHROW(world::validate_pack(dual_pack));
+
+		CHECK(world::is_unlimited_land(dual_pack.cards[0]));
+		CHECK_FALSE(world::is_unlimited_land(dual));
+		CHECK_FALSE(world::card_matches_booster_slot(dual, {rules::CardRarity::uncommon, 1, {}}));
+
+		world::CampaignSave save = world::make_new_game_save(dual_pack, "starter");
+		CHECK(world::collection_total_unique(dual_pack) == 2); // imp + dual_wg
+		CHECK(world::owned_card_count(save, dual_pack, "dual_wg") == 0);
+		CHECK(world::single_card_price(dual_pack, dual) == 100);
+		save.currency = 200;
+		REQUIRE(world::buy_single_card(save, dual_pack, "dual_wg").has_value());
+		CHECK(world::owned_card_count(save, dual_pack, "dual_wg") == 1);
+
+		// Dual land enforces copy cap in validate_pack decks.
+		dual_pack.decks[0].entries.push_back({"dual_wg", 3});
+		CHECK_THROWS_AS(world::validate_pack(dual_pack), std::runtime_error);
+	}
+
+	SUBCASE("exile_creature, counter_spell, and when_attacks self trigger")
+	{
+		world::PackData ok = make_valid_pack();
+		rules::CardDef exile_spell;
+		exile_spell.id = "exile_c";
+		exile_spell.name = "Banish";
+		exile_spell.cost = rules::parse_mana_cost("2W");
+		exile_spell.type = rules::CardType::instant;
+		exile_spell.effects = {
+			{rules::EffectKind::exile_creature, 0, 0, 0, rules::EffectTarget::creature}};
+		ok.cards.push_back(exile_spell);
+
+		rules::CardDef counter;
+		counter.id = "halt";
+		counter.name = "Halt";
+		counter.cost = rules::parse_mana_cost("1U");
+		counter.type = rules::CardType::instant;
+		counter.effects = {
+			{rules::EffectKind::counter_spell, 0, 0, 0, rules::EffectTarget::default_target}};
+		ok.cards.push_back(counter);
+
+		ok.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_attacks,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		world::PackData bad_exile_any = make_valid_pack();
+		rules::CardDef ex_any = exile_spell;
+		ex_any.effects[0].target = rules::EffectTarget::any;
+		bad_exile_any.cards.push_back(ex_any);
+		CHECK_THROWS_AS(world::validate_pack(bad_exile_any), std::runtime_error);
+
+		world::PackData bad_exile_self = make_valid_pack();
+		rules::CardDef ex_self = exile_spell;
+		ex_self.effects[0].target = rules::EffectTarget::self;
+		bad_exile_self.cards.push_back(ex_self);
+		CHECK_THROWS_AS(world::validate_pack(bad_exile_self), std::runtime_error);
+
+		world::PackData bad_counter_target = make_valid_pack();
+		rules::CardDef c_bad = counter;
+		c_bad.effects[0].target = rules::EffectTarget::creature;
+		bad_counter_target.cards.push_back(c_bad);
+		CHECK_THROWS_AS(world::validate_pack(bad_counter_target), std::runtime_error);
+	}
+}
+
+TEST_CASE("v2.5 card validation in validate_pack")
+{
+	SUBCASE("valid v2.5 card fields pass")
+	{
+		world::PackData pack = make_wave2_pack();
+		rules::CardDef duel;
+		duel.id = "duel_spell";
+		duel.name = "Clash";
+		duel.cost = rules::parse_mana_cost("1G");
+		duel.type = rules::CardType::sorcery;
+		duel.effects = {{rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature}};
+		pack.cards.push_back(duel);
+
+		rules::CardDef edict;
+		edict.id = "edict";
+		edict.name = "Edict";
+		edict.cost = rules::parse_mana_cost("1B");
+		edict.type = rules::CardType::instant;
+		edict.effects = {
+			{rules::EffectKind::opponent_sacrifices, 1, 0, 0, rules::EffectTarget::default_target}};
+		pack.cards.push_back(edict);
+
+		rules::CardDef drain;
+		drain.id = "drain";
+		drain.name = "Drain";
+		drain.cost = rules::parse_mana_cost("2B");
+		drain.type = rules::CardType::sorcery;
+		drain.effects = {
+			{rules::EffectKind::drain_life, 2, 0, 0, rules::EffectTarget::default_target}};
+		pack.cards.push_back(drain);
+
+		rules::CardDef fetch;
+		fetch.id = "fetch";
+		fetch.name = "Wild Search";
+		fetch.cost = rules::parse_mana_cost("1G");
+		fetch.type = rules::CardType::sorcery;
+		fetch.effects = {
+			{rules::EffectKind::fetch_basic_land, 1, 0, 0, rules::EffectTarget::default_target}};
+		pack.cards.push_back(fetch);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("invalid ward_cost and v2.5 effects throw")
+	{
+		world::PackData bad_ward = make_wave2_pack();
+		bad_ward.cards[5].ward_cost = -1;
+		CHECK_THROWS_AS(world::validate_pack(bad_ward), std::runtime_error);
+
+		world::PackData bad_fight = make_wave2_pack();
+		rules::CardDef f;
+		f.id = "bad_f";
+		f.name = "Bad Fight";
+		f.type = rules::CardType::sorcery;
+		f.effects = {{rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::any}};
+		bad_fight.cards.push_back(f);
+		CHECK_THROWS_AS(world::validate_pack(bad_fight), std::runtime_error);
+
+		world::PackData bad_fight_self = make_wave2_pack();
+		f.effects[0].target = rules::EffectTarget::self;
+		bad_fight_self.cards.push_back(f);
+		CHECK_THROWS_AS(world::validate_pack(bad_fight_self), std::runtime_error);
+
+		world::PackData bad_drain = make_wave2_pack();
+		rules::CardDef d;
+		d.id = "bad_d";
+		d.name = "Bad Drain";
+		d.type = rules::CardType::sorcery;
+		d.effects = {{rules::EffectKind::drain_life, 0, 0, 0, rules::EffectTarget::default_target}};
+		bad_drain.cards.push_back(d);
+		CHECK_THROWS_AS(world::validate_pack(bad_drain), std::runtime_error);
+
+		world::PackData bad_edict_target = make_wave2_pack();
+		rules::CardDef e;
+		e.id = "bad_e";
+		e.name = "Bad Edict";
+		e.type = rules::CardType::sorcery;
+		e.effects = {
+			{rules::EffectKind::opponent_sacrifices, 1, 0, 0, rules::EffectTarget::creature}};
+		bad_edict_target.cards.push_back(e);
+		CHECK_THROWS_AS(world::validate_pack(bad_edict_target), std::runtime_error);
+
+		world::PackData bad_edict_amt = make_wave2_pack();
+		e.effects = {{rules::EffectKind::opponent_sacrifices, -1, 0, 0,
+					  rules::EffectTarget::default_target}};
+		bad_edict_amt.cards.push_back(e);
+		CHECK_THROWS_AS(world::validate_pack(bad_edict_amt), std::runtime_error);
+
+		world::PackData bad_fetch = make_wave2_pack();
+		rules::CardDef fe;
+		fe.id = "bad_fe";
+		fe.name = "Bad Fetch";
+		fe.type = rules::CardType::sorcery;
+		fe.effects = {
+			{rules::EffectKind::fetch_basic_land, 0, 0, 0, rules::EffectTarget::creature}};
+		bad_fetch.cards.push_back(fe);
+		CHECK_THROWS_AS(world::validate_pack(bad_fetch), std::runtime_error);
+	}
+}
+
+TEST_CASE("pack validation enforces v3.0 card fields")
+{
+	const auto make_v3_base = []() { return make_valid_pack(); };
+
+	SUBCASE("valid v3.0 cards pass validation")
+	{
+		world::PackData pack = make_v3_base();
+
+		rules::CardDef modal;
+		modal.id = "v3_modal";
+		modal.name = "Dual Choice";
+		modal.cost = rules::parse_mana_cost("1R");
+		modal.type = rules::CardType::instant;
+		modal.modal_options = {
+			{"Burn", {{rules::EffectKind::deal_damage, 2, 0, 0, rules::EffectTarget::any}}},
+			{"Draw", {{rules::EffectKind::draw_cards, 1}}},
+		};
+		modal.cycling_cost = rules::parse_mana_cost("2");
+		modal.flashback_cost = rules::parse_mana_cost("3R");
+		pack.cards.push_back(modal);
+
+		rules::CardDef x_spell;
+		x_spell.id = "v3_x";
+		x_spell.name = "Variable Blaze";
+		x_spell.cost = rules::parse_mana_cost("R");
+		x_spell.type = rules::CardType::sorcery;
+		x_spell.has_x_cost = true;
+		if (x_spell.effects.empty())
+			x_spell.effects.emplace_back();
+		x_spell.effects[0].kind = rules::EffectKind::deal_damage;
+		x_spell.effects[0].target = rules::EffectTarget::any;
+		x_spell.effects[0].use_x = true;
+		pack.cards.push_back(x_spell);
+
+		rules::CardDef add_cost;
+		add_cost.id = "v3_sac";
+		add_cost.name = "Costly Draw";
+		add_cost.cost = rules::parse_mana_cost("1");
+		add_cost.type = rules::CardType::sorcery;
+		add_cost.additional_cost = {rules::AdditionalCostKind::sacrifice_creature, 1};
+		add_cost.effects = {{rules::EffectKind::draw_cards, 2}};
+		pack.cards.push_back(add_cost);
+
+		rules::CardDef saga;
+		saga.id = "v3_saga";
+		saga.name = "Ancient Tale";
+		saga.cost = rules::parse_mana_cost("2R");
+		saga.type = rules::CardType::enchantment;
+		saga.saga_chapters = {
+			{1, "Spark", {{rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any}}},
+			{2, "Study", {{rules::EffectKind::draw_cards, 1}}},
+		};
+		pack.cards.push_back(saga);
+
+		CHECK_NOTHROW(world::validate_pack(pack));
+	}
+
+	SUBCASE("invalid modal_options rejected")
+	{
+		world::PackData one_opt = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_modal";
+		c.name = "Bad Modal";
+		c.type = rules::CardType::instant;
+		c.modal_options = {{"Only", {{rules::EffectKind::draw_cards, 1}}}};
+		one_opt.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(one_opt), std::runtime_error);
+
+		world::PackData both = make_v3_base();
+		c.modal_options.push_back({"Two", {{rules::EffectKind::gain_life, 2}}});
+		c.effects = {{rules::EffectKind::draw_cards, 1}};
+		both.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(both), std::runtime_error);
+	}
+
+	SUBCASE("flashback_cost rejected on non-instant/sorcery")
+	{
+		world::PackData pack = make_v3_base();
+		pack.cards[1].flashback_cost = rules::parse_mana_cost("2R");
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+
+		world::PackData land_fb = make_v3_base();
+		land_fb.cards[0].flashback_cost = rules::parse_mana_cost("1");
+		CHECK_THROWS_AS(world::validate_pack(land_fb), std::runtime_error);
+	}
+
+	SUBCASE("additional_cost requires count >= 1")
+	{
+		world::PackData pack = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_add";
+		c.name = "Bad Add";
+		c.type = rules::CardType::sorcery;
+		c.additional_cost = {rules::AdditionalCostKind::discard_card, 0};
+		c.effects = {{rules::EffectKind::draw_cards, 2}};
+		pack.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+
+	SUBCASE("invalid saga_chapters rejected")
+	{
+		world::PackData on_creature = make_v3_base();
+		on_creature.cards[1].saga_chapters = {{1, "I", {{rules::EffectKind::draw_cards, 1}}}};
+		CHECK_THROWS_AS(world::validate_pack(on_creature), std::runtime_error);
+
+		world::PackData gap = make_v3_base();
+		rules::CardDef s;
+		s.id = "gap_saga";
+		s.name = "Gap Saga";
+		s.type = rules::CardType::enchantment;
+		s.saga_chapters = {
+			{1, "I", {{rules::EffectKind::draw_cards, 1}}},
+			{3, "III", {{rules::EffectKind::gain_life, 2}}},
+		};
+		gap.cards.push_back(s);
+		CHECK_THROWS_AS(world::validate_pack(gap), std::runtime_error);
+
+		world::PackData on_aura = make_v3_base();
+		rules::CardDef a;
+		a.id = "aura_saga";
+		a.name = "Aura Saga";
+		a.type = rules::CardType::enchantment;
+		a.is_aura = true;
+		a.saga_chapters = {{1, "I", {{rules::EffectKind::draw_cards, 1}}}};
+		on_aura.cards.push_back(a);
+		CHECK_THROWS_AS(world::validate_pack(on_aura), std::runtime_error);
+	}
+
+	SUBCASE("effect.use_x rejected without has_x_cost")
+	{
+		world::PackData pack = make_v3_base();
+		rules::CardDef c;
+		c.id = "bad_x";
+		c.name = "Bad X";
+		c.type = rules::CardType::sorcery;
+		c.has_x_cost = false;
+		if (c.effects.empty())
+			c.effects.emplace_back();
+		c.effects[0].kind = rules::EffectKind::deal_damage;
+		c.effects[0].target = rules::EffectTarget::any;
+		c.effects[0].use_x = true;
+		pack.cards.push_back(c);
+		CHECK_THROWS_AS(world::validate_pack(pack), std::runtime_error);
+	}
+}
+
+TEST_CASE(
+	"negative validate_pack checks for slugs, slots, fight targeting, sagas, use_x, and token caps")
+{
+	SUBCASE("is_valid_slug boundaries and traversal rejection")
+	{
+		CHECK(world::is_valid_slug("a"));
+		CHECK(world::is_valid_slug("demo_pack-09"));
+		CHECK(world::is_valid_slug(std::string(world::max_slug_length, 'z')));
+		CHECK_FALSE(world::is_valid_slug(""));
+		CHECK_FALSE(world::is_valid_slug(std::string(world::max_slug_length + 1, 'z')));
+		for (const std::string_view bad :
+			 {std::string_view("."), std::string_view(".."), std::string_view("../bad"),
+			  std::string_view("a/b"), std::string_view("a\\b"), std::string_view("foo:bar"),
+			  std::string_view("UPPER"), std::string_view("has space"), std::string_view("a.b"),
+			  std::string_view("id\0x", 4)})
+		{
+			CHECK_FALSE(world::is_valid_slug(bad));
+		}
+	}
+
+	SUBCASE("pack.id and asset stems reject traversal slugs")
+	{
+		for (const char* bad_id : {"", "../bad", "foo:bar", "a\\b", "BadCap"})
+		{
+			world::PackData p = make_valid_pack();
+			p.id = bad_id;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		world::PackData bad_audio = make_valid_pack();
+		bad_audio.audio.club_bgm = "../escape";
+		CHECK_THROWS_AS(world::validate_pack(bad_audio), std::runtime_error);
+
+		world::PackData bad_sheet = make_valid_pack();
+		bad_sheet.art_sheets.card_art = "foo:bar";
+		CHECK_THROWS_AS(world::validate_pack(bad_sheet), std::runtime_error);
+
+		world::PackData bad_art = make_valid_pack();
+		bad_art.cards[1].art = "sub/frame";
+		CHECK_THROWS_AS(world::validate_pack(bad_art), std::runtime_error);
+
+		world::PackData bad_portrait = make_valid_pack();
+		bad_portrait.clubs[0].npcs[0].portrait = "../npc";
+		CHECK_THROWS_AS(world::validate_pack(bad_portrait), std::runtime_error);
+
+		world::PackData bad_badge = make_valid_pack();
+		bad_badge.clubs[0].badge_art = "badge.png";
+		CHECK_THROWS_AS(world::validate_pack(bad_badge), std::runtime_error);
+	}
+
+	SUBCASE("max_creature_slots, max_support_slots, singles_pricing, and single_price bounds")
+	{
+		world::PackData p = make_valid_pack();
+		p.max_creature_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.max_support_slots = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.singles_pricing.common = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.singles_pricing.rare = -5;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.cards[1].single_price = -2;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_valid_pack();
+		p.cards[1].single_price = -1;
+		CHECK_NOTHROW(world::validate_pack(p));
+		p.cards[1].single_price = 0;
+		CHECK_NOTHROW(world::validate_pack(p));
+	}
+
+	SUBCASE("EffectKind::fight rejected with invalid target or as second targeted effect in "
+			"activated ability")
+	{
+		world::PackData p = make_wave2_pack();
+		rules::CardDef fight_ab;
+		fight_ab.id = "multi_fight_ab";
+		fight_ab.name = "Arena";
+		fight_ab.type = rules::CardType::creature;
+		fight_ab.power = 2;
+		fight_ab.toughness = 2;
+		rules::ActivatedAbilityDef ab;
+		ab.label = "Clash & Zap";
+		ab.effects = {
+			{rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature},
+			{rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any},
+		};
+		fight_ab.activated_abilities.push_back(ab);
+		p.cards.push_back(fight_ab);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		world::PackData p_single = make_wave2_pack();
+		fight_ab.activated_abilities[0].effects = {
+			{rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::creature},
+			{rules::EffectKind::draw_cards, 1},
+		};
+		p_single.cards.push_back(fight_ab);
+		CHECK_NOTHROW(world::validate_pack(p_single));
+
+		world::PackData p_bad_target = make_wave2_pack();
+		fight_ab.activated_abilities[0].effects = {
+			{rules::EffectKind::fight, 0, 0, 0, rules::EffectTarget::self},
+		};
+		p_bad_target.cards.push_back(fight_ab);
+		CHECK_THROWS_AS(world::validate_pack(p_bad_target), std::runtime_error);
+	}
+
+	SUBCASE("non-contiguous saga_chapters, empty static_buff, and use_x in sub-effects rejected")
+	{
+		world::PackData p_start2 = make_valid_pack();
+		rules::CardDef saga;
+		saga.id = "saga_start2";
+		saga.name = "Late Saga";
+		saga.type = rules::CardType::enchantment;
+		saga.saga_chapters = {{2, "II", {{rules::EffectKind::draw_cards, 1}}}};
+		p_start2.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_start2), std::runtime_error);
+
+		world::PackData p_dup = make_valid_pack();
+		saga.saga_chapters = {
+			{1, "I", {{rules::EffectKind::draw_cards, 1}}},
+			{1, "I again", {{rules::EffectKind::gain_life, 1}}},
+		};
+		p_dup.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_dup), std::runtime_error);
+
+		world::PackData p_saga_x = make_valid_pack();
+		saga.has_x_cost = true; // still forbidden inside saga chapters
+		rules::SpellEffect x_eff;
+		x_eff.kind = rules::EffectKind::gain_life;
+		x_eff.use_x = true;
+		saga.saga_chapters = {{1, "I", {x_eff}}};
+		p_saga_x.cards.push_back(saga);
+		CHECK_THROWS_AS(world::validate_pack(p_saga_x), std::runtime_error);
+
+		world::PackData p_ab_x = make_valid_pack();
+		rules::CardDef ab_card;
+		ab_card.id = "ab_x";
+		ab_card.name = "Bad Ab X";
+		ab_card.type = rules::CardType::artifact;
+		ab_card.has_x_cost = true;
+		ab_card.activated_abilities = {{"Pump", {}, false, false, false, false, {x_eff}}};
+		p_ab_x.cards.push_back(ab_card);
+		CHECK_THROWS_AS(world::validate_pack(p_ab_x), std::runtime_error);
+
+		world::PackData p_empty_buff = make_valid_pack();
+		p_empty_buff.cards[1].static_buffs.push_back(rules::StaticBuffDef{});
+		CHECK_THROWS_AS(world::validate_pack(p_empty_buff), std::runtime_error);
+	}
+
+	SUBCASE("create_tokens enforces max_tokens_per_effect and deck caps")
+	{
+		world::PackData p = make_wave2_pack();
+		rules::CardDef swarm;
+		swarm.id = "swarm_ok";
+		swarm.name = "Swarm";
+		swarm.type = rules::CardType::sorcery;
+		if (swarm.effects.empty())
+			swarm.effects.emplace_back();
+		swarm.effects[0].kind = rules::EffectKind::create_tokens;
+		swarm.effects[0].amount = world::max_tokens_per_effect;
+		swarm.effects[0].token_card_id = "tok_w";
+		p.cards.push_back(swarm);
+		CHECK_NOTHROW(world::validate_pack(p));
+
+		p.cards.back().effects[0].amount = world::max_tokens_per_effect + 1;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		world::PackData cap_pack = make_valid_pack();
+		cap_pack.min_deck_size = 40;
+		CHECK(world::max_total_deck_cards(cap_pack) == 250);
+		cap_pack.min_deck_size = 100;
+		CHECK(world::max_total_deck_cards(cap_pack) == 400);
+		cap_pack.min_deck_size = 5000;
+		CHECK(world::max_total_deck_cards(cap_pack) == 10000);
+
+		world::DeckDef huge;
+		huge.id = "huge";
+		huge.name = "Huge";
+		huge.entries = {{"land_r", 9999}};
+		CHECK(world::expand_deck(huge).size() == 9999);
+		huge.entries = {{"land_r", world::max_total_deck_cards_cap + 1}};
+		CHECK(world::expand_deck(huge).size() ==
+			  static_cast<std::size_t>(world::max_total_deck_cards_cap));
+	}
+}
+
+TEST_CASE("lint_pack reports soft authoring warnings and asset inventory diagnostics")
+{
+	CHECK(world::to_string(world::PackDiagnosticSeverity::warning) == "warning");
+	CHECK(world::to_string(world::PackDiagnosticSeverity::error) == "error");
+
+	world::PackData pack = make_wave2_pack();
+	pack.audio.club_bgm = "club_theme";
+	pack.art_sheets.card_art = "cards_sheet";
+	pack.cards[5].art = "hero_art"; // w_0
+	pack.cards[5].rules_text = "Ward 2.";
+	// Dead tribal lord referencing non-existent subtype "Dragon"
+	rules::StaticBuffDef dead_lord;
+	dead_lord.scope = rules::StaticBuffScope::friendly_creatures;
+	dead_lord.subtype = "Dragon";
+	dead_lord.power_delta = 1;
+	pack.cards[5].static_buffs.push_back(dead_lord);
+
+	// Live tribal lord referencing token subtype "Wisp" should NOT warn.
+	pack.cards.back().subtypes.push_back("Wisp"); // tok_w
+	rules::StaticBuffDef live_lord;
+	live_lord.scope = rules::StaticBuffScope::friendly_creatures;
+	live_lord.subtype = "Wisp";
+	live_lord.toughness_delta = 1;
+	pack.cards[6].static_buffs.push_back(live_lord); // u_0
+	pack.cards[6].rules_text = "Wisps get +0/+1.";
+
+	// Non-vanilla card with empty rules_text
+	pack.cards[7].keywords.add(rules::Keyword::flying); // b_0
+	pack.cards[7].rules_text.clear();
+
+	// Unreachable club + empty club
+	world::ClubDef unreachable;
+	unreachable.id = "sky_hall";
+	unreachable.name = "Sky Hall";
+	unreachable.badge_name = "Sky Crest";
+	unreachable.required_badges = 5;
+	pack.clubs.push_back(unreachable);
+
+	// Orphan deck
+	world::DeckDef orphan;
+	orphan.id = "orphan_deck";
+	orphan.name = "Orphan";
+	orphan.entries = {{"plains", 12}};
+	pack.decks.push_back(orphan);
+
+	// Unpopulated inventory must NOT emit missing sheet/audio warnings.
+	const auto base_diags = world::lint_pack(pack);
+	auto has_diag = [](const std::vector<world::PackDiagnostic>& diags,
+					   world::PackDiagnosticSeverity sev, std::string_view entity_substr,
+					   std::string_view msg_substr)
+	{
+		for (const auto& d : diags)
+		{
+			if (d.severity == sev && d.entity_id.find(entity_substr) != std::string::npos &&
+				d.message.find(msg_substr) != std::string::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "w_0", "Dragon"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "u_0", "Wisp"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "sky_hall", "no NPCs"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "sky_hall", "5 badges"));
+	CHECK(
+		has_diag(base_diags, world::PackDiagnosticSeverity::warning, "tok_w", "never referenced"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "orphan_deck", "orphaned"));
+	CHECK(has_diag(base_diags, world::PackDiagnosticSeverity::warning, "b_0", "empty rules_text"));
+	CHECK_FALSE(
+		has_diag(base_diags, world::PackDiagnosticSeverity::warning, "cards_sheet", "not found"));
+	CHECK_FALSE(
+		has_diag(base_diags, world::PackDiagnosticSeverity::warning, pack.id, "club_theme"));
+	CHECK_FALSE(has_diag(base_diags, world::PackDiagnosticSeverity::error, pack.id, "club_theme"));
+
+	// Populated empty inventory emits missing sheet warning & fatal audio error.
+	world::PackAssetInventory missing_inv;
+	missing_inv.populated = true;
+	const auto missing_diags = world::lint_pack(pack, missing_inv);
+	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::warning, "cards_sheet",
+				   "not found"));
+	CHECK(has_diag(missing_diags, world::PackDiagnosticSeverity::error, pack.id, "club_theme"));
+
+	// Populated inventory with missing frame, unused frame, PNG >256 (error), PNG >palette
+	// (warning).
+	world::PackAssetInventory inv;
+	inv.populated = true;
+	inv.sprite_frames["cards_sheet"] = {"unused_frame"};
+	inv.png_files = {
+		{"over256", 300, true},
+		{"overpal", 32, false},
+		{"good_png", 12, false},
+	};
+	const auto inv_diags = world::lint_pack(pack, inv);
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "w_0", "hero_art"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "unused_frame",
+				   "Unused sprite frame"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::error, "over256", "256-color"));
+	CHECK(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "overpal",
+				   "palette max_colors"));
+	CHECK_FALSE(has_diag(inv_diags, world::PackDiagnosticSeverity::error, "good_png", ""));
+	CHECK_FALSE(has_diag(inv_diags, world::PackDiagnosticSeverity::warning, "good_png", ""));
+}
+
+TEST_CASE("P1 negative validate_pack and exhaustive validate_puzzle invariants")
+{
+	SUBCASE("negative validate_pack rules, abilities, modal/saga, bad hex, duplicates, and Wave 2A "
+			"catalogs")
+	{
+		// Multi-target >1 cap in effects, modal_options, saga_chapters, triggers.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef c;
+			c.id = "multi_t";
+			c.name = "Multi";
+			c.type = rules::CardType::sorcery;
+			c.effects = {
+				{rules::EffectKind::deal_damage, 1, 0, 0, rules::EffectTarget::any},
+				{rules::EffectKind::bounce_creature, 0, 0, 0, rules::EffectTarget::creature},
+			};
+			p.cards.push_back(c);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// modal_options > 4, empty label, both/neither effect+effects.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef m;
+			m.id = "bad_modal";
+			m.name = "Modal";
+			m.type = rules::CardType::instant;
+			for (int i = 0; i < 5; ++i)
+			{
+				m.modal_options.push_back({"Opt", {{rules::EffectKind::gain_life, 1}}});
+			}
+			p.cards.push_back(m);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			m.modal_options.resize(2);
+			m.modal_options[0].label.clear();
+			p.cards.back() = m;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			m.modal_options[0].label = "A";
+			m.modal_options[0].effects.clear();
+			p.cards.back() = m;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// saga empty label & effect+effects & neither.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef s;
+			s.id = "bad_saga";
+			s.name = "Saga";
+			s.type = rules::CardType::enchantment;
+			s.saga_chapters = {{1, "", {{rules::EffectKind::gain_life, 1}}}};
+			p.cards.push_back(s);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			s.saga_chapters[0].label = "I";
+			s.saga_chapters[0].effects.clear();
+			p.cards.back() = s;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// activated_abilities on land, negative generic/colored cost, empty label.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::ActivatedAbilityDef ab;
+			ab.label = "Tap";
+			ab.effects = {{rules::EffectKind::gain_life, 1}};
+			p.cards[0].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.label.clear();
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.label = "NegGen";
+			ab.mana_cost.generic = -1;
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			ab.mana_cost.generic = 0;
+			ab.mana_cost.colored[0] = -1;
+			p.cards[5].activated_abilities.push_back(ab);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// static_buffs, cost_modifiers, static_rules restrictions.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::StaticBuffDef buff;
+			buff.power_delta = 1;
+			p.cards[0].static_buffs.push_back(buff); // land
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			rules::CardDef aura = *world::find_card(p, "pacify");
+			aura.static_buffs.push_back(buff);
+			p.cards.push_back(aura);
+			p.cards.back().id = "aura_buff";
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			rules::CostModifierDef cm;
+			cm.generic_delta = 0;
+			p.cards[5].cost_modifiers.push_back(cm);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			cm.generic_delta = -1;
+			cm.scale_per_matching_permanent = false;
+			cm.scale_subtype = "Knight";
+			p.cards[5].cost_modifiers.push_back(cm);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards[5].static_rules.push_back(rules::StaticRuleDef{}); // empty rule
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+		// missing mana_color, toughness < 1, duplicate IDs, bad hex.
+		{
+			world::PackData p = make_wave2_pack();
+			rules::CardDef mana_sp;
+			mana_sp.id = "no_col";
+			mana_sp.name = "NoCol";
+			mana_sp.type = rules::CardType::instant;
+			mana_sp.effects = {{rules::EffectKind::add_mana, 1}};
+			p.cards.push_back(mana_sp);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards[5].toughness = 0;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_wave2_pack();
+			p.cards.push_back(p.cards[5]); // duplicate card ID
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			for (const char* bad_hex : {"#112233", "12345", "zzzzzz"})
+			{
+				p = make_wave2_pack();
+				p.palette.bg_hex = bad_hex;
+				CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+			}
+		}
+		// Wave 2A room reachability, economy bounds, and catalog rejections.
+		{
+			world::PackData p = make_progression_pack();
+			world::RoomLayoutDef room;
+			room.theme_hex = "badhex";
+			p.clubs[0].room = room;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			room = {};
+			room.grid = {
+				"#########", "#...#..N#", "#...#...#", "#...#...#",
+				"#...#...#", "#...#...#", "#...#...#", "####D####",
+			};
+			p.clubs[0].room = room; // N is walled off from D
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.crafting_shards.cost_common = -1;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.deal_count = 9;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.discount_percent = 91;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			p.shop_deals.refresh_interval_duels = 0;
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::AchievementDef built_in_collision;
+			built_in_collision.id = "first_win";
+			built_in_collision.name = "Dup";
+			built_in_collision.predicate =
+				world::ProgressionPredicate{world::PredicateMetric::wins, 1};
+			p.pack_achievements.push_back(built_in_collision);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::AchievementDef no_pred;
+			no_pred.id = "custom_no_pred";
+			no_pred.name = "No Pred";
+			p.pack_achievements.push_back(no_pred);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+			p = make_progression_pack();
+			world::LimitedCubeDef bad_cube;
+			bad_cube.id = "dup_cube";
+			bad_cube.name = "Dup Cube";
+			bad_cube.singleton = true;
+			bad_cube.card_ids = {"w_c", "w_c"};
+			p.limited_cubes.push_back(bad_cube);
+			CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		}
+	}
+
+	SUBCASE("exhaustive negative world::validate_puzzle battlefield/token/attachment invariants")
+	{
+		std::vector<rules::CardDef> cards;
+		rules::CardDef land;
+		land.id = "p_land";
+		land.name = "Land";
+		land.type = rules::CardType::land;
+		land.produces_colors = {rules::ManaColor::white};
+		cards.push_back(land);
+
+		rules::CardDef creature;
+		creature.id = "p_crit";
+		creature.name = "Crit";
+		creature.type = rules::CardType::creature;
+		creature.power = 2;
+		creature.toughness = 2;
+		cards.push_back(creature);
+
+		rules::CardDef instant;
+		instant.id = "p_inst";
+		instant.name = "Inst";
+		instant.type = rules::CardType::instant;
+		cards.push_back(instant);
+
+		rules::CardDef tok;
+		tok.id = "p_tok";
+		tok.name = "Tok";
+		tok.type = rules::CardType::creature;
+		tok.is_token = true;
+		tok.power = 1;
+		tok.toughness = 1;
+		cards.push_back(tok);
+
+		rules::CardDef aura;
+		aura.id = "p_aura";
+		aura.name = "Aura";
+		aura.type = rules::CardType::enchantment;
+		aura.is_aura = true;
+		cards.push_back(aura);
+
+		rules::CardDef equip;
+		equip.id = "p_equip";
+		equip.name = "Equip";
+		equip.type = rules::CardType::artifact;
+		equip.is_equipment = true;
+		cards.push_back(equip);
+
+		auto base = []()
+		{
+			world::PuzzleDef p;
+			p.id = "puz_ok";
+			p.title = "Valid";
+			p.reward_currency = 25;
+			p.turn_limit = 1;
+			p.starting_phase = rules::Phase::main_1;
+			p.player.life = 10;
+			p.opponent.life = 10;
+			return p;
+		};
+		CHECK_NOTHROW(world::validate_puzzle(base(), cards));
+
+		auto expect_bad = [&](std::string_view label, auto mutator)
+		{
+			CAPTURE(label);
+			world::PuzzleDef p = base();
+			mutator(p);
+			CHECK_THROWS_AS(world::validate_puzzle(p, cards), std::runtime_error);
+		};
+
+		expect_bad("empty_id", [](world::PuzzleDef& p) { p.id.clear(); });
+		expect_bad("empty_title", [](world::PuzzleDef& p) { p.title.clear(); });
+		expect_bad("neg_reward", [](world::PuzzleDef& p) { p.reward_currency = -1; });
+		expect_bad("zero_turn_limit", [](world::PuzzleDef& p) { p.turn_limit = 0; });
+		expect_bad("neg_par_actions", [](world::PuzzleDef& p) { p.par_actions = -1; });
+		expect_bad("empty_hint_entry", [](world::PuzzleDef& p) { p.hints = {"ok", ""}; });
+		expect_bad("mulligan_phase",
+				   [](world::PuzzleDef& p) { p.starting_phase = rules::Phase::mulligan; });
+		expect_bad("player_life_zero", [](world::PuzzleDef& p) { p.player.life = 0; });
+		expect_bad("opp_life_neg", [](world::PuzzleDef& p) { p.opponent.life = -3; });
+		expect_bad("token_in_hand", [](world::PuzzleDef& p) { p.player.hand = {"p_tok"}; });
+		expect_bad("token_in_graveyard",
+				   [](world::PuzzleDef& p) { p.opponent.graveyard = {"p_tok"}; });
+		expect_bad("token_in_library", [](world::PuzzleDef& p) { p.player.library = {"p_tok"}; });
+		expect_bad("unknown_in_hand", [](world::PuzzleDef& p) { p.player.hand = {"missing"}; });
+		expect_bad("empty_in_hand", [](world::PuzzleDef& p) { p.player.hand = {""}; });
+		expect_bad("empty_bf_id",
+				   [](world::PuzzleDef& p) { p.player.battlefield.push_back({""}); });
+		expect_bad("unknown_bf_id",
+				   [](world::PuzzleDef& p) { p.player.battlefield.push_back({"missing"}); });
+		expect_bad("instant_on_bf",
+				   [](world::PuzzleDef& p) { p.player.battlefield.push_back({"p_inst"}); });
+		expect_bad("neg_counters",
+				   [](world::PuzzleDef& p)
+				   {
+					   world::PuzzlePermanentSetup s;
+					   s.card_id = "p_crit";
+					   s.plus_one_counters = -1;
+					   p.player.battlefield = {s};
+				   });
+		expect_bad("neg_damage",
+				   [](world::PuzzleDef& p)
+				   {
+					   world::PuzzlePermanentSetup s;
+					   s.card_id = "p_crit";
+					   s.damage = -1;
+					   p.player.battlefield = {s};
+				   });
+		expect_bad("attach_lt_neg1",
+				   [](world::PuzzleDef& p)
+				   {
+					   world::PuzzlePermanentSetup s;
+					   s.card_id = "p_aura";
+					   s.attached_to_index = -2;
+					   p.player.battlefield = {s};
+				   });
+		expect_bad("attach_oob",
+				   [](world::PuzzleDef& p)
+				   {
+					   world::PuzzlePermanentSetup s;
+					   s.card_id = "p_aura";
+					   s.attached_to_index = 1;
+					   p.player.battlefield = {s};
+				   });
+		expect_bad("attach_self",
+				   [](world::PuzzleDef& p)
+				   {
+					   world::PuzzlePermanentSetup s;
+					   s.card_id = "p_aura";
+					   s.attached_to_index = 0;
+					   p.player.battlefield = {s};
+				   });
+		expect_bad(
+			"attach_non_aura_equip", [](world::PuzzleDef& p)
+			{ p.player.battlefield = {{"p_crit"}, {"p_crit", false, false, 0, 0, 0, false}}; });
+		expect_bad("attach_to_attached",
+				   [](world::PuzzleDef& p)
+				   {
+					   p.player.battlefield = {
+						   {"p_crit"},
+						   {"p_aura", false, false, 0, 0, 0, false},
+						   {"p_equip", false, false, 0, 0, 1, false},
+					   };
+				   });
+		expect_bad("attach_to_land",
+				   [](world::PuzzleDef& p)
+				   {
+					   p.player.battlefield = {
+						   {"p_land"},
+						   {"p_equip", false, false, 0, 0, 0, false},
+					   };
+				   });
+
+		// Valid aura + equip attached to creature passes and folds cleanly in to_rules_puzzle_spec.
+		world::PuzzleDef good = base();
+		good.player.battlefield = {
+			{"p_crit"},
+			{"p_aura", false, false, 0, 0, 0, false},
+			{"p_equip", false, false, 0, 0, 0, false},
+			{"p_tok", false, false, 0, 0, -1, true},
+		};
+		CHECK_NOTHROW(world::validate_puzzle(good, cards));
+		const rules::PuzzleSpec spec = world::to_rules_puzzle_spec(good);
+		REQUIRE(spec.player.battlefield.size() == 2);
+		CHECK(spec.player.battlefield[0].attached_card_ids ==
+			  std::vector<std::string>{"p_aura", "p_equip"});
+		CHECK(spec.player.battlefield[1].is_token);
+	}
+}
+
+TEST_CASE(
+	"Wave 2C negative validate_pack checks for v4.0 cards, clubs, props, NPCs, and rule_overrides")
+{
+	SUBCASE("v4.0 effects, protection, replacements, charge_cost, and static_buffs")
+	{
+		world::PackData ok = make_v4_test_pack();
+		rules::CardDef shield_sp;
+		shield_sp.id = "shield_sp";
+		shield_sp.name = "Aegis Burst";
+		shield_sp.type = rules::CardType::instant;
+		if (shield_sp.effects.empty())
+			shield_sp.effects.emplace_back();
+		shield_sp.effects[0].kind = rules::EffectKind::add_shield_counters;
+		shield_sp.effects[0].amount = 1;
+		shield_sp.effects[0].target = rules::EffectTarget::friendly_creature;
+		ok.cards.push_back(shield_sp);
+
+		rules::CardDef kw_sp;
+		kw_sp.id = "kw_sp";
+		kw_sp.name = "Grant Flight";
+		kw_sp.type = rules::CardType::sorcery;
+		if (kw_sp.effects.empty())
+			kw_sp.effects.emplace_back();
+		kw_sp.effects[0].kind = rules::EffectKind::add_keyword_counter;
+		kw_sp.effects[0].target = rules::EffectTarget::friendly_creature;
+		kw_sp.effects[0].grants_keywords.add(rules::Keyword::flying);
+		ok.cards.push_back(kw_sp);
+
+		rules::CardDef fog;
+		fog.id = "fog_sp";
+		fog.name = "Fog";
+		fog.type = rules::CardType::instant;
+		if (fog.effects.empty())
+			fog.effects.emplace_back();
+		fog.effects[0].kind = rules::EffectKind::prevent_combat_damage;
+		ok.cards.push_back(fog);
+
+		rules::CardDef prot_lord;
+		prot_lord.id = "prot_lord";
+		prot_lord.name = "Ward Lord";
+		prot_lord.type = rules::CardType::creature;
+		prot_lord.power = 2;
+		prot_lord.toughness = 2;
+		prot_lord.protection_colors.add(rules::ManaColor::black);
+		rules::StaticBuffDef pbuff;
+		pbuff.protection_colors.add(rules::ManaColor::red);
+		prot_lord.static_buffs.push_back(pbuff);
+		prot_lord.replacements.push_back(
+			{rules::ReplacementKind::enters_with_plus_counters, 1, true, true});
+		rules::ActivatedAbilityDef ab;
+		ab.label = "Charge Ping";
+		ab.charge_cost = 1;
+		ab.effects = {{rules::EffectKind::gain_life, 1}};
+		prot_lord.activated_abilities.push_back(ab);
+		ok.cards.push_back(prot_lord);
+		CHECK_NOTHROW(world::validate_pack(ok));
+
+		// protection_colors rejected on instant/sorcery.
+		world::PackData p = make_v4_test_pack();
+		p.cards[0].protection_colors.clear();
+		rules::CardDef bad_inst;
+		bad_inst.id = "bad_prot_sp";
+		bad_inst.name = "Bad";
+		bad_inst.type = rules::CardType::instant;
+		bad_inst.protection_colors.add(rules::ManaColor::white);
+		p.cards.push_back(bad_inst);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// grants_protection_colors rejected on non-aura/non-equipment.
+		p = make_v4_test_pack();
+		p.cards[1].grants_protection_colors.add(rules::ManaColor::red);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// replacements rejected on instant, ReplacementKind::none rejected, amount checks.
+		p = make_v4_test_pack();
+		rules::CardDef bad_rep_sp;
+		bad_rep_sp.id = "bad_rep_sp";
+		bad_rep_sp.name = "Bad";
+		bad_rep_sp.type = rules::CardType::sorcery;
+		bad_rep_sp.replacements.push_back({rules::ReplacementKind::double_tokens, 0, true, false});
+		p.cards.push_back(bad_rep_sp);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back({rules::ReplacementKind::none, 0, true, true});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back(
+			{rules::ReplacementKind::enters_with_plus_counters, 0, true, true});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].replacements.push_back(
+			{rules::ReplacementKind::prevent_next_damage, 0, true, true});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// charge_cost < 0 rejected.
+		p = make_v4_test_pack();
+		rules::ActivatedAbilityDef bad_ab;
+		bad_ab.label = "Neg Charge";
+		bad_ab.charge_cost = -1;
+		bad_ab.effects = {{rules::EffectKind::gain_life, 1}};
+		p.cards[1].activated_abilities.push_back(bad_ab);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// EffectTarget::self rejected on when_leaves_battlefield and when_dies; when_cast_self
+		// rejected on land.
+		p = make_v4_test_pack();
+		p.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_leaves_battlefield,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[1].triggers.push_back(
+			{rules::TriggerEvent::when_dies,
+			 {{rules::EffectKind::add_shield_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.cards[0].triggers.push_back(
+			{rules::TriggerEvent::when_cast_self, {{rules::EffectKind::gain_life, 1}}});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+	}
+
+	SUBCASE("ClubDef modifiers/props and NpcDef master/ambient/unlock/secret_slot/rule_overrides")
+	{
+		// Conflicting club modifiers and master_modifiers.
+		world::PackData p = make_v4_test_pack();
+		p.clubs[0].modifier = rules::DuelModifier::pauper;
+		p.clubs[0].modifiers.add(rules::ModifierFlag::peasant);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].master_modifier = rules::DuelModifier::pauper;
+		p.clubs[0].master_modifiers.add(rules::ModifierFlag::peasant);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// Prop checks: bad slug, dup id, dup coord, oob, blocks 'D', solid overlaps npc_slot, bad
+		// sprite_key.
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].id = "Bad/Prop";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props.push_back(
+			{"club_sign", world::ClubPropKind::desk, 2, 2, "", "", "", true});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props.push_back(
+			{"other_sign", world::ClubPropKind::desk, 1, 1, "", "", "", true});
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 9;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 4;
+		p.clubs[0].props[0].y = 7; // 'D' door tile
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].x = 3;
+		p.clubs[0].props[0].y = 1; // overlaps npc_slots[0]
+		p.clubs[0].props[0].solid = true;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+		p.clubs[0].props[0].solid = false;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].props[0].sprite_key = "../escape";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		// NPC checks: unknown master_deck_id, empty ambient line, unlock_condition bounds,
+		// secret_slot, rule_overrides.
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].master_deck_id = "missing_master_deck";
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].ambient_lines.push_back("");
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].unlock_condition = world::NpcUnlockCondition{0, false, 0, 0, 101, false};
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].secret_slot =
+			world::RoomNpcSlotDef{0, 0, world::FacingDirection::down}; // '#' wall
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].rule_overrides.sides[0].starting_life = 0;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		p.clubs[0].npcs[0].rule_overrides.sides[0].starting_hand_size = 21;
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		rules::EmblemDef bad_emb;
+		bad_emb.id = "Bad Emblem";
+		p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(bad_emb);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+
+		p = make_v4_test_pack();
+		rules::EmblemDef self_emb;
+		self_emb.id = "self_emb";
+		self_emb.triggers.push_back(
+			{rules::TriggerEvent::at_upkeep,
+			 {{rules::EffectKind::add_plus_counters, 1, 0, 0, rules::EffectTarget::self}}});
+		p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(self_emb);
+		CHECK_THROWS_AS(world::validate_pack(p), std::runtime_error);
+	}
+}
+
+TEST_CASE("W6A default PackData economy has no Keeper Limited arbitrage and passes lint_pack "
+		  "strictly (F0206)")
+{
+	const world::PackData defaults;
+	CHECK(defaults.duplicate_refund.common == 2);
+	CHECK(defaults.duplicate_refund.uncommon == 4);
+	CHECK(defaults.duplicate_refund.rare == 8);
+	CHECK(defaults.crafting_shards.refund_common == 1);
+	CHECK(defaults.crafting_shards.refund_uncommon == 3);
+	CHECK(defaults.crafting_shards.refund_rare == 8);
+	CHECK(defaults.crafting_shards.cost_common == 24);
+	CHECK(defaults.crafting_shards.cost_uncommon == 64);
+	CHECK(defaults.crafting_shards.cost_rare == 160);
+	CHECK(defaults.limited_entry_fees.keeper_draft_fee == 200);
+	CHECK(defaults.limited_entry_fees.keeper_sealed_fee == 250);
+
+	// Standard Keeper Draft (3x10 = 18C/9U/3R): 96 dup + ceil(69 * 2 / 23) = 102 EV < 200 fee.
+	world::BoosterDef std_draft;
+	std_draft.slots = {
+		{rules::CardRarity::common, 18, {}},
+		{rules::CardRarity::uncommon, 9, {}},
+		{rules::CardRarity::rare, 3, {}},
+	};
+	const std::int64_t draft_ev = world::booster_max_total_coin_ev(defaults, std_draft);
+	CHECK(draft_ev == 102);
+	CHECK(draft_ev < defaults.limited_entry_fees.keeper_draft_fee);
+
+	// Standard Keeper Sealed (3x12 = 24C/9U/3R): 108 dup + ceil(75 * 2 / 23) = 115 EV < 250 fee.
+	world::BoosterDef std_sealed;
+	std_sealed.slots = {
+		{rules::CardRarity::common, 24, {}},
+		{rules::CardRarity::uncommon, 9, {}},
+		{rules::CardRarity::rare, 3, {}},
+	};
+	const std::int64_t sealed_ev = world::booster_max_total_coin_ev(defaults, std_sealed);
+	CHECK(sealed_ev == 115);
+	CHECK(sealed_ev < defaults.limited_entry_fees.keeper_sealed_fee);
+
+	// A minimal valid pack relying on default PackData economy configs produces zero lint
+	// warnings/errors.
+	const world::PackData clean_pack = make_valid_pack();
+	CHECK(world::lint_pack(clean_pack).empty());
+
+	// High legacy refund defaults under the same Keeper entry fees still emit lint warnings.
+	world::PackData arbitrage_pack = make_valid_pack();
+	arbitrage_pack.duplicate_refund = {8, 20, 40};
+	arbitrage_pack.crafting_shards = {5, 15, 40, 20, 60, 160};
+	const auto diags = world::lint_pack(arbitrage_pack);
+	bool warned_draft = false;
+	bool warned_sealed = false;
+	for (const world::PackDiagnostic& d : diags)
+	{
+		if (d.severity == world::PackDiagnosticSeverity::warning)
+		{
+			if (d.field == "limited_entry_fees.keeper_draft_fee")
+			{
+				warned_draft = true;
+			}
+			else if (d.field == "limited_entry_fees.keeper_sealed_fee")
+			{
+				warned_sealed = true;
+			}
+		}
+	}
+	CHECK(warned_draft);
+	CHECK(warned_sealed);
+}
+
+TEST_CASE("D4A emblem trigger event validation across pack and puzzle schemas (F0127)")
+{
+	constexpr std::array<rules::TriggerEvent, 8> supported_events = {
+		rules::TriggerEvent::at_upkeep,
+		rules::TriggerEvent::at_end_step,
+		rules::TriggerEvent::when_cast_noncreature,
+		rules::TriggerEvent::when_cast_creature,
+		rules::TriggerEvent::when_gains_life,
+		rules::TriggerEvent::when_any_creature_dies,
+		rules::TriggerEvent::when_land_enters,
+		rules::TriggerEvent::when_other_creature_enters,
+	};
+	constexpr std::array<rules::TriggerEvent, 8> unsupported_events = {
+		rules::TriggerEvent::when_enters,	 rules::TriggerEvent::when_dies,
+		rules::TriggerEvent::when_attacks,	 rules::TriggerEvent::when_deals_combat_damage,
+		rules::TriggerEvent::when_blocks,	 rules::TriggerEvent::when_becomes_blocked,
+		rules::TriggerEvent::when_cast_self, rules::TriggerEvent::when_leaves_battlefield,
+	};
+
+	for (const rules::TriggerEvent ev : supported_events)
+	{
+		CAPTURE(std::string(rules::to_string(ev)));
+		CHECK(rules::is_supported_emblem_trigger_event(ev));
+	}
+	for (const rules::TriggerEvent ev : unsupported_events)
+	{
+		CAPTURE(std::string(rules::to_string(ev)));
+		CHECK_FALSE(rules::is_supported_emblem_trigger_event(ev));
+	}
+
+	const auto make_emblem = [](rules::TriggerEvent ev) -> rules::EmblemDef
+	{
+		rules::EmblemDef emb;
+		emb.id = "test_emb";
+		emb.triggers.push_back({ev, {{rules::EffectKind::gain_life, 1}}});
+		return emb;
+	};
+
+	SUBCASE("validate_pack accepts supported and rejects unsupported emblem events")
+	{
+		for (const rules::TriggerEvent ev : supported_events)
+		{
+			world::PackData p = make_v4_test_pack();
+			p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_NOTHROW(world::validate_pack(p));
+		}
+		for (const rules::TriggerEvent ev : unsupported_events)
+		{
+			world::PackData p = make_v4_test_pack();
+			p.clubs[0].npcs[0].rule_overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_THROWS_WITH_AS(world::validate_pack(p),
+								 doctest::Contains(std::string(rules::to_string(ev)).c_str()),
+								 std::runtime_error);
+		}
+	}
+
+	SUBCASE("validate_puzzle accepts supported and rejects unsupported emblem events")
+	{
+		const world::PackData pack = make_v4_test_pack();
+		auto base_puzzle = []() -> world::PuzzleDef
+		{
+			world::PuzzleDef pz;
+			pz.id = "pz_emb_check";
+			pz.title = "Emblem Check";
+			pz.player.life = 10;
+			pz.opponent.life = 10;
+			return pz;
+		};
+
+		for (const rules::TriggerEvent ev : supported_events)
+		{
+			world::PuzzleDef pz = base_puzzle();
+			pz.overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_NOTHROW(world::validate_puzzle(pz, pack.cards));
+		}
+		for (const rules::TriggerEvent ev : unsupported_events)
+		{
+			world::PuzzleDef pz = base_puzzle();
+			pz.overrides.sides[0].emblems.push_back(make_emblem(ev));
+			CAPTURE(std::string(rules::to_string(ev)));
+			CHECK_THROWS_WITH_AS(world::validate_puzzle(pz, pack.cards),
+								 doctest::Contains(std::string(rules::to_string(ev)).c_str()),
+								 std::runtime_error);
+		}
+	}
+}

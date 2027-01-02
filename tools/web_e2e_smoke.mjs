@@ -51,7 +51,10 @@ const TITLE_RESUME_BTN = { x: 24, y: 246, w: 170, h: 38 };
 const TITLE_RESUME_DISCARD_BTN = { x: 198, y: 246, w: 66, h: 38 };
 const TITLE_CONTINUE_BTN = { x: 24, y: 290, w: 240, h: 34 };
 const TITLE_NEW_GAME_BTN = { x: 24, y: 329, w: 240, h: 34 };
+const TITLE_SETTINGS_BTN = { x: 24, y: 407, w: 240, h: 34 };
 const STARTER_START_BTN_WITH_BACK = { x: 16, y: 412, w: 256, h: 42 };
+// settings_state.cpp footer_rects() guarantees x=[20..172], y=[446..490] hits BACK whether scrollable or not.
+const SETTINGS_BACK_BTN = { x: 20, y: 446, w: 152, h: 44 };
 const OVERWORLD_HUD_NEXT_BTN = { x: 256, y: 0, w: 32, h: 32 };
 // In club rooms, boss occupies (4,2) and member_slots[0] is (2,3) at 32px tiles.
 const OVERWORLD_FIRST_MEMBER_TILE = { x: 64, y: 96, w: 32, h: 32 };
@@ -136,7 +139,7 @@ function parseArgs(argv) {
           `  --timeout <ms>          Overall wait timeout in ms (default: ${DEFAULT_TIMEOUT_MS}, or ${DEFAULT_FULL_TIMEOUT_MS} with --full-e2e)`,
           '  --screenshot <png_path> Optional path to save the captured PNG screenshot',
           '  --full-e2e              Run deep campaign, IDBFS reload, offline PWA, touch-drag, and modal checks',
-          '  --golden                Compare WebGL2 288x512 TitleState against desktop golden PNG',
+          '  --golden                Compare WebGL2 288x512 TitleState, SettingsState, and StarterPickerState against desktop golden PNGs',
           `  --golden-dir <path>     Golden reference directory (default: ${DEFAULT_GOLDEN_DIR})`,
           '  -h, --help              Show this help text',
         ].join('\n')
@@ -1624,6 +1627,12 @@ async function dispatchTouchDrag(cdp, start, end, steps, timeoutMs) {
     type: 'touchEnd',
     touchPoints: [],
   }, timeoutMs);
+}
+
+function formatTransitionFailureDiff(transition) {
+  return transition.dimensionMismatch
+    ? `dimension mismatch ${transition.diff.widthA}x${transition.diff.heightA} vs ${transition.diff.widthB}x${transition.diff.heightB}`
+    : `diff=${(transition.diff.diffRatio * 100).toFixed(1)}%`;
 }
 
 async function waitForRegionChange(cdp, baselineDecoded, cssRect, stepDeadline, remainingMs, minDiffRatio) {
@@ -5072,10 +5081,12 @@ async function run() {
         : (swInfo.supported ? `registrations=${swInfo.count}` : 'serviceWorker unsupported')
     );
 
-    // Optional WebGL2 cross-driver golden comparison against D3D11 title_288x512.png.
+    // Optional WebGL2 cross-driver golden comparisons against D3D11 288x512 baselines.
     let goldenRestoreFailed = false;
     if (options.golden) {
-      const refPath = path.join(options.goldenDir, 'title_288x512.png');
+      const titleRefPath = path.join(options.goldenDir, 'title_288x512.png');
+      const settingsRefPath = path.join(options.goldenDir, 'settings_288x512.png');
+      const starterRefPath = path.join(options.goldenDir, 'starter_picker_288x512.png');
       let goldenRestoreError = null;
       try {
         await cdp.send(
@@ -5095,9 +5106,82 @@ async function run() {
         }
         await waitFrames(cdp, 4, remainingMs());
         await delay(250);
-        const goldenPng = await capturePng(cdp, remainingMs());
-        const cmp = compareWebglGolden(goldenPng.buffer, refPath);
-        record('WebGL2 golden (TitleState)', cmp.passed, cmp.detail);
+        const titleGoldenPng = await capturePng(cdp, remainingMs());
+        try {
+          const cmp = compareWebglGolden(titleGoldenPng.buffer, titleRefPath);
+          record('WebGL2 golden (TitleState)', cmp.passed, cmp.detail);
+        } catch (err) {
+          record('WebGL2 golden (TitleState)', false, err?.message || String(err));
+        }
+
+        const goldenMetrics = await getCanvasMetrics(cdp, remainingMs());
+        if (!goldenMetrics.exists) {
+          throw new Error('Canvas not found during multi-screen --golden capture');
+        }
+        const tapLogicalRect = async (rect) => {
+          const pt = goldenMetrics.logicalToCss(
+            rect.x + rect.w * 0.5,
+            rect.y + rect.h * 0.5 + goldenMetrics.eh
+          );
+          await dispatchMouseTap(cdp, pt.x, pt.y, remainingMs());
+          return pt;
+        };
+
+        // Navigate TitleState -> SettingsState via exact Title button rect.
+        let lastFrameDecoded = titleGoldenPng.decoded;
+        try {
+          const settingsPt = await tapLogicalRect(TITLE_SETTINGS_BTN);
+          const settingsTransition = await waitForRegionChange(
+            cdp, lastFrameDecoded, null, Date.now() + Math.min(6000, remainingMs()), remainingMs, 0.10
+          );
+          if (!settingsTransition.changed) {
+            throw new Error(
+              `TitleState -> SettingsState tap(${Math.round(settingsPt.x)},${Math.round(settingsPt.y)}) did not change frame (${formatTransitionFailureDiff(settingsTransition)})`
+            );
+          }
+          await waitFrames(cdp, 4, remainingMs());
+          await delay(250);
+          const settingsGoldenPng = await capturePng(cdp, remainingMs());
+          lastFrameDecoded = settingsGoldenPng.decoded;
+          const settingsCmp = compareWebglGolden(settingsGoldenPng.buffer, settingsRefPath);
+          record('WebGL2 golden (SettingsState)', settingsCmp.passed, settingsCmp.detail);
+
+          // Return from SettingsState -> TitleState via BACK button.
+          const backPt = await tapLogicalRect(SETTINGS_BACK_BTN);
+          const backTransition = await waitForRegionChange(
+            cdp, lastFrameDecoded, null, Date.now() + Math.min(6000, remainingMs()), remainingMs, 0.10
+          );
+          if (!backTransition.changed) {
+            throw new Error(
+              `SettingsState -> TitleState tap(${Math.round(backPt.x)},${Math.round(backPt.y)}) did not change frame (${formatTransitionFailureDiff(backTransition)})`
+            );
+          }
+          await waitFrames(cdp, 4, remainingMs());
+          await delay(150);
+          lastFrameDecoded = (await capturePng(cdp, remainingMs())).decoded;
+        } catch (err) {
+          record('WebGL2 golden (SettingsState)', false, err?.message || String(err));
+        }
+
+        // Navigate TitleState -> StarterPickerState via exact Title button rect.
+        try {
+          const newGamePt = await tapLogicalRect(TITLE_NEW_GAME_BTN);
+          const starterTransition = await waitForRegionChange(
+            cdp, lastFrameDecoded, null, Date.now() + Math.min(6000, remainingMs()), remainingMs, 0.10
+          );
+          if (!starterTransition.changed) {
+            throw new Error(
+              `TitleState -> StarterPickerState tap(${Math.round(newGamePt.x)},${Math.round(newGamePt.y)}) did not change frame (${formatTransitionFailureDiff(starterTransition)})`
+            );
+          }
+          await waitFrames(cdp, 4, remainingMs());
+          await delay(250);
+          const starterGoldenPng = await capturePng(cdp, remainingMs());
+          const starterCmp = compareWebglGolden(starterGoldenPng.buffer, starterRefPath);
+          record('WebGL2 golden (StarterPickerState)', starterCmp.passed, starterCmp.detail);
+        } catch (err) {
+          record('WebGL2 golden (StarterPickerState)', false, err?.message || String(err));
+        }
       } catch (err) {
         record('WebGL2 golden (TitleState)', false, err?.message || String(err));
       } finally {

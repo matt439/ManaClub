@@ -28,47 +28,45 @@ using namespace manaclub;
 
 namespace
 {
-	std::shared_ptr<game::GameSession> make_headless_session()
-	{
-		auto session = std::make_shared<game::GameSession>();
-		session->enable_saves = false;
-		session->pack_dir = MANACLUB_DEMO_PACK_DIR;
-		session->active_pack_id = "demo";
-		session->pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-		REQUIRE(!session->pack.starter_deck_ids.empty());
-		session->save = world::make_new_game_save(
-			session->pack, session->pack.starter_deck_ids.front());
-		session->palette = game::build_palette(session->pack.palette);
-		session->initialized = true;
-		return session;
-	}
-
-	rules::MatchState make_demo_match(
-		const world::PackData& pack,
-		std::uint64_t seed)
-	{
-		const std::string& deck_id = pack.starter_deck_ids.front();
-		const world::DeckDef* deck = nullptr;
-		for (const world::DeckDef& d : pack.decks)
-		{
-			if (d.id == deck_id)
-			{
-				deck = &d;
-				break;
-			}
-		}
-		REQUIRE(deck != nullptr);
-		std::vector<std::string> cards;
-		for (const world::DeckEntry& entry : deck->entries)
-		{
-			for (int i = 0; i < entry.count; ++i)
-			{
-				cards.push_back(entry.card_id);
-			}
-		}
-		return rules::create_match(cards, cards, seed);
-	}
+std::shared_ptr<game::GameSession> make_headless_session()
+{
+	auto session = std::make_shared<game::GameSession>();
+	session->enable_saves = false;
+	session->pack_dir = MANACLUB_DEMO_PACK_DIR;
+	session->active_pack_id = "demo";
+	session->pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(!session->pack.starter_deck_ids.empty());
+	session->save =
+		world::make_new_game_save(session->pack, session->pack.starter_deck_ids.front());
+	session->palette = game::build_palette(session->pack.palette);
+	session->initialized = true;
+	return session;
 }
+
+rules::MatchState make_demo_match(const world::PackData& pack, std::uint64_t seed)
+{
+	const std::string& deck_id = pack.starter_deck_ids.front();
+	const world::DeckDef* deck = nullptr;
+	for (const world::DeckDef& d : pack.decks)
+	{
+		if (d.id == deck_id)
+		{
+			deck = &d;
+			break;
+		}
+	}
+	REQUIRE(deck != nullptr);
+	std::vector<std::string> cards;
+	for (const world::DeckEntry& entry : deck->entries)
+	{
+		for (int i = 0; i < entry.count; ++i)
+		{
+			cards.push_back(entry.card_id);
+		}
+	}
+	return rules::create_match(cards, cards, seed);
+}
+} // namespace
 
 TEST_CASE("TitleState constructs and initializes cleanly with headless GameSession")
 {
@@ -134,7 +132,8 @@ TEST_CASE("DeckBuilderState constructs and CardSearchIndex filters demo pack car
 	}
 }
 
-TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, DuelFeedbackObserver, and DuelViewCache")
+TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, DuelFeedbackObserver, "
+		  "and DuelViewCache")
 {
 	auto session = make_headless_session();
 	REQUIRE(!session->pack.clubs.empty());
@@ -143,12 +142,8 @@ TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, Duel
 	const auto& club = session->pack.clubs.front();
 	const auto& npc = club.npcs.front();
 
-	game::DuelState state(
-		session,
-		club.id,
-		npc,
-		12345ULL,
-		[](int) { return world::DuelRewardSummary{}; });
+	game::DuelState state(session, club.id, npc, 12345ULL,
+						  [](int) { return world::DuelRewardSummary{}; });
 	CHECK(state.covers_screen());
 	CHECK(state.modals().empty());
 	CHECK(state.modals().top_kind() == game::DuelModalKind::none);
@@ -166,7 +161,7 @@ TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, Duel
 	CHECK(gy.show_exile);
 	CHECK(gy.list.owner == 0);
 
-	auto& ap = host.open_ability_picker(42, { 0u, 2u });
+	auto& ap = host.open_ability_picker(42, {0u, 2u});
 	CHECK(host.top_kind() == game::DuelModalKind::ability_picker);
 	CHECK(host.ability_picker() == &ap);
 	CHECK(ap.perm_id == 42);
@@ -248,7 +243,7 @@ TEST_CASE("DuelState construction, DuelModalHost ability_picker/show_exile, Duel
 	CHECK(cache.valid);
 	CHECK(cache.state_hash == hash_a);
 
-	host.open_ability_picker(99, { 0u, 1u });
+	host.open_ability_picker(99, {0u, 1u});
 	input.ability_picker_perm_id = 99;
 	input.ability_picker_count = 2u;
 	const std::uint64_t hash_b = game::compute_duel_view_cache_hash(input);

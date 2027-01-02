@@ -12,7 +12,11 @@ add_test(
 )
 
 add_executable(ManaClubRulesTests
-    rules_tests.cpp
+    doctest_main.cpp
+    rules_core_tests.cpp
+    rules_combat_tests.cpp
+    rules_mechanics_tests.cpp
+    rules_ai_soak_tests.cpp
 )
 target_link_libraries(ManaClubRulesTests PRIVATE
     ManaClubRules
@@ -26,7 +30,10 @@ endif()
 add_test(NAME ManaClubRulesTests COMMAND ManaClubRulesTests)
 
 add_executable(ManaClubWorldTests
-    world_tests.cpp
+    doctest_main.cpp
+    world_campaign_tests.cpp
+    world_modes_tests.cpp
+    world_pack_lint_tests.cpp
 )
 target_link_libraries(ManaClubWorldTests PRIVATE
     ManaClubWorld
@@ -40,7 +47,10 @@ endif()
 add_test(NAME ManaClubWorldTests COMMAND ManaClubWorldTests)
 
 add_executable(ManaClubPackLoaderTests
-    pack_loader_tests.cpp
+    doctest_main.cpp
+    pack_loader_core_tests.cpp
+    save_io_tests.cpp
+    resume_io_tests.cpp
 )
 target_link_libraries(ManaClubPackLoaderTests PRIVATE
     ManaClubPackLoader
@@ -55,6 +65,7 @@ add_test(NAME ManaClubPackLoaderTests COMMAND ManaClubPackLoaderTests)
 
 add_executable(ManaClubAdversarialFuzzTests
     adversarial_fuzz_tests.cpp
+    fuzz_common.cpp
 )
 target_link_libraries(ManaClubAdversarialFuzzTests PRIVATE
     ManaClubCore
@@ -74,7 +85,11 @@ endif()
 add_test(NAME ManaClubAdversarialFuzzTests COMMAND ManaClubAdversarialFuzzTests)
 
 add_executable(ManaClubGameTests
-    game_tests.cpp
+    doctest_main.cpp
+    game_session_io_tests.cpp
+    game_input_theme_tests.cpp
+    game_duel_ui_tests.cpp
+    game_world_ui_tests.cpp
 )
 target_link_libraries(ManaClubGameTests PRIVATE
     ManaClubCore
@@ -179,30 +194,49 @@ else()
                 target_compile_options("${fuzzed_lib}" PRIVATE -fsanitize=fuzzer-no-link)
             endif()
         endforeach()
-        add_executable(ManaClubParserFuzzer
-            adversarial_fuzz_tests.cpp
-        )
-        target_compile_definitions(ManaClubParserFuzzer PRIVATE
-            MANACLUB_LIBFUZZER_HARNESS=1
+        function(manaclub_add_fuzzer target_name source_file corpus_name)
+            add_executable("${target_name}"
+                "${source_file}"
+                fuzz_common.cpp
+            )
+            target_compile_definitions("${target_name}" PRIVATE
+                MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
+            )
+            target_link_libraries("${target_name}" PRIVATE
+                ManaClubPackLoader
+                ManaClubWorld
+                ManaClubRules
+                labrador_settings
+                labrador_strict_warnings
+            )
+            if(COMMAND manaclub_enable_clang_tidy)
+                manaclub_enable_clang_tidy("${target_name}")
+            endif()
+            target_compile_options("${target_name}" PRIVATE -fsanitize=fuzzer)
+            target_link_options("${target_name}" PRIVATE -fsanitize=fuzzer)
+            set(fuzz_work_dir "${CMAKE_CURRENT_BINARY_DIR}/fuzz_work/${corpus_name}")
+            file(MAKE_DIRECTORY "${fuzz_work_dir}")
+            add_test(
+                NAME "${target_name}Smoke"
+                COMMAND "${target_name}"
+                    -runs=256
+                    -max_total_time=15
+                    "${fuzz_work_dir}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus/${corpus_name}"
+            )
+        endfunction()
+
+        manaclub_add_fuzzer(ManaClubFuzzDeckCode fuzz_deck_code.cpp deck_code)
+        manaclub_add_fuzzer(ManaClubFuzzSaveIo fuzz_save_io.cpp save_io)
+        manaclub_add_fuzzer(ManaClubFuzzResumeIo fuzz_resume_io.cpp resume_io)
+        manaclub_add_fuzzer(ManaClubFuzzPackLoader fuzz_pack_loader.cpp pack_loader)
+        manaclub_add_fuzzer(ManaClubFuzzMatchReplay fuzz_match_replay.cpp match_replay)
+        manaclub_add_fuzzer(ManaClubFuzzZipImport fuzz_zip_import.cpp zip_import)
+        target_compile_definitions(ManaClubFuzzZipImport PRIVATE
             MANACLUB_FUZZ_ZIP_IMPORT=1
-            MANACLUB_DEMO_PACK_DIR="${MANACLUB_SOURCE_CONTENT_DIR}/packs/demo"
         )
-        target_link_libraries(ManaClubParserFuzzer PRIVATE
+        target_link_libraries(ManaClubFuzzZipImport PRIVATE
             ManaClubCore
-            ManaClubPackLoader
-            ManaClubWorld
-            ManaClubRules
-            labrador_settings
-            labrador_strict_warnings
-        )
-        if(COMMAND manaclub_enable_clang_tidy)
-            manaclub_enable_clang_tidy(ManaClubParserFuzzer)
-        endif()
-        target_compile_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
-        target_link_options(ManaClubParserFuzzer PRIVATE -fsanitize=fuzzer)
-        add_test(
-            NAME ManaClubParserFuzzerSmoke
-            COMMAND ManaClubParserFuzzer -runs=256 -max_total_time=15
         )
     endif()
 endif()

@@ -86,7 +86,8 @@ jobs:
             libxrender-dev \
             libxdamage-dev \
             libxss-dev \
-            libgl1-mesa-dri
+            libgl1-mesa-dri \
+            xvfb
 
       - name: Ensure Ninja is installed on macOS
         if: runner.os == 'macOS'
@@ -124,7 +125,13 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Run headless tests
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
+          else
+            ctest --preset ${{ matrix.preset }} --output-on-failure
+          fi
 
       - name: Check C++ formatting (advisory)
         if: runner.os == 'Linux'
@@ -479,7 +486,8 @@ jobs:
             libxrender-dev \
             libxdamage-dev \
             libxss-dev \
-            libgl1-mesa-dri
+            libgl1-mesa-dri \
+            xvfb
           echo "CC=clang" >> "$GITHUB_ENV"
           echo "CXX=clang++" >> "$GITHUB_ENV"
 
@@ -519,7 +527,13 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Run sanitized tests
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a ctest --preset ${{ matrix.preset }} --output-on-failure
+          else
+            ctest --preset ${{ matrix.preset }} --output-on-failure
+          fi
 
       - name: Run libFuzzer parser soak
         if: matrix.run_libfuzzer

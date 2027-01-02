@@ -8,6 +8,13 @@ namespace manaclub::rules
 {
 using namespace internal;
 
+namespace internal
+{
+	// Defined in rules/ai_eval.cpp; forward-declared locally while
+	// ai_internal.h is outside this unit's edit allowlist.
+	int ally_value(const Permanent& perm, const CardDef& def, const CardCatalog& catalog) noexcept;
+} // namespace internal
+
 namespace
 {
 	int base_def_value(const CardDef& def, bool is_creature, const CardCatalog& catalog) noexcept
@@ -1687,6 +1694,55 @@ namespace internal
 				primary_ok = true;
 				break;
 			}
+			// Check opponent Loyalty Allies for EffectTarget::any burn/damage spells.
+			int best_ally_id = -1;
+			int best_ally_score = -1;
+			for (const SnapshotEntry& entry : snap.entries())
+			{
+				const Permanent& perm = *entry.perm;
+				if (perm.controller != opp || !entry.is_ally || entry.def == nullptr ||
+					!snap.is_targetable_by(entry, ai_player, source_card) ||
+					source_matches_protection(entry.protection_colors, source_card))
+				{
+					continue;
+				}
+				const Target candidate{TargetKind::permanent, perm.instance_id};
+				if (!is_valid_effect_target(state, catalog, ai_player, primary_eff, candidate,
+											source_card) ||
+					!can_afford_targets(candidate))
+				{
+					continue;
+				}
+				const int effective_dmg =
+					unprevented_damage_to_creature(state, entry, primary_eff.amount);
+				if (effective_dmg <= 0)
+				{
+					continue;
+				}
+				const int aval = ally_value(perm, *entry.def, catalog);
+				int s = -1;
+				if (effective_dmg >= perm.loyalty_counters)
+				{
+					s = 58 + aval * 2;
+				}
+				else if (aval >= 30 || is_opp_end ||
+						 (state.active_player == ai_player && state.phase == Phase::main_2))
+				{
+					s = 28 + effective_dmg * 6 + aval / 2;
+				}
+				if (s > best_ally_score)
+				{
+					best_ally_score = s;
+					best_ally_id = perm.instance_id;
+				}
+			}
+			if (best_ally_id >= 0 && best_ally_score >= (aggro_face ? 45 : 28))
+			{
+				out_target = Target{TargetKind::permanent, best_ally_id};
+				primary_score = best_ally_score;
+				primary_ok = true;
+				break;
+			}
 			if ((is_opp_end || (state.active_player == ai_player && state.phase == Phase::main_2 &&
 								opp_life <= face_life_cap)) &&
 				can_burn_face)
@@ -2752,9 +2808,49 @@ namespace internal
 			break;
 		}
 		case EffectKind::transform_permanent:
-			primary_ok = true;
-			primary_score = 12;
+		{
+			const SnapshotEntry* self =
+				(primary_eff.target == EffectTarget::self)
+					? find_source_ability_entry(snap, ai_player, source_card, source_ability,
+												source_permanent_id)
+					: nullptr;
+			const Permanent* perm = (self != nullptr) ? self->perm : nullptr;
+			const CardDef* base_def = (perm != nullptr) ? catalog.find(perm->card_id) : source_card;
+			if (base_def != nullptr && base_def->multi_face_kind == MultiFaceKind::transform_dfc &&
+				base_def->back_face.has_value())
+			{
+				const bool currently_transformed = (perm != nullptr) ? perm->transformed : false;
+				const CardDef back_def = make_face_card_def(*base_def, *base_def->back_face);
+				const CardDef& from_def = currently_transformed ? back_def : *base_def;
+				const CardDef& to_def = currently_transformed ? *base_def : back_def;
+				auto face_score = [&](const CardDef& fdef) noexcept
+				{
+					if (fdef.type == CardType::ally)
+					{
+						return 24 + fdef.starting_loyalty * 5 +
+							   static_cast<int>(fdef.loyalty_abilities.size()) * 10;
+					}
+					return base_def_value(fdef, fdef.type == CardType::creature, catalog);
+				};
+				const int delta = face_score(to_def) - face_score(from_def);
+				if (delta > 0)
+				{
+					primary_score = 40 + delta * 2;
+					primary_ok = true;
+				}
+				else if (delta == 0)
+				{
+					primary_score = 12;
+					primary_ok = true;
+				}
+			}
+			else
+			{
+				primary_ok = true;
+				primary_score = 12;
+			}
 			break;
+		}
 		}
 
 		if (!primary_ok && (effect_requires_target(primary_eff) || !has_extra_effects))
@@ -3160,6 +3256,32 @@ namespace internal
 			}
 			if (best_kill_idx >= 0)
 				return legal[static_cast<std::size_t>(best_kill_idx)];
+
+			int best_ally_kill_idx = -1;
+			int best_ally_kill_score = -1;
+			for (std::size_t i = 0; i < legal.size(); ++i)
+			{
+				if (legal[i].kind != TargetKind::permanent)
+					continue;
+				const SnapshotEntry* entry = snap.find(legal[i].id);
+				if (entry == nullptr || !entry->is_ally || entry->def == nullptr ||
+					entry->perm->controller != opp)
+					continue;
+				const int effective_dmg =
+					unprevented_damage_to_creature(state, *entry, effect.amount);
+				if (!source_matches_protection(entry->protection_colors, trigger_src_def) &&
+					effective_dmg >= entry->perm->loyalty_counters && effective_dmg > 0)
+				{
+					const int s = ally_value(*entry->perm, *entry->def, catalog) * 3;
+					if (s > best_ally_kill_score)
+					{
+						best_ally_kill_score = s;
+						best_ally_kill_idx = static_cast<int>(i);
+					}
+				}
+			}
+			if (best_ally_kill_idx >= 0)
+				return legal[static_cast<std::size_t>(best_ally_kill_idx)];
 
 			for (const Target& t : legal)
 			{

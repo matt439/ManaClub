@@ -217,6 +217,10 @@ namespace
 		{
 			return a.decision.chosen_x < b.decision.chosen_x;
 		}
+		if (a.decision.scry_put_on_bottom != b.decision.scry_put_on_bottom)
+		{
+			return a.decision.scry_put_on_bottom < b.decision.scry_put_on_bottom;
+		}
 		if (a.decision.target.kind != b.decision.target.kind)
 		{
 			return static_cast<unsigned>(a.decision.target.kind) <
@@ -230,8 +234,9 @@ namespace
 		return a.kind == b.kind && a.hand_index == b.hand_index &&
 			   a.graveyard_index == b.graveyard_index && a.perm_id == b.perm_id &&
 			   a.ability_index == b.ability_index && a.chosen_mode == b.chosen_mode &&
-			   a.chosen_x == b.chosen_x && a.target == b.target &&
-			   a.secondary_target == b.secondary_target;
+			   a.chosen_x == b.chosen_x && a.scry_put_on_bottom == b.scry_put_on_bottom &&
+			   a.target == b.target && a.secondary_target == b.secondary_target &&
+			   a.blocks == b.blocks;
 	}
 
 	void advance_shallow_ismcts_rollout(MatchState& sim, const CardCatalog& catalog, int ai_player)
@@ -386,12 +391,15 @@ void sample_determinization(const PlayerMatchView& view, const CardCatalog& cata
 	out_state.phase = view.phase;
 	out_state.winner = view.winner;
 	out_state.is_draw = view.is_draw;
-	out_state.battlefield = view.battlefield;
+	out_state.battlefield = view.battlefield; // preserves loyalty_counters, loyalty_activated_this_turn, transformed
 	out_state.stack = view.stack;
-	out_state.combat = view.combat;
+	out_state.combat = view.combat; // preserves attacker_ally_targets
 	out_state.pending_choice = view.pending_choice;
 	out_state.stats = view.stats;
-	out_state.config = view.config;
+	out_state.config = view.config; // preserves max_ally_slots
+	// Note: PlayerMatchView does not yet carry adventure_exile (outside Wave 2
+	// header scope); step_ismcts_beam copies the public adventure_exile zones
+	// from the live MatchState immediately after sample_determinization().
 	out_state.next_command_seq = 1;
 	out_state.next_event_seq = 1;
 
@@ -696,6 +704,9 @@ bool step_ismcts_beam(AiThinkJob& job, const MatchState& state, const CardCatalo
 			const std::uint64_t det_seed =
 				hash_mix(job.state_fingerprint, static_cast<std::uint64_t>(job.beam_det_cursor + 1));
 			sample_determinization(view, catalog, opp_prior_pool, det_seed, job.sim_scratch);
+			// Preserve public face-up adventure exile zones pending PlayerMatchView::adventure_exile.
+			job.sim_scratch.players[0].adventure_exile = state.players[0].adventure_exile;
+			job.sim_scratch.players[1].adventure_exile = state.players[1].adventure_exile;
 			const AiBeamCandidate& cand = job.top_candidates[ci];
 			if (apply_ai_decision(job.sim_scratch, catalog, job.ai_player, cand.decision))
 			{

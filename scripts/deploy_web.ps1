@@ -89,6 +89,52 @@ try {
         }
     }
 
+    # Browser Pack Studio files staged separately under studio/ (excluded from
+    # player PWA ManaClub.data, sw.js precache, and root BUILD.json budgets).
+    $requiredStudioFiles = @(
+        "studio/index.html",
+        "studio/studio.css",
+        "studio/studio.js",
+        "studio/studio_worker.js",
+        "studio/studio_zip.js",
+        "studio/ManaClubStudioCore.js",
+        "studio/ManaClubStudioCore.wasm"
+    )
+    $studioDir = Join-Path $AssetsDir "studio"
+    if (-not (Test-Path -LiteralPath $studioDir -PathType Container)) {
+        throw "Missing required Browser Pack Studio directory: $studioDir. Rebuild target 'ManaClub_web_dist' so ManaClub_stage_studio runs."
+    }
+    $studioUnexpectedDirs = @(Get-ChildItem -LiteralPath $studioDir -Directory)
+    if ($studioUnexpectedDirs.Count -gt 0) {
+        throw "Unexpected subdirectories inside '$studioDir': $($studioUnexpectedDirs.Name -join ', ')"
+    }
+    [string[]]$expectedStudioNames = @($requiredStudioFiles | ForEach-Object { Split-Path -Leaf $_ })
+    [System.Array]::Sort($expectedStudioNames, [System.StringComparer]::Ordinal)
+    [string[]]$actualStudioNames = @(Get-ChildItem -LiteralPath $studioDir -File | ForEach-Object { $_.Name })
+    [System.Array]::Sort($actualStudioNames, [System.StringComparer]::Ordinal)
+    if (($actualStudioNames -join "`n") -ne ($expectedStudioNames -join "`n")) {
+        throw "Browser Pack Studio file list mismatch in '$studioDir'.`n  On disk:  $($actualStudioNames -join ', ')`n  Expected: $($expectedStudioNames -join ', ')"
+    }
+    foreach ($studioFile in $requiredStudioFiles) {
+        $fullStudioPath = Join-Path $AssetsDir $studioFile
+        if (-not (Test-Path -LiteralPath $fullStudioPath -PathType Leaf)) {
+            throw "Missing required Browser Pack Studio file: $fullStudioPath. Rebuild target 'ManaClub_web_dist' so ManaClub_stage_studio runs."
+        }
+        $studioItem = Get-Item -LiteralPath $fullStudioPath
+        if ([int64]$studioItem.Length -le 0) {
+            throw "Browser Pack Studio file is empty: $fullStudioPath"
+        }
+    }
+    $studioWasmWarnBytes = [int64](3 * 1024 * 1024)
+    $studioWasmMaxBytes = [int64](6 * 1024 * 1024)
+    $studioWasmBytes = [int64](Get-Item -LiteralPath (Join-Path $AssetsDir "studio/ManaClubStudioCore.wasm")).Length
+    Write-Host ("Studio WASM size: {0} B ({1:N1} KiB raw, {2:N1} KiB warn / {3:N1} KiB cap)" -f $studioWasmBytes, ($studioWasmBytes / 1024.0), ($studioWasmWarnBytes / 1024.0), ($studioWasmMaxBytes / 1024.0))
+    if ($studioWasmBytes -gt $studioWasmMaxBytes) {
+        throw "studio/ManaClubStudioCore.wasm ($studioWasmBytes B) exceeds size cap of $studioWasmMaxBytes B."
+    } elseif ($studioWasmBytes -gt $studioWasmWarnBytes) {
+        Write-Warning "studio/ManaClubStudioCore.wasm ($studioWasmBytes B) exceeds warning threshold of $studioWasmWarnBytes B."
+    }
+
     # 2. Verify Cloudflare _headers directives for cache invalidation and MIME safety.
     $headersPath = Join-Path $AssetsDir "_headers"
     $headersRaw = Get-Content -LiteralPath $headersPath -Raw -Encoding UTF8
@@ -128,7 +174,15 @@ try {
         "/apple-touch-icon.png",
         "/ManaClub.wasm",
         "/ManaClub.data",
-        "/ManaClub.js"
+        "/ManaClub.js",
+        "/studio/",
+        "/studio/index.html",
+        "/studio/studio.css",
+        "/studio/studio.js",
+        "/studio/studio_worker.js",
+        "/studio/studio_zip.js",
+        "/studio/ManaClubStudioCore.js",
+        "/studio/ManaClubStudioCore.wasm"
     )
     foreach ($route in $requiredHeaderRoutes) {
         if (-not $headerSections.ContainsKey($route)) {
@@ -142,7 +196,7 @@ try {
             throw "_headers route '$route' must specify 'X-Content-Type-Options: nosniff'."
         }
     }
-    foreach ($cspRoute in @("/", "/index.html")) {
+    foreach ($cspRoute in @("/", "/index.html", "/studio/", "/studio/index.html")) {
         $cspLines = @($headerSections[$cspRoute] | Where-Object { $_ -match '^Content-Security-Policy:\s*' })
         if ($cspLines.Count -eq 0) {
             throw "_headers route '$cspRoute' must specify a Content-Security-Policy header."
@@ -153,6 +207,14 @@ try {
         }
         if ($cspValue -notmatch "frame-ancestors\s+'none'") {
             throw "_headers route '$cspRoute' Content-Security-Policy must include frame-ancestors 'none'."
+        }
+        if ($cspRoute.StartsWith("/studio/")) {
+            if ($cspValue -notmatch "script-src\s+'self'\s+'wasm-unsafe-eval'") {
+                throw "_headers route '$cspRoute' Content-Security-Policy must include script-src 'self' 'wasm-unsafe-eval'."
+            }
+            if ($cspValue -notmatch "worker-src\s+'self'") {
+                throw "_headers route '$cspRoute' Content-Security-Policy must include worker-src 'self'."
+            }
         }
         $refLines = @($headerSections[$cspRoute] | Where-Object { $_ -match '^Referrer-Policy:\s*strict-origin-when-cross-origin$' })
         if ($refLines.Count -eq 0) {
@@ -177,13 +239,22 @@ try {
     if (-not ($headerSections["/manifest.webmanifest"] | Where-Object { $_ -match '^Content-Type:\s*application/manifest\+json$' })) {
         throw "_headers route '/manifest.webmanifest' must specify 'Content-Type: application/manifest+json'."
     }
-    foreach ($noCacheRoute in @("/", "/index.html", "/sw.js")) {
+    foreach ($noCacheRoute in @("/", "/index.html", "/sw.js", "/studio/", "/studio/index.html")) {
         if (-not ($headerSections[$noCacheRoute] | Where-Object { $_ -match '^Cache-Control:\s*no-cache,\s*must-revalidate$' })) {
             throw "_headers route '$noCacheRoute' must specify 'Cache-Control: no-cache, must-revalidate'."
         }
     }
     # Require explicit cache/MIME safety headers for any lazily staged BGM files.
-    $lazyBgmFiles = @("duel_bgm.ogg", "boss_bgm.ogg", "cup_bgm.ogg", "puzzle_bgm.ogg", "victory_bgm.ogg")
+    $lazyBgmFiles = @(
+        "duel_bgm.ogg",
+        "boss_bgm.ogg",
+        "cup_bgm.ogg",
+        "puzzle_bgm.ogg",
+        "victory_bgm.ogg",
+        "spire_bgm.ogg",
+        "duel_tension_stem.ogg",
+        "duel_low_life_stem.ogg"
+    )
     foreach ($lazyBgm in $lazyBgmFiles) {
         if (Test-Path -LiteralPath (Join-Path $AssetsDir $lazyBgm) -PathType Leaf) {
             $route = "/$lazyBgm"
@@ -315,9 +386,13 @@ try {
 
     $actualFiles = @(Get-ChildItem -LiteralPath $AssetsDir -File | Where-Object { $_.Name -ne "BUILD.json" } | ForEach-Object { $_.Name } | Sort-Object)
     $recordedFiles = @($buildInfo.files.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-    $actualDirs = @(Get-ChildItem -LiteralPath $AssetsDir -Directory)
-    if ($actualDirs.Count -gt 0) {
-        throw "Unexpected subdirectories inside bundle '$AssetsDir': $($actualDirs.Name -join ', ')"
+    $unexpectedDirs = @(Get-ChildItem -LiteralPath $AssetsDir -Directory | Where-Object { $_.Name -ne "studio" })
+    if ($unexpectedDirs.Count -gt 0) {
+        throw "Unexpected subdirectories inside bundle '$AssetsDir' (only 'studio/' is allowed): $($unexpectedDirs.Name -join ', ')"
+    }
+    $studioRecorded = @($recordedFiles | Where-Object { $_ -match '^studio([\\/]|$)' })
+    if ($studioRecorded.Count -gt 0) {
+        throw "Root BUILD.json must remain isolated from 'studio/' assets; found: $($studioRecorded -join ', ')"
     }
     if (($actualFiles -join "`n") -ne ($recordedFiles -join "`n")) {
         throw "BUILD.json file list mismatch.`n  On disk:  $($actualFiles -join ', ')`n  Recorded: $($recordedFiles -join ', ')"

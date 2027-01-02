@@ -375,6 +375,8 @@ rules::AiProfile effective_npc_ai_profile(std::size_t club_index, const NpcDef& 
 		profile.mulligan_max_lands = authored->mulligan_max_lands;
 		profile.mulligan_curve_cap = authored->mulligan_curve_cap;
 		profile.max_mulligans = authored->max_mulligans;
+		profile.search_beam_width = authored->search_beam_width;
+		profile.ismcts_determinizations = authored->ismcts_determinizations;
 		if (!casual_assist)
 		{
 			profile.use_lookahead = authored->use_lookahead;

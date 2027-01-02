@@ -4,7 +4,7 @@ using namespace manaclub;
 using namespace manaclub::game_test;
 
 TEST_CASE(
-	"Hub room contains all 9 interactive stations orthogonally adjacent and reachable via BFS")
+	"Hub room contains all 10 interactive stations orthogonally adjacent and reachable via BFS")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
@@ -13,7 +13,7 @@ TEST_CASE(
 	CHECK(hub.is_hub);
 	CHECK(hub.spawn == game::GridPos{4, 6});
 	CHECK(game::is_walkable(hub, hub.spawn));
-	CHECK(hub.stations.size() == 9);
+	CHECK(hub.stations.size() == 10);
 
 	std::set<game::RoomStationKind> kinds;
 	std::map<game::RoomStationKind, game::GridPos> positions;
@@ -53,6 +53,7 @@ TEST_CASE(
 	CHECK(kinds.count(game::RoomStationKind::club_directory) == 1);
 	CHECK(kinds.count(game::RoomStationKind::bounties) == 1);
 	CHECK(kinds.count(game::RoomStationKind::skirmish) == 1);
+	CHECK(kinds.count(game::RoomStationKind::spire) == 1);
 
 	CHECK(positions[game::RoomStationKind::trophy_plinth] == game::GridPos{4, 1});
 	CHECK(positions[game::RoomStationKind::shop] == game::GridPos{2, 1});
@@ -63,6 +64,51 @@ TEST_CASE(
 	CHECK(positions[game::RoomStationKind::club_directory] == game::GridPos{6, 5});
 	CHECK(positions[game::RoomStationKind::bounties] == game::GridPos{1, 6});
 	CHECK(positions[game::RoomStationKind::skirmish] == game::GridPos{7, 6});
+	CHECK(positions[game::RoomStationKind::spire] == game::GridPos{3, 3});
+
+	// Verify ZERO trapped 1x1 pockets: every walkable tile in the Hub must be
+	// reachable from spawn via orthogonal BFS (including {2, 6}).
+	CHECK(game::is_walkable(hub, game::GridPos{2, 6}));
+	std::set<std::pair<int, int>> visited;
+	std::vector<game::GridPos> queue;
+	visited.insert({hub.spawn.x, hub.spawn.y});
+	queue.push_back(hub.spawn);
+	for (std::size_t q = 0; q < queue.size(); ++q)
+	{
+		const game::GridPos cur = queue[q];
+		constexpr std::array<game::GridPos, 4> ortho = {{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}};
+		for (const game::GridPos d : ortho)
+		{
+			const game::GridPos next{cur.x + d.x, cur.y + d.y};
+			if (game::is_walkable(hub, next) && visited.insert({next.x, next.y}).second)
+			{
+				queue.push_back(next);
+			}
+		}
+	}
+	for (int y = 0; y < game::overworld_room_height; ++y)
+	{
+		for (int x = 0; x < game::overworld_room_width; ++x)
+		{
+			const game::GridPos pos{x, y};
+			if (game::is_walkable(hub, pos))
+			{
+				CHECK(visited.count({pos.x, pos.y}) == 1u);
+			}
+		}
+	}
+
+	// Verify no two station label boxes overlap (mirroring ClubOverworldState layout).
+	std::vector<labrador::RectangleF> label_rects;
+	label_rects.reserve(hub.stations.size());
+	for (const game::RoomStation& st : hub.stations)
+	{
+		const float rx = static_cast<float>(st.pos.x) * game::overworld_tile_px;
+		const float ry = static_cast<float>(st.pos.y) * game::overworld_tile_px;
+		const float lbl_y = (ry < 42.0f) ? (ry + 22.0f) : (ry - 8.0f);
+		label_rects.push_back(labrador::RectangleF(rx - 6.0f, lbl_y, 44.0f, 11.0f));
+	}
+	check_pairwise_disjoint(label_rects);
 }
 
 TEST_CASE("Every demo club room has reachable NPC placements")
@@ -819,7 +865,7 @@ TEST_CASE("Hub visitors, secret challengers, ambient lines, and authored ClubPro
 		world::CampaignSave save = world::make_new_game_save(demo, demo.starter_deck_ids.front());
 		const game::ClubRoom hub = game::build_hub_room(demo, save);
 
-		CHECK(hub.stations.size() == 9u);
+		CHECK(hub.stations.size() == 10u);
 		REQUIRE(hub.visitors.size() == 2u);
 
 		std::set<world::HubVisitorKind> kinds;
@@ -2455,5 +2501,148 @@ TEST_CASE(
 
 	CHECK(assets.music_for_stem("tutor_duel_alt").valid());
 	CHECK(assets.stem_for_music(assets.music_for_stem("tutor_duel_alt")) == "tutor_duel_alt");
+}
+#endif
+
+TEST_CASE("Demo Beat Sheets select in priority order and branching quests enforce exclusivity")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE_FALSE(pack.beat_sheets.empty());
+	REQUIRE(pack.quests.size() >= 7u);
+
+	world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+
+	world::BeatContext ctx;
+	ctx.badges_earned = world::earned_regular_badge_count(save, pack);
+	ctx.champion_defeated = save.champion_defeated;
+	ctx.spire_clears = save.spire_clears;
+	ctx.story_flags = save.story_flags;
+	ctx.completed_quest_ids = save.completed_quest_ids;
+
+	// Hub entry picks the highest-priority unseen hub beat first.
+	const world::BeatSheetDef* hub_beat =
+		world::select_next_beat(pack.beat_sheets, "", save.seen_beat_ids, ctx);
+	REQUIRE(hub_beat != nullptr);
+	CHECK(hub_beat->id == "beat_hub_welcome");
+	REQUIRE(hub_beat->steps.size() >= 2u);
+	REQUIRE(hub_beat->steps[1].choices.size() == 2u);
+
+	// Marking the beat seen removes it from future Hub selections.
+	save.seen_beat_ids.push_back(hub_beat->id);
+	world::set_story_flag(save, hub_beat->steps[1].choices[0].sets_story_flag, true);
+	CHECK(world::has_story_flag(save, "flag_style_bold"));
+	CHECK(world::select_next_beat(pack.beat_sheets, "", save.seen_beat_ids, ctx) == nullptr);
+
+	// Branching quest pair enforces prerequisite before allowing either branch.
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath",
+												 "side_archivists", "flag_spire_archivists", 45,
+												 "spire_pack", ""));
+
+	// Satisfying prerequisite alone is still blocked until required_badges (2) are earned.
+	save.completed_quest_ids.push_back("q_founders_warmup");
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath",
+												 "side_archivists", "flag_spire_archivists", 45,
+												 "spire_pack", ""));
+
+	// Earning 2 regular badges unlocks the choice, grants base (90) + choice (45) = 135 coins,
+	// and locks out the exclusive sibling.
+	int badges_added = 0;
+	for (const world::ClubDef& club : pack.clubs)
+	{
+		if (club.is_champion)
+		{
+			continue;
+		}
+		save.earned_badge_club_ids.push_back(club.id);
+		if (++badges_added == 2)
+		{
+			break;
+		}
+	}
+	REQUIRE(world::earned_regular_badge_count(save, pack) == 2);
+	const int coins_before = save.currency;
+	CHECK(world::apply_quest_branch_choice(save, pack, "q_branch_spire_oath", "side_archivists",
+										   "flag_spire_archivists", 45, "spire_pack", ""));
+	CHECK(save.currency == coins_before + 90 + 45);
+	CHECK(world::has_story_flag(save, "flag_spire_archivists"));
+	CHECK(save.quest_branch_choices["q_branch_spire_oath"] == "side_archivists");
+	CHECK_FALSE(world::apply_quest_branch_choice(save, pack, "q_branch_vault_pact", "seal_archive",
+												 "flag_vault_sealed", 45, "dusk_pack", ""));
+	CHECK_FALSE(world::has_story_flag(save, "flag_vault_sealed"));
+}
+
+TEST_CASE("AudioManager reconciles adaptive stems on same-handle fallback transitions")
+{
+	const std::filesystem::path audio_dir = std::filesystem::path(MANACLUB_DEMO_PACK_DIR) / "audio";
+	labrador::AudioDevice device;
+	labrador::AudioResources resources;
+	auto load_stream = [&](const char* name, const char* file)
+	{
+		const auto sh = device.open_music_stream(labrador::path_to_utf8(audio_dir / file));
+		resources.add_music(name, std::make_unique<labrador::MusicStream>(&device, sh));
+		return resources.resolve_music(name);
+	};
+	const auto duel = load_stream("duel", "duel_bgm.ogg");
+	const auto tension = load_stream("tension", "duel_tension_stem.ogg");
+	const auto low_life = load_stream("low_life", "duel_low_life_stem.ogg");
+	REQUIRE(resources.music(duel)->audible());
+	REQUIRE(resources.music(tension)->audible());
+	REQUIRE(resources.music(low_life)->audible());
+
+	game::AudioManager audio;
+	audio.init(&device, &resources);
+	audio.notify_user_gesture();
+	// Only club (unused) and duel bound: spire falls back to duel's handle.
+	audio.bind_music({}, duel);
+	audio.bind_adaptive_stems(game::BgmTrack::duel, tension, low_life);
+	audio.set_adaptive_enabled(true);
+
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() == labrador::SoundState::playing);
+
+	// Switching from duel -> spire resolves to the exact same duel handle,
+	// where spire has no adaptive stems bound; duel's stems must be stopped.
+	audio.request_bgm(game::BgmTrack::spire);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() != labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() != labrador::SoundState::playing);
+
+	// Switching back spire -> duel must restart duel's adaptive stems cleanly.
+	audio.request_bgm(game::BgmTrack::duel);
+	audio.update(0.05f);
+	CHECK(resources.music(duel)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(tension)->state() == labrador::SoundState::playing);
+	CHECK(resources.music(low_life)->state() == labrador::SoundState::playing);
+}
+
+#if !defined(__EMSCRIPTEN__)
+TEST_CASE("PackAssets loads demo DFC and MDFC back-face card_art sprites")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	std::size_t back_face_count = 0;
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.back_face.has_value() && !card.back_face->art.empty())
+		{
+			++back_face_count;
+		}
+	}
+	REQUIRE(back_face_count >= 4u);
+
+	std::unique_ptr<labrador::Application> app = make_headless_pack_assets_app();
+	game::PackAssets assets;
+	assets.load(*app, MANACLUB_DEMO_PACK_DIR, pack);
+	for (const rules::CardDef& card : pack.cards)
+	{
+		if (card.back_face.has_value() && !card.back_face->art.empty())
+		{
+			CHECK(assets.has_card_art(card.back_face->art));
+		}
+	}
+	assets.release_all();
 }
 #endif

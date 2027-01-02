@@ -1,6 +1,9 @@
 #include "tests/game_test_helpers.h"
 
+#include "game/card_filter_sheet.h"
 #include "game/duel_feedback_observer.h"
+#include "game/duel_view_model.h"
+#include "game/post_duel_routing.h"
 
 using namespace manaclub;
 using namespace manaclub::game_test;
@@ -2778,4 +2781,1115 @@ TEST_CASE("DuelFeedbackObserver emits counter SFX, hitstop, and haptics on typed
 	CHECK(sig.recommended_hitstop_s == doctest::Approx(0.050f));
 	CHECK(sig.haptic_duration_ms >= 50);
 	CHECK(sig.haptic_intensity >= 0.7f);
+}
+
+TEST_CASE("v5 ally chip layout stays in bounds and draws zero pixels when empty")
+{
+	constexpr std::array<float, 3> heights = {{512.0f, 560.0f, 640.0f}};
+	for (const float vh : heights)
+	{
+		for (const bool mirrored : {false, true})
+		{
+			const game::DuelLayoutRects r =
+				game::compute_duel_layout_rects(vh, 0.0f, 0.0f, mirrored);
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				const auto& opp = r.opp_ally_rects[i];
+				const auto& plr = r.player_ally_rects[i];
+				CHECK(opp.x >= 0.0f);
+				CHECK(opp.y >= r.opp_bar.y);
+				CHECK(opp.x + opp.width <= game::logical_width + 0.01f);
+				CHECK(opp.y + opp.height <= r.opp_bar.y + r.opp_bar.height + 0.01f);
+				CHECK(opp.height >= game::min_touch_target_height);
+
+				CHECK(plr.x >= 0.0f);
+				CHECK(plr.y >= r.banner_strip.y);
+				CHECK(plr.x + plr.width <= game::logical_width + 0.01f);
+				CHECK(plr.y + plr.height <= r.banner_strip.y + r.banner_strip.height + 0.01f);
+				CHECK(plr.y >= r.player_bar.y + r.player_bar.height);
+				CHECK(plr.height >= game::min_touch_target_height);
+			}
+			// No overlap between the two ally chips or with floating_mana_area / undo_tap_rect.
+			CHECK_FALSE(r.opp_ally_rects[0].intersects(r.opp_ally_rects[1]));
+			CHECK_FALSE(r.player_ally_rects[0].intersects(r.player_ally_rects[1]));
+			CHECK_FALSE(r.player_ally_rects[0].intersects(r.floating_mana_area));
+			CHECK_FALSE(r.player_ally_rects[1].intersects(r.floating_mana_area));
+			CHECK_FALSE(r.player_ally_rects[0].intersects(r.undo_tap_rect));
+			CHECK_FALSE(r.player_ally_rects[1].intersects(r.undo_tap_rect));
+		}
+	}
+
+	labrador::RenderResources resources;
+	labrador::Renderer renderer;
+	labrador::FontHandle mono_font;
+	labrador::FontHandle small_font;
+	if (try_init_null_renderer(renderer, resources, mono_font, small_font))
+	{
+		const game::PaletteColours pal;
+		const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
+		const std::vector<game::DuelAllyChipItem> empty_allies;
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		labrador::DrawList list = renderer.view(0);
+		game::draw_ally_chips(list, resources, small_font, nullptr, layout.player_ally_rects,
+							  empty_allies, pal);
+		renderer.submit();
+		const labrador::RenderFrameStats empty_stats = renderer.frame_stats();
+		renderer.end_frame();
+		CHECK(empty_stats.draw_calls == 0u);
+		CHECK(empty_stats.primitive_triangles == 0u);
+
+		game::DuelAllyChipItem ally_chip;
+		ally_chip.perm_id = 1;
+		ally_chip.card_id = "test_ally";
+		ally_chip.loyalty = 3;
+		ally_chip.can_activate = true;
+		ally_chip.color = rules::ManaColor::white;
+		const std::array<game::DuelAllyChipItem, 1> one_ally = {ally_chip};
+		renderer.begin_frame();
+		renderer.set_view_count(1);
+		labrador::DrawList list2 = renderer.view(0);
+		game::draw_ally_chips(list2, resources, small_font, nullptr, layout.player_ally_rects,
+							  one_ally, pal);
+		renderer.submit();
+		const labrador::RenderFrameStats drawn_stats = renderer.frame_stats();
+		renderer.end_frame();
+		CHECK(drawn_stats.draw_calls > 0u);
+		CHECK(drawn_stats.primitive_triangles > 0u);
+	}
+}
+
+TEST_CASE("v5 multi-face card tab labels, hit-testing, and back-face projection")
+{
+	const auto [adv_f, adv_b] = game::card_face_tab_labels(rules::MultiFaceKind::adventure);
+	CHECK(std::string_view(adv_f) == "CREATURE");
+	CHECK(std::string_view(adv_b) == "ADVENTURE");
+	const auto [dfc_f, dfc_b] = game::card_face_tab_labels(rules::MultiFaceKind::transform_dfc);
+	CHECK(std::string_view(dfc_f) == "DAY");
+	CHECK(std::string_view(dfc_b) == "NIGHT");
+	const auto [mdfc_f, mdfc_b] = game::card_face_tab_labels(rules::MultiFaceKind::modal_dfc);
+	CHECK(std::string_view(mdfc_f) == "SPELL");
+	CHECK(std::string_view(mdfc_b) == "LAND");
+
+	const labrador::RectangleF tab = game::card_face_tab_rect(game::logical_height);
+	CHECK(tab.y >= 4.0f);
+	CHECK(tab.height >= game::min_touch_target_height);
+
+	bool back = false;
+	CHECK(game::hit_test_card_face_tab(labrador::Vector2F(tab.x + 8.0f, tab.y + 8.0f),
+									   game::logical_height, back));
+	CHECK_FALSE(back);
+	CHECK(game::hit_test_card_face_tab(labrador::Vector2F(tab.x + tab.width - 8.0f, tab.y + 8.0f),
+									   game::logical_height, back));
+	CHECK(back);
+	CHECK_FALSE(game::hit_test_card_face_tab(labrador::Vector2F(tab.x - 10.0f, tab.y + 8.0f),
+											 game::logical_height, back));
+
+	rules::CardDef dfc;
+	dfc.id = "test_dfc";
+	dfc.name = "Day Form";
+	dfc.type = rules::CardType::creature;
+	dfc.power = 2;
+	dfc.toughness = 2;
+	dfc.art = "day_art";
+	dfc.multi_face_kind = rules::MultiFaceKind::transform_dfc;
+	rules::CardFaceDef night;
+	night.name = "Night Form";
+	night.type = rules::CardType::creature;
+	night.power = 4;
+	night.toughness = 4;
+	night.art = "night_art";
+	night.keywords.add(rules::Keyword::trample);
+	dfc.back_face = night;
+
+	const rules::CardDef front_def = game::effective_display_card_def(dfc, false);
+	const rules::CardDef back_def = game::effective_display_card_def(dfc, true);
+	CHECK(front_def.name == "Day Form");
+	CHECK(front_def.power == 2);
+	CHECK(back_def.name == "Night Form");
+	CHECK(back_def.power == 4);
+	CHECK(back_def.toughness == 4);
+	CHECK(back_def.art == "night_art");
+	CHECK(back_def.keywords.has(rules::Keyword::trample));
+}
+
+TEST_CASE("v5 DuelModalHost picker payloads and CastChoice navigation")
+{
+	game::DuelModalHost host;
+	game::CastChoiceModalData cc;
+	cc.hand_index = 2;
+	cc.card_id = "kicker_spell";
+	cc.left_enabled = true;
+	cc.right_enabled = false;
+	auto& opened_cc = host.open_cast_choice(cc);
+	CHECK(host.top_kind() == game::DuelModalKind::cast_choice);
+	CHECK(opened_cc.cursor == 0);
+
+	const game::CastChoiceLayout cl = game::compute_cast_choice_layout(game::logical_height);
+	CHECK(game::handle_cast_choice_tap(
+			  cl, opened_cc, labrador::Vector2F(cl.left_btn.x + 8.0f, cl.left_btn.y + 8.0f)) ==
+		  game::CastChoiceAction::left);
+	CHECK(game::handle_cast_choice_tap(
+			  cl, opened_cc, labrador::Vector2F(cl.right_btn.x + 8.0f, cl.right_btn.y + 8.0f)) ==
+		  game::CastChoiceAction::none);
+
+	game::AltCostPickerModalData ac;
+	ac.kind = game::AltCostPickerKind::escape;
+	ac.required_count = 2;
+	ac.max_count = 2;
+	ac.candidate_ids = {10, 11, 12};
+	auto& opened_ac = host.open_alt_cost_picker(ac);
+	CHECK(host.top_kind() == game::DuelModalKind::alt_cost_picker);
+	CHECK_FALSE(game::alt_cost_selection_ready(opened_ac));
+	CHECK(game::toggle_alt_cost_selection(opened_ac, 10));
+	CHECK(game::toggle_alt_cost_selection(opened_ac, 11));
+	CHECK_FALSE(game::toggle_alt_cost_selection(opened_ac, 12)); // capped at max_count=2
+	CHECK(game::alt_cost_selection_ready(opened_ac));
+	CHECK(game::toggle_alt_cost_selection(opened_ac, 10)); // deselect
+	CHECK_FALSE(game::alt_cost_selection_ready(opened_ac));
+
+	game::LoyaltyPickerModalData lp;
+	lp.perm_id = 77;
+	lp.current_loyalty = 3;
+	lp.indices = {0, 1};
+	lp.enabled = {true, false};
+	host.open_loyalty_picker(lp);
+	CHECK(host.top_kind() == game::DuelModalKind::loyalty_picker);
+
+	game::AdventureExileModalData ae;
+	ae.exile_indices = {0};
+	ae.can_cast = {true};
+	host.open_adventure_exile(ae);
+	CHECK(host.top_kind() == game::DuelModalKind::adventure_exile);
+}
+
+TEST_CASE("v5 DuelFeedbackObserver emits transform flip and ally loyalty signals")
+{
+	rules::CardCatalog catalog;
+	rules::CardDef ally;
+	ally.id = "test_ally";
+	ally.name = "Test Ally";
+	ally.type = rules::CardType::ally;
+	ally.starting_loyalty = 3;
+	catalog.add(ally);
+
+	rules::MatchState m;
+	rules::Permanent p;
+	p.instance_id = 55;
+	p.card_id = "test_ally";
+	p.controller = 0;
+	p.loyalty_counters = 3;
+	m.battlefield.push_back(p);
+
+	game::DuelFeedbackObserver obs;
+	obs.reset(m, &catalog);
+
+	rules::MatchEvent tf;
+	tf.seq = m.next_event_seq++;
+	tf.kind = rules::MatchEventKind::permanent_transformed;
+	tf.perm_id = 88;
+	m.events.push_back(tf);
+
+	rules::MatchEvent lyl;
+	lyl.seq = m.next_event_seq++;
+	lyl.kind = rules::MatchEventKind::counter_changed;
+	lyl.perm_id = 55;
+	lyl.delta = -3;
+	m.events.push_back(lyl);
+
+	// Simulate ally leaving battlefield via SBA on same tick: known_ally_perm_ids_ preserves
+	// detection.
+	m.battlefield.clear();
+
+	const game::DuelFeedbackSignals sig = obs.consume(m, &catalog);
+	CHECK(sig.has_permanent_transformed);
+	CHECK(sig.trigger_flip_sfx);
+	REQUIRE(sig.transformed_perm_ids.size() == 1u);
+	CHECK(sig.transformed_perm_ids[0] == 88);
+	CHECK(sig.has_ally_loyalty_changed);
+	REQUIRE(sig.loyalty_changed_perm_ids.size() == 1u);
+	CHECK(sig.loyalty_changed_perm_ids[0] == 55);
+	CHECK(sig.recommended_hitstop_s >= 0.025f);
+}
+
+TEST_CASE("v5 DuelTargetFlow ally chip hit-testing and attacker targeting helper")
+{
+	rules::CardCatalog catalog;
+	rules::CardDef ally_def;
+	ally_def.id = "opp_ally";
+	ally_def.name = "Opp Ally";
+	ally_def.type = rules::CardType::ally;
+	ally_def.starting_loyalty = 4;
+	catalog.add(ally_def);
+
+	rules::CardDef bear_def;
+	bear_def.id = "my_bear";
+	bear_def.name = "My Bear";
+	bear_def.type = rules::CardType::creature;
+	bear_def.power = 2;
+	bear_def.toughness = 2;
+	catalog.add(bear_def);
+
+	rules::MatchState m;
+	rules::Permanent ally;
+	ally.instance_id = 201;
+	ally.card_id = "opp_ally";
+	ally.controller = 1;
+	ally.loyalty_counters = 4;
+	m.battlefield.push_back(ally);
+
+	rules::Permanent bear;
+	bear.instance_id = 101;
+	bear.card_id = "my_bear";
+	bear.controller = 0;
+	m.battlefield.push_back(bear);
+
+	const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
+	const std::array<int, 1> opp_allies = {201};
+	const labrador::Vector2F chip_center(layout.opp_ally_rects[0].x + 12.0f,
+										 layout.opp_ally_rects[0].y + 12.0f);
+
+	const std::vector<rules::Target> legal = {
+		rules::Target{rules::TargetKind::permanent, 201},
+	};
+	const auto hit = game::DuelTargetFlow::hit_test_legal_target(chip_center, layout, {}, {}, legal,
+																 0, m, catalog, opp_allies, {});
+	REQUIRE(hit.has_value());
+	CHECK(hit->kind == rules::TargetKind::permanent);
+	CHECK(hit->id == 201);
+
+	const auto atk_hit =
+		game::DuelTargetFlow::hit_test_opponent_ally(chip_center, layout, opp_allies);
+	REQUIRE(atk_hit.has_value());
+	CHECK(*atk_hit == 201);
+
+	std::vector<rules::AttackerTarget> targets;
+	CHECK(game::DuelTargetFlow::set_attacker_ally_target(m, catalog, 0, targets, 101, 201));
+	REQUIRE(targets.size() == 1u);
+	CHECK(targets[0].ally_perm_id == 201);
+	CHECK(game::DuelTargetFlow::set_attacker_ally_target(m, catalog, 0, targets, 101, 0));
+	CHECK(targets.empty());
+}
+
+TEST_CASE("v5 DuelViewModelBuilder projects allies, adventure exile, and escape eligibility")
+{
+	rules::CardCatalog catalog;
+
+	rules::CardDef ally_def;
+	ally_def.id = "plr_ally";
+	ally_def.name = "Hero Ally";
+	ally_def.type = rules::CardType::ally;
+	ally_def.color = rules::ManaColor::white;
+	ally_def.starting_loyalty = 3;
+	rules::LoyaltyAbilityDef plus1;
+	plus1.label = "+1: Gain 1 life";
+	plus1.loyalty_delta = 1;
+	rules::SpellEffect gain;
+	gain.kind = rules::EffectKind::gain_life;
+	gain.amount = 1;
+	plus1.effects.push_back(gain);
+	ally_def.loyalty_abilities.push_back(plus1);
+	catalog.add(ally_def);
+
+	rules::CardDef land_def;
+	land_def.id = "plains";
+	land_def.name = "Plains";
+	land_def.type = rules::CardType::land;
+	land_def.produces_colors.push_back(rules::ManaColor::white);
+	catalog.add(land_def);
+
+	rules::CardDef esc_def;
+	esc_def.id = "esc_bolt";
+	esc_def.name = "Escape Spark";
+	esc_def.type = rules::CardType::instant;
+	esc_def.cost.colored[rules::color_index(rules::ManaColor::white)] = 1;
+	esc_def.escape_cost = rules::ManaCost{};
+	esc_def.escape_cost->colored[rules::color_index(rules::ManaColor::white)] = 1;
+	esc_def.escape_exile_count = 1;
+	rules::SpellEffect dmg;
+	dmg.kind = rules::EffectKind::deal_damage;
+	dmg.amount = 2;
+	dmg.target = rules::EffectTarget::any;
+	esc_def.effects.push_back(dmg);
+	catalog.add(esc_def);
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.phase = rules::Phase::main_1;
+
+	rules::Permanent ally;
+	ally.instance_id = 1;
+	ally.card_id = "plr_ally";
+	ally.controller = 0;
+	ally.loyalty_counters = 3;
+	m.battlefield.push_back(ally);
+
+	rules::Permanent plains;
+	plains.instance_id = 2;
+	plains.card_id = "plains";
+	plains.controller = 0;
+	m.battlefield.push_back(plains);
+
+	m.players[0].adventure_exile.push_back("esc_bolt");
+	m.players[0].graveyard.push_back("esc_bolt");
+	m.players[0].graveyard_ids.push_back(10);
+	m.players[0].graveyard.push_back("plains");
+	m.players[0].graveyard_ids.push_back(11);
+
+	const game::PaletteColours pal;
+	game::DuelTargetFlow target_flow;
+	game::DuelModalHost modals;
+	game::DuelViewBuildInput in;
+	in.match = &m;
+	in.catalog = &catalog;
+	in.palette = &pal;
+	in.target_flow = &target_flow;
+	in.modals = &modals;
+	in.human_seat = 0;
+
+	game::DuelViewCache cache;
+	game::build_duel_view_cache(in, cache);
+
+	REQUIRE(cache.player_allies.size() == 1u);
+	CHECK(cache.player_allies[0].perm_id == 1);
+	CHECK(cache.player_allies[0].loyalty == 3);
+	CHECK(cache.player_allies[0].can_activate);
+	CHECK(cache.opp_allies.empty());
+	CHECK(cache.adventure_exile_count == 1u);
+	REQUIRE(cache.adventure_exile_cards.size() == 1u);
+	CHECK(cache.adventure_exile_cards[0] == "esc_bolt");
+	CHECK(cache.can_escape_from_gy);
+	REQUIRE(cache.player_gy_can_escape.size() == 2u);
+	CHECK(cache.player_gy_can_escape[0]);
+	CHECK_FALSE(cache.player_gy_can_escape[1]);
+}
+
+namespace
+{
+labrador::RectangleF inspector_rem_rect_for_test(float view_height)
+{
+	const float frame_y =
+		76.0f + std::floor(std::max(0.0f, view_height - game::logical_height) * 0.5f);
+	return labrador::RectangleF(214.0f, frame_y - 24.0f, 58.0f, 20.0f);
+}
+} // namespace
+
+TEST_CASE(
+	"fix-duel-core-ui: inspector face tab clears REM, ally summary clears LYL, hand label keeps "
+	"v5 badges")
+{
+	for (const float vh : {512.0f, 640.0f})
+	{
+		const labrador::RectangleF tab = game::card_face_tab_rect(vh);
+		const labrador::RectangleF rem = inspector_rem_rect_for_test(vh);
+		CHECK(tab.x >= 0.0f);
+		CHECK(tab.height >= game::min_touch_target_height);
+		CHECK_FALSE(tab.intersects(rem));
+		CHECK(tab.x + tab.width + 3.9f <= rem.x);
+	}
+
+	CHECK(game::card_inspector_summary_max_width(rules::CardType::ally) == doctest::Approx(148.0f));
+	CHECK(game::card_inspector_summary_max_width(rules::CardType::creature) ==
+		  doctest::Approx(148.0f));
+	CHECK(game::card_inspector_summary_max_width(rules::CardType::instant) ==
+		  doctest::Approx(232.0f));
+	// Summary text starts at frame.x + 12; the LYL box starts at frame.x + frame.width - 88.
+	CHECK(12.0f + game::card_inspector_summary_max_width(rules::CardType::ally) <= 256.0f - 88.0f);
+
+	rules::CardDef plain;
+	plain.id = "plain";
+	CHECK(game::hand_card_mechanic_label(plain).empty());
+
+	rules::CardDef adv_only = plain;
+	adv_only.multi_face_kind = rules::MultiFaceKind::adventure;
+	CHECK(game::hand_card_mechanic_label(adv_only) == "ADV");
+
+	rules::CardDef kick_only = plain;
+	kick_only.kicker_cost = rules::parse_mana_cost("1W");
+	CHECK(game::hand_card_mechanic_label(kick_only).rfind("KICK", 0) == 0u);
+
+	rules::CardDef adv_kick = kick_only;
+	adv_kick.multi_face_kind = rules::MultiFaceKind::adventure;
+	const std::string adv_kick_lbl = game::hand_card_mechanic_label(adv_kick);
+	CHECK(adv_kick_lbl.rfind("ADV", 0) == 0u);
+	CHECK(adv_kick_lbl.find("/K") != std::string::npos);
+
+	rules::CardDef multi = plain;
+	multi.multi_face_kind = rules::MultiFaceKind::modal_dfc;
+	multi.has_delve = true;
+	multi.has_convoke = true;
+	multi.escape_cost = rules::parse_mana_cost("1B");
+	multi.cycling_cost = rules::parse_mana_cost("2");
+	const std::string multi_lbl = game::hand_card_mechanic_label(multi);
+	CHECK(multi_lbl.rfind("MDFC", 0) == 0u);
+	CHECK(multi_lbl.find("DLV") != std::string::npos);
+	CHECK(multi_lbl.find("CNV") != std::string::npos);
+	CHECK(multi_lbl.find("/E") != std::string::npos);
+	CHECK(multi_lbl.find("/C") != std::string::npos);
+}
+
+TEST_CASE(
+	"fix-duel-core-ui: card filter exposes CardType::ally and keeps allies under type filters")
+{
+	const std::uint8_t ally_bit = game::card_type_filter_bit(rules::CardType::ally);
+	CHECK(ally_bit != 0u);
+	CHECK(ally_bit == static_cast<std::uint8_t>(game::CardTypeFilterBit::ally));
+	for (const rules::CardType t :
+		 {rules::CardType::creature, rules::CardType::instant, rules::CardType::sorcery,
+		  rules::CardType::artifact, rules::CardType::enchantment, rules::CardType::land})
+	{
+		CHECK((game::card_type_filter_bit(t) & ally_bit) == 0u);
+	}
+
+	rules::CardDef ally;
+	ally.id = "f_ally";
+	ally.type = rules::CardType::ally;
+	rules::CardDef bear;
+	bear.id = "f_bear";
+	bear.type = rules::CardType::creature;
+
+	game::CardFilterState only_ally;
+	only_ally.type_mask = ally_bit;
+	CHECK(game::card_matches_facets(ally, only_ally));
+	CHECK_FALSE(game::card_matches_facets(bear, only_ally));
+	CHECK(only_ally.active_count(game::OwnershipFilter::all, false) == 1);
+
+	game::CardFilterState only_creature;
+	only_creature.type_mask = static_cast<std::uint8_t>(game::CardTypeFilterBit::creature);
+	CHECK_FALSE(game::card_matches_facets(ally, only_creature));
+	CHECK(game::card_matches_facets(bear, only_creature));
+
+	game::CardFilterState both;
+	both.type_mask = static_cast<std::uint8_t>(only_creature.type_mask | ally_bit);
+	CHECK(game::card_matches_facets(ally, both));
+	CHECK(game::card_matches_facets(bear, both));
+}
+
+TEST_CASE(
+	"fix-duel-core-ui: ally chips never overlap 4-6 colour land badges or the dual total chip")
+{
+	using rules::ManaColor;
+	rules::CardCatalog catalog;
+	const std::array<ManaColor, 5> colors = {ManaColor::white, ManaColor::blue, ManaColor::black,
+											 ManaColor::red, ManaColor::green};
+	const std::array<const char*, 5> land_ids = {"w_land", "u_land", "b_land", "r_land", "g_land"};
+	for (std::size_t i = 0; i < colors.size(); ++i)
+	{
+		catalog.add(make_tf_land(land_ids[i], land_ids[i], colors[i]));
+	}
+	rules::MatchState match = make_tf_match();
+	for (int controller = 0; controller < 2; ++controller)
+	{
+		for (const char* id : land_ids)
+		{
+			add_tf_perm(match, controller, id);
+		}
+	}
+
+	for (const float vh : {512.0f, 560.0f, 640.0f})
+	{
+		for (const bool mirrored : {false, true})
+		{
+			const game::DuelLayoutRects layout =
+				game::compute_duel_layout_rects(vh, 0.0f, 0.0f, mirrored);
+
+			// Synthetic worst cases: 4, 5, and 6 badge strips (opp and player).
+			for (std::size_t n = 4; n <= 6; ++n)
+			{
+				const float fn = static_cast<float>(n);
+				const float opp_w = (n >= 6u) ? 20.0f : 24.0f;
+				for (std::size_t i = 0; i < n; ++i)
+				{
+					const labrador::RectangleF badge = game::mirror_rect_x(
+						labrador::RectangleF(156.0f + static_cast<float>(i) * (opp_w + 1.0f),
+											 layout.opp_land_y, opp_w, 20.0f),
+						mirrored);
+					for (const auto& chip : layout.opp_ally_rects)
+					{
+						CHECK_FALSE(chip.intersects(badge));
+					}
+				}
+				const float plr_w = (n >= 5u) ? 24.0f : 32.0f;
+				for (std::size_t i = 0; i < n; ++i)
+				{
+					const labrador::RectangleF badge = game::mirror_rect_x(
+						labrador::RectangleF(6.0f + static_cast<float>(i) * (plr_w + 4.0f),
+											 layout.player_land_y, plr_w, 26.0f),
+						mirrored);
+					for (const auto& chip : layout.player_ally_rects)
+					{
+						CHECK_FALSE(chip.intersects(badge));
+					}
+				}
+				const float badge_right = 6.0f + fn * plr_w + (fn - 1.0f) * 4.0f;
+				const labrador::RectangleF total_chip = game::mirror_rect_x(
+					labrador::RectangleF(badge_right + 3.0f, layout.player_land_y + 3.0f, 24.0f,
+										 20.0f),
+					mirrored);
+				for (const auto& chip : layout.player_ally_rects)
+				{
+					CHECK_FALSE(chip.intersects(total_chip));
+				}
+			}
+
+			// Real badges computed by the HUD for a 5-colour board.
+			for (int controller = 0; controller < 2; ++controller)
+			{
+				const auto badges =
+					game::compute_duel_land_badges(match, catalog, controller, 0, layout);
+				CHECK(badges.size() == 5u);
+				const auto& chips =
+					(controller == 0) ? layout.player_ally_rects : layout.opp_ally_rects;
+				for (const game::DuelLandBadge& badge : badges)
+				{
+					for (const auto& chip : chips)
+					{
+						CHECK_FALSE(chip.intersects(badge.rect));
+					}
+				}
+			}
+
+			// Opp chips also stay clear of every other opp-bar control.
+			for (const auto& chip : layout.opp_ally_rects)
+			{
+				for (const labrador::RectangleF& other :
+					 {layout.opp_life_rect, layout.opp_gy_btn_rect, layout.opp_exile_rect,
+					  layout.opp_portrait_rect, layout.opp_name_rect, layout.modifier_badge_rect,
+					  layout.help_btn_rect, layout.log_btn_rect, layout.menu_btn_rect,
+					  game::duel_opp_sup_rect(layout, false),
+					  game::duel_opp_sup_rect(layout, true)})
+				{
+					CHECK_FALSE(chip.intersects(other));
+				}
+			}
+			// Player chips stay clear of land bar, player bar, and the banner-strip undo slot.
+			for (const auto& chip : layout.player_ally_rects)
+			{
+				CHECK_FALSE(chip.intersects(layout.player_land_bar));
+				CHECK_FALSE(chip.intersects(layout.player_bar));
+				CHECK_FALSE(chip.intersects(layout.undo_tap_rect));
+				CHECK_FALSE(chip.intersects(layout.hand_area));
+			}
+		}
+	}
+}
+
+TEST_CASE("fix-duel-core-ui: cast-choice cost label is readable on an active accent button and "
+		  "opp top bar draws compact counts with allies")
+{
+	labrador::RenderResources resources;
+	labrador::Renderer renderer;
+	labrador::FontHandle mono_font;
+	labrador::FontHandle small_font;
+	if (!try_init_null_renderer(renderer, resources, mono_font, small_font))
+	{
+		return;
+	}
+	const game::PaletteColours pal;
+	CHECK_FALSE(same_colour(game::contrasting_ink(pal.accent), pal.accent));
+
+	game::CastChoiceModalData st;
+	st.left_label = "CREATURE";
+	st.left_cost_label = "2W";
+	st.right_label = "ADVENTURE";
+	st.right_cost_label = "1W";
+	st.left_enabled = true;
+	st.right_enabled = true;
+	st.cursor = 0;
+	renderer.begin_frame();
+	renderer.set_view_count(1);
+	labrador::DrawList list = renderer.view(0);
+	game::draw_cast_choice_overlay(list, resources, mono_font, small_font, pal, st,
+								   game::logical_height, 0.0f, 0.0f, 1.0f, 0.0f);
+	renderer.submit();
+	CHECK(renderer.frame_stats().draw_calls > 0u);
+	renderer.end_frame();
+
+	const game::DuelLayoutRects layout = game::compute_duel_layout_rects(game::logical_height);
+	game::DuelHudTopBarModel top;
+	top.opponent_name = "Rival";
+	top.opponent_hand_count = 7;
+	top.opponent_library_count = 33;
+	top.opponent_ally_count = 2;
+	renderer.begin_frame();
+	renderer.set_view_count(1);
+	labrador::DrawList list2 = renderer.view(0);
+	game::draw_duel_top_bar(list2, resources, mono_font, small_font, nullptr, layout, pal, top);
+	renderer.submit();
+	CHECK(renderer.frame_stats().draw_calls > 0u);
+	renderer.end_frame();
+}
+
+TEST_CASE("fix-duel-core-ui: resolve_target_tap hit-tests ally chips (both handedness)")
+{
+	rules::CardCatalog catalog;
+	catalog.add(make_tf_land("t_mountain", "Mountain", rules::ManaColor::red));
+	rules::CardDef bolt;
+	bolt.id = "t_bolt";
+	bolt.name = "Test Bolt";
+	bolt.cost = rules::parse_mana_cost("R");
+	bolt.type = rules::CardType::instant;
+	rules::SpellEffect dmg;
+	dmg.kind = rules::EffectKind::deal_damage;
+	dmg.amount = 3;
+	dmg.target = rules::EffectTarget::any;
+	bolt.effects = {dmg};
+	catalog.add(bolt);
+	rules::CardDef ally_def;
+	ally_def.id = "t_chip_ally";
+	ally_def.name = "Chip Ally";
+	ally_def.type = rules::CardType::ally;
+	ally_def.starting_loyalty = 4;
+	catalog.add(ally_def);
+
+	for (const bool mirrored : {false, true})
+	{
+		rules::MatchState match = make_tf_match();
+		add_tf_perm(match, 0, "t_mountain");
+		match.players[0].hand = {"t_bolt"};
+		const int ally_id = add_tf_perm(match, 1, "t_chip_ally");
+		for (rules::Permanent& perm : match.battlefield)
+		{
+			if (perm.instance_id == ally_id)
+			{
+				perm.loyalty_counters = 4;
+			}
+		}
+
+		const game::DuelLayoutRects layout =
+			game::compute_duel_layout_rects(game::logical_height, 0.0f, 0.0f, mirrored);
+		const auto center_of = [](const labrador::RectangleF& r)
+		{ return labrador::Vector2F(r.x + r.width * 0.5f, r.y + r.height * 0.5f); };
+
+		{
+			// Empty second chip slot: a tap there is not an ally hit and cancels targeting.
+			game::DuelTargetFlow flow;
+			REQUIRE(flow.begin_cast_from_hand(match, catalog, 0, 0).status ==
+					game::TargetFlowStatus::advanced);
+			const auto res = flow.resolve_target_tap(
+				match, catalog, 0, center_of(layout.opp_ally_rects[1]), layout, {}, {});
+			CHECK(res.status == game::TargetFlowStatus::cancelled);
+		}
+		{
+			game::DuelTargetFlow flow;
+			REQUIRE(flow.begin_cast_from_hand(match, catalog, 0, 0).status ==
+					game::TargetFlowStatus::advanced);
+			const auto res = flow.resolve_target_tap(
+				match, catalog, 0, center_of(layout.opp_ally_rects[0]), layout, {}, {});
+			CHECK(res.status == game::TargetFlowStatus::committed_spell);
+			REQUIRE(match.stack.size() == 1u);
+			CHECK(match.stack.front().target ==
+				  (rules::Target{rules::TargetKind::permanent, ally_id}));
+			match.stack.clear();
+		}
+	}
+}
+
+TEST_CASE("fix-duel-core-ui: view cache hash covers v5 fields; transformed DFC support rows use "
+		  "the back face")
+{
+	rules::CardCatalog catalog;
+	catalog.add(make_tf_land("t_plains", "Plains", rules::ManaColor::white));
+	rules::CardDef dfc;
+	dfc.id = "t_dfc";
+	dfc.name = "Day Form";
+	dfc.type = rules::CardType::creature;
+	dfc.multi_face_kind = rules::MultiFaceKind::transform_dfc;
+	rules::CardFaceDef night;
+	night.name = "Night Relic";
+	night.type = rules::CardType::artifact;
+	rules::ActivatedAbilityDef zap;
+	zap.label = "ZAP";
+	rules::SpellEffect gain;
+	gain.kind = rules::EffectKind::gain_life;
+	gain.amount = 1;
+	zap.effects = {gain};
+	night.activated_abilities = {zap};
+	dfc.back_face = night;
+	catalog.add(dfc);
+
+	rules::MatchState m = make_tf_match();
+	const int dfc_id = add_tf_perm(m, 0, "t_dfc");
+	for (rules::Permanent& perm : m.battlefield)
+	{
+		perm.summoning_sick = false;
+	}
+
+	const game::PaletteColours pal;
+	game::DuelTargetFlow flow;
+	game::DuelModalHost modals;
+	game::DuelViewBuildInput in;
+	in.match = &m;
+	in.catalog = &catalog;
+	in.palette = &pal;
+	in.target_flow = &flow;
+	in.modals = &modals;
+	in.human_seat = 0;
+
+	{
+		game::DuelViewCache cache;
+		game::build_duel_view_cache(in, cache);
+		CHECK(cache.player_support_count == 0);
+	}
+
+	for (rules::Permanent& perm : m.battlefield)
+	{
+		if (perm.instance_id == dfc_id)
+		{
+			perm.transformed = true;
+		}
+	}
+	{
+		game::DuelViewCache cache;
+		game::build_duel_view_cache(in, cache);
+		REQUIRE(cache.player_support_count == 1);
+		REQUIRE(cache.player_support_rows.size() == 1u);
+		CHECK(cache.player_support_rows[0].tag == "ART");
+		CHECK(cache.player_support_rows[0].can_activate);
+	}
+
+	// Hash sensitivity: every v5 field flips compute_duel_view_cache_hash().
+	rules::StackItem item;
+	item.stack_id = 1;
+	item.card_id = "t_dfc";
+	m.stack.push_back(item);
+	const std::uint64_t base = game::compute_duel_view_cache_hash(in);
+	CHECK(base == game::compute_duel_view_cache_hash(in));
+
+	const auto expect_change = [&](const char* label, auto&& mutate, auto&& revert)
+	{
+		mutate();
+		CHECK_MESSAGE(game::compute_duel_view_cache_hash(in) != base, label);
+		revert();
+		CHECK_MESSAGE(game::compute_duel_view_cache_hash(in) == base, label);
+	};
+	rules::Permanent& p0 = m.battlefield.front();
+	rules::StackItem& s0 = m.stack.front();
+	expect_change(
+		"perm.activated_mask_this_turn", [&] { p0.activated_mask_this_turn = 1u; },
+		[&] { p0.activated_mask_this_turn = 0u; });
+	expect_change(
+		"perm.saga_final_chapter_queued", [&] { p0.saga_final_chapter_queued = true; },
+		[&] { p0.saga_final_chapter_queued = false; });
+	expect_change(
+		"perm.dealt_deathtouch_damage", [&] { p0.dealt_deathtouch_damage = true; },
+		[&] { p0.dealt_deathtouch_damage = false; });
+	expect_change(
+		"perm.sacrifice_at_end_step", [&] { p0.sacrifice_at_end_step = true; },
+		[&] { p0.sacrifice_at_end_step = false; });
+	expect_change(
+		"stack.was_kicked", [&] { s0.was_kicked = true; }, [&] { s0.was_kicked = false; });
+	expect_change(
+		"stack.from_escape", [&] { s0.from_escape = true; }, [&] { s0.from_escape = false; });
+	expect_change(
+		"stack.cast_back_face", [&] { s0.cast_back_face = true; },
+		[&] { s0.cast_back_face = false; });
+	expect_change(
+		"stack.is_loyalty_ability", [&] { s0.is_loyalty_ability = true; },
+		[&] { s0.is_loyalty_ability = false; });
+	expect_change(
+		"stack.source_transformed", [&] { s0.source_transformed = true; },
+		[&] { s0.source_transformed = false; });
+	expect_change(
+		"stack.ability_index", [&] { s0.ability_index = 2; }, [&] { s0.ability_index = -1; });
+	expect_change(
+		"combat.attackers_declared", [&] { m.combat.attackers_declared = true; },
+		[&] { m.combat.attackers_declared = false; });
+	expect_change(
+		"combat.blockers_declared", [&] { m.combat.blockers_declared = true; },
+		[&] { m.combat.blockers_declared = false; });
+	expect_change(
+		"combat.dealt_first_strike", [&] { m.combat.dealt_first_strike.push_back(5); },
+		[&] { m.combat.dealt_first_strike.clear(); });
+	expect_change(
+		"config.max_ally_slots", [&] { m.config.max_ally_slots = 1; },
+		[&] { m.config.max_ally_slots = rules::default_max_ally_slots; });
+	expect_change(
+		"player.adventure_exile", [&] { m.players[0].adventure_exile.push_back("x"); },
+		[&] { m.players[0].adventure_exile.clear(); });
+	expect_change(
+		"player.lost_by_empty_draw", [&] { m.players[1].lost_by_empty_draw = true; },
+		[&] { m.players[1].lost_by_empty_draw = false; });
+}
+
+TEST_CASE("fix-duel-core-ui: feedback observer ignores non-loyalty counters on allies and handles "
+		  "same-tick enter/loyalty/SBA")
+{
+	rules::CardCatalog catalog;
+	rules::CardDef ally;
+	ally.id = "test_ally";
+	ally.name = "Test Ally";
+	ally.type = rules::CardType::ally;
+	ally.starting_loyalty = 3;
+	catalog.add(ally);
+
+	const auto push_counter = [](rules::MatchState& m, int perm_id, int delta)
+	{
+		rules::MatchEvent ev;
+		ev.seq = m.next_event_seq++;
+		ev.kind = rules::MatchEventKind::counter_changed;
+		ev.perm_id = perm_id;
+		ev.delta = delta;
+		m.events.push_back(ev);
+	};
+
+	SUBCASE("+1/+1, shield, and stun counters on an ally are not loyalty signals")
+	{
+		rules::MatchState m;
+		rules::Permanent p;
+		p.instance_id = 55;
+		p.card_id = "test_ally";
+		p.controller = 0;
+		p.loyalty_counters = 3;
+		m.battlefield.push_back(p);
+		game::DuelFeedbackObserver obs;
+		obs.reset(m, &catalog);
+
+		m.battlefield.front().plus_one_counters = 1;
+		push_counter(m, 55, +1);
+		m.battlefield.front().shield_counters = 2;
+		push_counter(m, 55, +2);
+		const game::DuelFeedbackSignals sig = obs.consume(m, &catalog);
+		CHECK_FALSE(sig.has_ally_loyalty_changed);
+		CHECK(sig.loyalty_changed_perm_ids.empty());
+		CHECK(sig.new_events.size() == 2u);
+	}
+
+	SUBCASE("a real loyalty change is flagged, even next to an unrelated counter event")
+	{
+		rules::MatchState m;
+		rules::Permanent p;
+		p.instance_id = 55;
+		p.card_id = "test_ally";
+		p.controller = 0;
+		p.loyalty_counters = 3;
+		m.battlefield.push_back(p);
+		game::DuelFeedbackObserver obs;
+		obs.reset(m, &catalog);
+
+		m.battlefield.front().loyalty_counters = 4;
+		m.battlefield.front().plus_one_counters = 1;
+		push_counter(m, 55, +1); // loyalty +1 (budget consumed)
+		push_counter(m, 55, +1); // +1/+1 counter with no loyalty budget left
+		const game::DuelFeedbackSignals sig = obs.consume(m, &catalog);
+		CHECK(sig.has_ally_loyalty_changed);
+		REQUIRE(sig.loyalty_changed_perm_ids.size() == 1u);
+		CHECK(sig.loyalty_changed_perm_ids[0] == 55);
+
+		// Snapshot refreshed: a later +1/+1 counter alone is not a loyalty signal.
+		m.battlefield.front().plus_one_counters = 2;
+		push_counter(m, 55, +1);
+		const game::DuelFeedbackSignals later = obs.consume(m, &catalog);
+		CHECK_FALSE(later.has_ally_loyalty_changed);
+	}
+
+	SUBCASE("ally that enters, changes loyalty, and dies to SBA within one tick still signals")
+	{
+		rules::MatchState m;
+		game::DuelFeedbackObserver obs;
+		obs.reset(m, &catalog);
+
+		rules::MatchEvent enter;
+		enter.seq = m.next_event_seq++;
+		enter.kind = rules::MatchEventKind::zone_changed;
+		enter.perm_id = 90;
+		enter.card_id = "test_ally";
+		enter.from_zone = rules::MatchZone::stack;
+		enter.to_zone = rules::MatchZone::battlefield;
+		m.events.push_back(enter);
+		push_counter(m, 90, -3);
+		// Ally already gone (SBA) by the time the UI consumes events; no battlefield entry.
+		const game::DuelFeedbackSignals sig = obs.consume(m, &catalog);
+		CHECK(sig.has_ally_loyalty_changed);
+		REQUIRE(sig.loyalty_changed_perm_ids.size() == 1u);
+		CHECK(sig.loyalty_changed_perm_ids[0] == 90);
+		CHECK(sig.new_events.size() == 2u);
+	}
+
+	SUBCASE("counter events on non-ally permanents never signal loyalty")
+	{
+		rules::CardDef bear;
+		bear.id = "test_bear";
+		bear.type = rules::CardType::creature;
+		catalog.add(bear);
+		rules::MatchState m;
+		rules::Permanent p;
+		p.instance_id = 70;
+		p.card_id = "test_bear";
+		p.controller = 0;
+		m.battlefield.push_back(p);
+		game::DuelFeedbackObserver obs;
+		obs.reset(m, &catalog);
+		push_counter(m, 70, +1);
+		CHECK_FALSE(obs.consume(m, &catalog).has_ally_loyalty_changed);
+	}
+}
+
+TEST_CASE("fix-duel-core-ui: post_duel_routing spire, limited, cup modifier merge, and progression "
+		  "toast")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+
+	SUBCASE("apply_spire_post_duel: no active node is a no-op")
+	{
+		world::SpireRunState run;
+		run.active_node_index = -1;
+		const game::SpirePostDuelOutcome out = game::apply_spire_post_duel(run, pack, true, 20);
+		CHECK_FALSE(out.updated);
+		CHECK_FALSE(out.run_finished);
+		CHECK(out.primary_toast.text.empty());
+	}
+
+	const auto make_run = [](world::SpireNodeKind kind)
+	{
+		world::SpireRunState run;
+		run.seed = 7u;
+		run.max_hp = 20;
+		run.player_hp = 20;
+		world::SpireNodeDef node;
+		node.kind = kind;
+		run.nodes.push_back(node);
+		run.active_node_index = 0;
+		return run;
+	};
+
+	SUBCASE("apply_spire_post_duel: battle win keeps the run alive and offers rewards")
+	{
+		world::SpireRunState run = make_run(world::SpireNodeKind::battle);
+		const game::SpirePostDuelOutcome out = game::apply_spire_post_duel(run, pack, true, 13);
+		CHECK(out.updated);
+		CHECK_FALSE(out.run_finished);
+		CHECK(out.primary_toast.text == "Floor cleared! Pick a reward.");
+		CHECK(out.primary_toast.is_positive);
+		CHECK(run.player_hp == 13);
+		CHECK(run.spire_gold > 60);
+	}
+
+	SUBCASE("apply_spire_post_duel: loss ends the run")
+	{
+		world::SpireRunState run = make_run(world::SpireNodeKind::battle);
+		const game::SpirePostDuelOutcome out = game::apply_spire_post_duel(run, pack, false, 0);
+		CHECK(out.updated);
+		CHECK(out.run_finished);
+		CHECK_FALSE(out.run_won);
+		CHECK(out.primary_toast.text == "Spire run ended.");
+		CHECK_FALSE(out.primary_toast.is_positive);
+		CHECK(out.primary_toast.urgent);
+	}
+
+	SUBCASE("apply_spire_post_duel: boss win clears the spire")
+	{
+		world::SpireRunState run = make_run(world::SpireNodeKind::boss);
+		const game::SpirePostDuelOutcome out = game::apply_spire_post_duel(run, pack, true, 9);
+		CHECK(out.updated);
+		CHECK(out.run_finished);
+		CHECK(out.run_won);
+		CHECK(out.primary_toast.text == "SPIRE CLEARED!");
+		CHECK(out.primary_toast.urgent);
+	}
+
+	const auto make_limited = [&pack](int current_round, int wins)
+	{
+		world::LimitedRunState run;
+		run.stage = world::LimitedStage::gauntlet;
+		run.rounds.resize(3);
+		for (world::LimitedMatchup& matchup : run.rounds)
+		{
+			matchup.reward_currency = 50;
+		}
+		run.current_round = current_round;
+		run.wins = wins;
+		(void)pack;
+		return run;
+	};
+
+	SUBCASE("apply_limited_post_duel: win, loss, and draw keep the gauntlet going")
+	{
+		{
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::LimitedRunState run = make_limited(0, 0);
+			const int before = save.currency;
+			const game::LimitedPostDuelOutcome out =
+				game::apply_limited_post_duel(save, pack, run, 1, {});
+			CHECK(out.return_to_limited);
+			CHECK_FALSE(out.clear_resume);
+			CHECK_FALSE(out.play_trophy_fanfare);
+			CHECK(out.reward.currency_earned == 50);
+			CHECK(save.currency == before + 50);
+			CHECK(out.primary_toast.text == "Won R1! +50");
+			CHECK(run.current_round == 1);
+		}
+		{
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::LimitedRunState run = make_limited(1, 1);
+			const game::LimitedPostDuelOutcome out =
+				game::apply_limited_post_duel(save, pack, run, -1, {});
+			CHECK(out.return_to_limited);
+			CHECK_FALSE(out.primary_toast.is_positive);
+			CHECK(out.primary_toast.text == "Lost R2. Next round ready!");
+			CHECK(run.losses == 1);
+		}
+		{
+			world::CampaignSave save =
+				world::make_new_game_save(pack, pack.starter_deck_ids.front());
+			world::LimitedRunState run = make_limited(0, 0);
+			const game::LimitedPostDuelOutcome out =
+				game::apply_limited_post_duel(save, pack, run, 0, {});
+			CHECK(out.return_to_limited);
+			CHECK(out.primary_toast.text == "Draw! Replay this round.");
+			CHECK(run.current_round == 0);
+		}
+	}
+
+	SUBCASE("apply_limited_post_duel: clean sweep awards the trophy and clears resume")
+	{
+		world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+		world::LimitedRunState run = make_limited(2, 2);
+		const game::LimitedPostDuelOutcome out =
+			game::apply_limited_post_duel(save, pack, run, 1, {});
+		CHECK(out.clear_resume);
+		CHECK_FALSE(out.return_to_limited);
+		CHECK(out.play_trophy_fanfare);
+		CHECK(out.round_summary.run_won_now);
+		CHECK(out.primary_toast.text.rfind("3-0 TROPHY! +", 0) == 0u);
+		CHECK(out.primary_toast.urgent);
+	}
+
+	SUBCASE("apply_limited_post_duel: finished/non-gauntlet runs are ignored")
+	{
+		world::CampaignSave save = world::make_new_game_save(pack, pack.starter_deck_ids.front());
+		world::LimitedRunState run = make_limited(0, 0);
+		run.stage = world::LimitedStage::deck_building;
+		const int before = save.currency;
+		const game::LimitedPostDuelOutcome out =
+			game::apply_limited_post_duel(save, pack, run, 1, {});
+		CHECK(save.currency == before);
+		CHECK(out.reward.currency_earned == 0);
+	}
+
+	SUBCASE("merge_cup_modifiers folds legacy and locked modifiers into the flag set")
+	{
+		rules::ModifierFlags base;
+		const rules::ModifierFlags merged =
+			game::merge_cup_modifiers(base, rules::DuelModifier::none, {});
+		CHECK(merged.empty());
+	}
+
+	SUBCASE("format_post_duel_progression_toast prefers achievements and appends bounty/quest")
+	{
+		world::PostDuelProgressionResult none;
+		const game::PostDuelToast empty = game::format_post_duel_progression_toast(pack, none);
+		CHECK(empty.text.empty());
+		CHECK(empty.is_positive);
+
+		world::PostDuelProgressionResult bounty;
+		bounty.bounties.completed_count = 1;
+		bounty.bounties.total_reward_currency = 25;
+		const game::PostDuelToast b = game::format_post_duel_progression_toast(pack, bounty);
+		CHECK(b.text == "Bounty ready! Claim at Bounty Board (+25)");
+		CHECK(b.duration == doctest::Approx(3.4f));
+	}
 }

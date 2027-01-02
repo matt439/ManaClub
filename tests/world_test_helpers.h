@@ -56,7 +56,7 @@ inline world::PackData make_valid_pack()
 	pack.currency_name = "Tokens";
 	pack.min_deck_size = 4;
 	pack.max_copies_per_card = 2;
-	pack.palette = {"Unit 256", 256, "111111", "222222", "333333", "444444", "ffffff"};
+	pack.palette = {"Unit 256", 256, "111111", "222222", "333333", "444444", "ffffff", {}};
 
 	rules::CardDef land;
 	land.id = "land_r";
@@ -103,7 +103,7 @@ inline world::PackData make_progression_pack()
 	pack.currency_name = "Coins";
 	pack.min_deck_size = 4;
 	pack.max_copies_per_card = 2;
-	pack.palette = {"Prog 256", 256, "111111", "222222", "333333", "444444", "ffffff"};
+	pack.palette = {"Prog 256", 256, "111111", "222222", "333333", "444444", "ffffff", {}};
 	pack.duplicate_refund = {10, 25, 50};
 
 	rules::CardDef land;
@@ -232,7 +232,7 @@ inline world::PackData make_wave2_pack()
 	pack.schema_version = 1;
 	pack.min_deck_size = 12;
 	pack.max_copies_per_card = 4;
-	pack.palette = {"Test", 16, "000000", "111111", "222222", "333333", "FFFFFF"};
+	pack.palette = {"Test", 16, "000000", "111111", "222222", "333333", "FFFFFF", {}};
 
 	auto add_land = [&](const char* id, const char* name, rules::ManaColor c)
 	{

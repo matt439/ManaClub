@@ -391,6 +391,76 @@ namespace
 		}
 	}
 
+	void write_size_t_array(labrador::JsonWriter& w, std::string_view k,
+							const std::vector<std::size_t>& items)
+	{
+		w.key(k);
+		w.begin_array();
+		for (const std::size_t item : items)
+		{
+			w.uinteger(static_cast<std::uint64_t>(item));
+		}
+		w.end_array();
+	}
+
+	void read_size_t_array(const labrador::JsonValue& n, const char* k,
+						   std::vector<std::size_t>& out, int)
+	{
+		const labrador::JsonValue arr = n.array(k);
+		require_element_limit(arr, arr.size(), k_max_array_items, k);
+		out.clear();
+		out.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			const std::uint64_t val = arr.at(i).as_uinteger64();
+			if (val > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
+			{
+				throw std::runtime_error(arr.at(i).where() + " (" + std::string(k) + "): value " +
+										 std::to_string(val) + " exceeds size_t range.");
+			}
+			out.push_back(static_cast<std::size_t>(val));
+		}
+	}
+
+	struct AttackerTargetSchema
+	{
+		static constexpr auto fields = std::make_tuple(
+			Field<rules::AttackerTarget, &rules::AttackerTarget::attacker_id, 5>{"attacker_id"},
+			Field<rules::AttackerTarget, &rules::AttackerTarget::ally_perm_id, 5>{"ally_perm_id"});
+	};
+
+	void write_attacker_ally_targets(labrador::JsonWriter& w, std::string_view k,
+									 const std::vector<rules::AttackerTarget>& targets)
+	{
+		w.key(k);
+		w.begin_array();
+		for (const rules::AttackerTarget& entry : targets)
+		{
+			w.begin_object();
+			write_fields<AttackerTargetSchema>(w, entry, current_resume_schema_version);
+			w.end_object();
+		}
+		w.end_array();
+	}
+
+	void read_attacker_ally_targets(const labrador::JsonValue& n, const char* k,
+									std::vector<rules::AttackerTarget>& out, int version)
+	{
+		const labrador::JsonValue arr = n.array(k);
+		require_element_limit(arr, arr.size(), k_max_array_items, k);
+		out.clear();
+		out.reserve(arr.size());
+		for (std::size_t i = 0; i < arr.size(); ++i)
+		{
+			const labrador::JsonValue node = arr.at(i);
+			reject_unknown_keys_for_version<5, current_resume_schema_version, AttackerTargetSchema>(
+				node, version);
+			rules::AttackerTarget entry;
+			read_fields<AttackerTargetSchema>(node, entry, version);
+			out.push_back(entry);
+		}
+	}
+
 	struct StackItemSchema
 	{
 		static constexpr auto fields = std::make_tuple(
@@ -422,7 +492,17 @@ namespace
 			Field<rules::StackItem, &rules::StackItem::is_emblem_source, 4>{
 				"is_emblem_source", FieldPresence::optional_omit_default},
 			Field<rules::StackItem, &rules::StackItem::source_label, 4>{
-				"source_label", FieldPresence::optional_omit_default});
+				"source_label", FieldPresence::optional_omit_default},
+			Field<rules::StackItem, &rules::StackItem::was_kicked, 5>{
+				"was_kicked", FieldPresence::optional_omit_default},
+			Field<rules::StackItem, &rules::StackItem::from_escape, 5>{
+				"from_escape", FieldPresence::optional_omit_default},
+			Field<rules::StackItem, &rules::StackItem::cast_back_face, 5>{
+				"cast_back_face", FieldPresence::optional_omit_default},
+			Field<rules::StackItem, &rules::StackItem::is_loyalty_ability, 5>{
+				"is_loyalty_ability", FieldPresence::optional_omit_default},
+			Field<rules::StackItem, &rules::StackItem::source_transformed, 5>{
+				"source_transformed", FieldPresence::optional_omit_default});
 	};
 
 	struct PendingTriggerSchema
@@ -478,7 +558,9 @@ namespace
 			Field<rules::PendingScry, &rules::PendingScry::deferred_spell_controller, 4>{
 				"deferred_spell_controller", FieldPresence::optional_omit_default},
 			Field<rules::PendingScry, &rules::PendingScry::deferred_spell_from_flashback, 4>{
-				"deferred_spell_from_flashback", FieldPresence::optional_omit_default});
+				"deferred_spell_from_flashback", FieldPresence::optional_omit_default},
+			Field<rules::PendingScry, &rules::PendingScry::deferred_spell_cast_back_face, 5>{
+				"deferred_spell_cast_back_face", FieldPresence::optional_omit_default});
 	};
 
 	struct PendingDiscardSchema
@@ -511,7 +593,9 @@ namespace
 			Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_controller, 4>{
 				"deferred_spell_controller", FieldPresence::optional_omit_default},
 			Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_from_flashback, 4>{
-				"deferred_spell_from_flashback", FieldPresence::optional_omit_default});
+				"deferred_spell_from_flashback", FieldPresence::optional_omit_default},
+			Field<rules::PendingDiscard, &rules::PendingDiscard::deferred_spell_cast_back_face, 5>{
+				"deferred_spell_cast_back_face", FieldPresence::optional_omit_default});
 	};
 
 	struct PendingSacrificeSchema
@@ -544,7 +628,9 @@ namespace
 			Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_controller, 4>{
 				"deferred_spell_controller", FieldPresence::optional_omit_default},
 			Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_from_flashback,
-				  4>{"deferred_spell_from_flashback", FieldPresence::optional_omit_default});
+				  4>{"deferred_spell_from_flashback", FieldPresence::optional_omit_default},
+			Field<rules::PendingSacrifice, &rules::PendingSacrifice::deferred_spell_cast_back_face,
+				  5>{"deferred_spell_cast_back_face", FieldPresence::optional_omit_default});
 	};
 
 	struct PendingLandFetchSchema
@@ -578,7 +664,9 @@ namespace
 			Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_controller, 4>{
 				"deferred_spell_controller", FieldPresence::optional_omit_default},
 			Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_from_flashback,
-				  4>{"deferred_spell_from_flashback", FieldPresence::optional_omit_default});
+				  4>{"deferred_spell_from_flashback", FieldPresence::optional_omit_default},
+			Field<rules::PendingLandFetch, &rules::PendingLandFetch::deferred_spell_cast_back_face,
+				  5>{"deferred_spell_cast_back_face", FieldPresence::optional_omit_default});
 	};
 
 	struct BlockAssignmentSchema
@@ -618,7 +706,10 @@ namespace
 			Field<rules::CombatState, &rules::CombatState::unordered_attackers, 3>{
 				"unordered_attackers", FieldPresence::optional_omit_default},
 			Field<rules::CombatState, &rules::CombatState::prevent_combat_damage, 4>{
-				"prevent_combat_damage", FieldPresence::optional_omit_default});
+				"prevent_combat_damage", FieldPresence::optional_omit_default},
+			Field<rules::CombatState, &rules::CombatState::attacker_ally_targets, 5>{
+				"attacker_ally_targets", FieldPresence::optional_omit_default,
+				write_attacker_ally_targets, read_attacker_ally_targets});
 	};
 
 	void write_combat(labrador::JsonWriter& w, std::string_view k, const rules::CombatState& combat)
@@ -672,6 +763,12 @@ namespace
 				"stun_counters", FieldPresence::optional_omit_default},
 			Field<rules::Permanent, &rules::Permanent::charge_counters, 4>{
 				"charge_counters", FieldPresence::optional_omit_default},
+			Field<rules::Permanent, &rules::Permanent::loyalty_counters, 5>{
+				"loyalty_counters", FieldPresence::optional_omit_default},
+			Field<rules::Permanent, &rules::Permanent::loyalty_activated_this_turn, 5>{
+				"loyalty_activated_this_turn", FieldPresence::optional_omit_default},
+			Field<rules::Permanent, &rules::Permanent::transformed, 5>{
+				"transformed", FieldPresence::optional_omit_default},
 			Field<rules::Permanent, &rules::Permanent::replacements, 4>{
 				"replacements", FieldPresence::optional_omit_default, write_replacements_field,
 				read_replacements_field});
@@ -901,7 +998,9 @@ namespace
 	{
 		return opts.target == rules::Target{} && opts.secondary_target == rules::Target{} &&
 			   opts.chosen_x == 0 && opts.chosen_mode == -1 && opts.additional_cost_perm_id == 0 &&
-			   !opts.additional_cost_hand_index.has_value();
+			   !opts.additional_cost_hand_index.has_value() && !opts.kicked &&
+			   !opts.cast_back_face && opts.delve_exile_indices.empty() &&
+			   opts.escape_exile_indices.empty() && opts.convoke_perm_ids.empty();
 	}
 
 	struct CastOptionsSchema
@@ -918,7 +1017,19 @@ namespace
 			Field<rules::CastOptions, &rules::CastOptions::additional_cost_perm_id, 3>{
 				"additional_cost_perm_id", FieldPresence::optional_omit_default},
 			Field<rules::CastOptions, &rules::CastOptions::additional_cost_hand_index, 3>{
-				"additional_cost_hand_index", FieldPresence::optional_omit_default});
+				"additional_cost_hand_index", FieldPresence::optional_omit_default},
+			Field<rules::CastOptions, &rules::CastOptions::kicked, 5>{
+				"kicked", FieldPresence::optional_omit_default},
+			Field<rules::CastOptions, &rules::CastOptions::cast_back_face, 5>{
+				"cast_back_face", FieldPresence::optional_omit_default},
+			Field<rules::CastOptions, &rules::CastOptions::delve_exile_indices, 5>{
+				"delve_exile_indices", FieldPresence::optional_omit_default, write_size_t_array,
+				read_size_t_array},
+			Field<rules::CastOptions, &rules::CastOptions::escape_exile_indices, 5>{
+				"escape_exile_indices", FieldPresence::optional_omit_default, write_size_t_array,
+				read_size_t_array},
+			Field<rules::CastOptions, &rules::CastOptions::convoke_perm_ids, 5>{
+				"convoke_perm_ids", FieldPresence::optional_omit_default});
 	};
 
 	void write_cast_options(labrador::JsonWriter& w, std::string_view k,
@@ -969,6 +1080,9 @@ namespace
 				"target", FieldPresence::optional, write_optional_target, read_target},
 			Field<rules::MatchCommand, &rules::MatchCommand::attacker_ids, 3>{
 				"attacker_ids", FieldPresence::optional_omit_default},
+			Field<rules::MatchCommand, &rules::MatchCommand::attacker_ally_targets, 5>{
+				"attacker_ally_targets", FieldPresence::optional_omit_default,
+				write_attacker_ally_targets, read_attacker_ally_targets},
 			Field<rules::MatchCommand, &rules::MatchCommand::blocks, 3>{
 				"blocks", FieldPresence::optional_omit_default, write_blocks_field,
 				read_blocks_field},
@@ -1049,10 +1163,18 @@ namespace
 				add_saturated(56u);
 			if (cmd.cast_options.additional_cost_hand_index.has_value())
 				add_saturated(60u);
+			if (cmd.cast_options.kicked)
+				add_saturated(36u);
+			if (cmd.cast_options.cast_back_face)
+				add_saturated(44u);
+			add_array_cost(cmd.cast_options.delve_exile_indices.size(), 32u);
+			add_array_cost(cmd.cast_options.escape_exile_indices.size(), 32u);
+			add_array_cost(cmd.cast_options.convoke_perm_ids.size(), 32u);
 		}
 		if (cmd.target != rules::Target{})
 			add_saturated(120u);
 		add_array_cost(cmd.attacker_ids.size(), 32u);
+		add_array_cost(cmd.attacker_ally_targets.size(), 128u);
 		add_array_cost(cmd.blocks.size(), 128u);
 		add_array_cost(cmd.ordered_blocker_ids.size(), 32u);
 		if (cmd.mana_color.has_value())
@@ -1123,6 +1245,8 @@ namespace
 			Field<rules::PlayerState, &rules::PlayerState::graveyard_ids, 2>{
 				"graveyard_ids", FieldPresence::optional_omit_default},
 			Field<rules::PlayerState, &rules::PlayerState::exile, 2>{"exile"},
+			Field<rules::PlayerState, &rules::PlayerState::adventure_exile, 5>{
+				"adventure_exile", FieldPresence::optional_omit_default},
 			Field<rules::PlayerState, &rules::PlayerState::mana_pool, 2>{
 				"mana_pool", FieldPresence::required, write_mana_pool, read_mana_pool},
 			Field<rules::PlayerState, &rules::PlayerState::lands_played_this_turn, 2>{
@@ -1184,6 +1308,11 @@ namespace
 		else if (version == 4)
 		{
 			static constexpr auto keys = player_allowed_keys<4>();
+			node.reject_unknown_keys(keys);
+		}
+		else if (version == 5)
+		{
+			static constexpr auto keys = player_allowed_keys<5>();
 			node.reject_unknown_keys(keys);
 		}
 		else
@@ -1509,6 +1638,8 @@ namespace
 				"max_creature_slots"},
 			Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_support_slots, 2>{
 				"max_support_slots"},
+			Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::max_ally_slots, 5>{
+				"max_ally_slots", FieldPresence::optional},
 			Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifier, 2>{
 				"modifier", FieldPresence::required, write_modifier_field, read_modifier_field},
 			Field<rules::MatchRulesConfig, &rules::MatchRulesConfig::modifiers, 4>{
@@ -1861,6 +1992,11 @@ rules::MatchState read_match_state(const labrador::JsonValue& node, int version)
 		static constexpr auto keys = match_state_allowed_keys<4>();
 		node.reject_unknown_keys(keys);
 	}
+	else if (version == 5)
+	{
+		static constexpr auto keys = match_state_allowed_keys<5>();
+		node.reject_unknown_keys(keys);
+	}
 	else
 	{
 		throw std::runtime_error(node.where() + ": unsupported schema_version " +
@@ -1931,6 +2067,12 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			"Resume snapshot field 'match_state.max_support_slots' must be >= 1 (got " +
 			std::to_string(state.config.max_support_slots) + ").");
 	}
+	if (state.config.max_ally_slots < 1)
+	{
+		throw std::runtime_error(
+			"Resume snapshot field 'match_state.max_ally_slots' must be >= 1 (got " +
+			std::to_string(state.config.max_ally_slots) + ").");
+	}
 	if (state.config.survive_turn_limit < 0)
 	{
 		throw std::runtime_error(
@@ -1975,7 +2117,7 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 
 	int max_instance_id_used = 0;
 	int max_stack_id_used = 0;
-	auto validate_target = [](const rules::Target& t, const std::string& field)
+	auto validate_target_shape = [](const rules::Target& t, const std::string& field)
 	{
 		switch (t.kind)
 		{
@@ -2005,6 +2147,22 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 										 std::to_string(t.id) + ").");
 			}
 			break;
+		}
+	};
+
+	auto validate_target =
+		[&state, &validate_target_shape](const rules::Target& t, const std::string& field)
+	{
+		validate_target_shape(t, field);
+		if (t.kind == rules::TargetKind::permanent && t.id >= state.next_instance_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + field + "' permanent id " +
+									 std::to_string(t.id) + " is >= next_instance_id.");
+		}
+		if (t.kind == rules::TargetKind::stack_item && t.id >= state.next_stack_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + field + "' stack id " +
+									 std::to_string(t.id) + " is >= next_stack_id.");
 		}
 	};
 
@@ -2043,6 +2201,7 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 		validate_card_list(pack, player.hand, prefix + ".hand");
 		validate_card_list(pack, player.graveyard, prefix + ".graveyard");
 		validate_card_list(pack, player.exile, prefix + ".exile");
+		validate_card_list(pack, player.adventure_exile, prefix + ".adventure_exile");
 		if (!player.graveyard_ids.empty())
 		{
 			if (player.graveyard_ids.size() != player.graveyard.size())
@@ -2195,7 +2354,7 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 		}
 		if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0 ||
 			perm.shield_counters < 0 || perm.minus_one_counters < 0 || perm.stun_counters < 0 ||
-			perm.charge_counters < 0)
+			perm.charge_counters < 0 || perm.loyalty_counters < 0)
 		{
 			throw std::runtime_error("Resume snapshot field '" + prefix +
 									 "' has negative damage or counter value.");
@@ -2213,6 +2372,17 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			throw std::runtime_error("Resume snapshot field '" + prefix +
 									 ".instance_id' duplicates instance_id " +
 									 std::to_string(perm.instance_id) + ".");
+		}
+		if (perm.transformed)
+		{
+			const rules::CardDef* base_def = world::find_card(pack, perm.card_id);
+			if (base_def == nullptr || !base_def->back_face.has_value() ||
+				base_def->multi_face_kind == rules::MultiFaceKind::adventure)
+			{
+				throw std::runtime_error("Resume snapshot field '" + prefix +
+										 ".transformed' is set on permanent '" + perm.card_id +
+										 "' which has no transformable back face.");
+			}
 		}
 		perm_ids.insert(perm.instance_id);
 		max_instance_id_used = std::max(max_instance_id_used, perm.instance_id);
@@ -2313,6 +2483,13 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 " support slots (limit " +
 									 std::to_string(state.config.max_support_slots) + ").");
 		}
+		const int ally_slots = rules::occupied_ally_slots(state, catalog, p);
+		if (ally_slots > state.config.max_ally_slots)
+		{
+			throw std::runtime_error("Resume snapshot player " + std::to_string(p) + " occupies " +
+									 std::to_string(ally_slots) + " ally slots (limit " +
+									 std::to_string(state.config.max_ally_slots) + ").");
+		}
 	}
 
 	std::set<int> attacker_ids;
@@ -2337,6 +2514,62 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			throw std::runtime_error("Resume snapshot field 'match_state.combat.attackers[" +
 									 std::to_string(i) + "]' duplicates permanent id " +
 									 std::to_string(id) + ".");
+		}
+	}
+	if (!state.combat.attacker_ally_targets.empty() &&
+		state.phase != rules::Phase::combat_attackers &&
+		state.phase != rules::Phase::combat_blockers &&
+		state.phase != rules::Phase::combat_first_strike_damage &&
+		state.phase != rules::Phase::combat_damage)
+	{
+		throw std::runtime_error("Resume snapshot field 'match_state.combat.attacker_ally_targets' "
+								 "is only valid during a "
+								 "combat phase.");
+	}
+	std::set<int> ally_target_attackers;
+	for (std::size_t i = 0; i < state.combat.attacker_ally_targets.size(); ++i)
+	{
+		const rules::AttackerTarget& target = state.combat.attacker_ally_targets[i];
+		const std::string prefix =
+			"match_state.combat.attacker_ally_targets[" + std::to_string(i) + "]";
+		if (!attacker_ids.contains(target.attacker_id))
+		{
+			throw std::runtime_error("Resume snapshot field '" + prefix +
+									 ".attacker_id' references non-attacker permanent id " +
+									 std::to_string(target.attacker_id) + ".");
+		}
+		if (!ally_target_attackers.insert(target.attacker_id).second)
+		{
+			throw std::runtime_error("Resume snapshot field '" + prefix +
+									 ".attacker_id' duplicates permanent id " +
+									 std::to_string(target.attacker_id) + ".");
+		}
+		if (target.ally_perm_id <= 0 || target.ally_perm_id >= state.next_instance_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + prefix +
+									 ".ally_perm_id' has out-of-bounds permanent id " +
+									 std::to_string(target.ally_perm_id) + ".");
+		}
+		const rules::Permanent* ally = rules::find_permanent(state, target.ally_perm_id);
+		if (ally != nullptr && ally->controller != 1 - state.active_player)
+		{
+			throw std::runtime_error(
+				"Resume snapshot field '" + prefix +
+				".ally_perm_id' references permanent not controlled by defending player.");
+		}
+		if (ally != nullptr)
+		{
+			const rules::CardDef* ally_def = world::find_card(pack, ally->card_id);
+			const rules::CardType ally_type =
+				(ally_def != nullptr && ally->transformed && ally_def->back_face.has_value())
+					? ally_def->back_face->type
+					: (ally_def != nullptr ? ally_def->type : rules::CardType::creature);
+			if (ally_def == nullptr || ally_type != rules::CardType::ally)
+			{
+				throw std::runtime_error(
+					"Resume snapshot field '" + prefix +
+					".ally_perm_id' references permanent that is not an Ally.");
+			}
 		}
 	}
 	std::set<int> blocked_ids;
@@ -2607,7 +2840,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_scry.cards' must not be empty.");
 		}
-		if (scry.after_source_permanent_id < 0)
+		if (scry.after_source_permanent_id < 0 ||
+			scry.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_scry.after_source_permanent_id' must "
@@ -2647,7 +2881,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 									 "a non-empty hand for player " +
 									 std::to_string(discard.player) + ".");
 		}
-		if (discard.after_source_permanent_id < 0)
+		if (discard.after_source_permanent_id < 0 ||
+			discard.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_discard.after_source_permanent_id' "
@@ -2685,7 +2920,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 				"Resume snapshot field 'match_state.pending_sacrifice' is unsatisfiable: player " +
 				std::to_string(sacrifice.player) + " controls no creature to sacrifice.");
 		}
-		if (sacrifice.after_source_permanent_id < 0)
+		if (sacrifice.after_source_permanent_id < 0 ||
+			sacrifice.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_sacrifice.after_source_permanent_id' "
@@ -2713,7 +2949,8 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 	{
 		const rules::PendingLandFetch& fetch = *fetch_ptr;
 		require_player_index(fetch.player, "match_state.pending_land_fetch.player");
-		if (fetch.after_source_permanent_id < 0)
+		if (fetch.after_source_permanent_id < 0 ||
+			fetch.after_source_permanent_id >= state.next_instance_id)
 		{
 			throw std::runtime_error(
 				"Resume snapshot field 'match_state.pending_land_fetch.after_source_permanent_id' "
@@ -2787,11 +3024,184 @@ void validate_match_state(const rules::MatchState& state, const world::PackData&
 	{
 		const rules::MatchCommand& cmd = state.command_log[ci];
 		const std::string cprefix = "match_state.command_log[" + std::to_string(ci) + "]";
-		require_player_index(cmd.player, cprefix + ".player");
+		validate_match_command(cmd, cprefix);
+		if (cmd.command_seq >= state.next_command_seq)
+		{
+			throw std::runtime_error("Resume snapshot field '" + cprefix +
+									 ".command_seq' must be < match_state.next_command_seq.");
+		}
+		for (const int aid : cmd.attacker_ids)
+		{
+			if (aid <= 0 || aid >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".attacker_ids' has out-of-bounds permanent id.");
+			}
+		}
+		for (const int bid : cmd.ordered_blocker_ids)
+		{
+			if (bid <= 0 || bid >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".ordered_blocker_ids' has out-of-bounds permanent id.");
+			}
+		}
+		if (cmd.permanent_id < 0 || cmd.permanent_id >= state.next_instance_id ||
+			cmd.secondary_permanent_id < 0 || cmd.secondary_permanent_id >= state.next_instance_id)
+		{
+			throw std::runtime_error("Resume snapshot field '" + cprefix +
+									 "' has out-of-bounds permanent id.");
+		}
+		for (const rules::AttackerTarget& at : cmd.attacker_ally_targets)
+		{
+			if (at.attacker_id <= 0 || at.attacker_id >= state.next_instance_id ||
+				at.ally_perm_id < 0 || at.ally_perm_id >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".attacker_ally_targets' has out-of-bounds permanent id.");
+			}
+		}
+		for (const rules::BlockAssignment& blk : cmd.blocks)
+		{
+			if (blk.attacker_id <= 0 || blk.attacker_id >= state.next_instance_id ||
+				blk.blocker_id <= 0 || blk.blocker_id >= state.next_instance_id)
+			{
+				throw std::runtime_error("Resume snapshot field '" + cprefix +
+										 ".blocks' has out-of-bounds permanent id.");
+			}
+		}
 		validate_target(cmd.target, cprefix + ".target");
 		validate_target(cmd.cast_options.target, cprefix + ".cast_options.target");
 		validate_target(cmd.cast_options.secondary_target,
 						cprefix + ".cast_options.secondary_target");
+	}
+}
+
+void write_match_rules_config(labrador::JsonWriter& writer, std::string_view key_name,
+							  const rules::MatchRulesConfig& config)
+{
+	writer.key(key_name);
+	writer.begin_object();
+	write_fields<MatchRulesConfigSchema>(writer, config, current_resume_schema_version);
+	writer.end_object();
+}
+
+rules::MatchRulesConfig read_match_rules_config(const labrador::JsonValue& node,
+												const char* key_name, int version)
+{
+	const labrador::JsonValue obj = node.object(key_name);
+	reject_unknown_keys_for_version<2, current_resume_schema_version, MatchRulesConfigSchema>(
+		obj, version);
+	rules::MatchRulesConfig cfg;
+	read_fields<MatchRulesConfigSchema>(obj, cfg, version);
+	return cfg;
+}
+
+void validate_match_rules_config(const rules::MatchRulesConfig& config, const world::PackData& pack,
+								 std::string_view prefix)
+{
+	const std::string pfx(prefix);
+	if (config.max_creature_slots < 1)
+	{
+		throw std::runtime_error("Field '" + pfx + ".max_creature_slots' must be >= 1 (got " +
+								 std::to_string(config.max_creature_slots) + ").");
+	}
+	if (config.max_support_slots < 1)
+	{
+		throw std::runtime_error("Field '" + pfx + ".max_support_slots' must be >= 1 (got " +
+								 std::to_string(config.max_support_slots) + ").");
+	}
+	if (config.max_ally_slots < 1)
+	{
+		throw std::runtime_error("Field '" + pfx + ".max_ally_slots' must be >= 1 (got " +
+								 std::to_string(config.max_ally_slots) + ").");
+	}
+	if (config.survive_turn_limit < 0)
+	{
+		throw std::runtime_error("Field '" + pfx + ".survive_turn_limit' must be >= 0 (got " +
+								 std::to_string(config.survive_turn_limit) + ").");
+	}
+	if (!is_valid_duel_modifier(config.modifier))
+	{
+		throw std::runtime_error("Field '" + pfx + ".modifier' has invalid modifier value.");
+	}
+	if (!is_valid_modifier_flags(config.modifiers))
+	{
+		throw std::runtime_error("Field '" + pfx + ".modifiers' contains unsupported flag bits.");
+	}
+	std::string conflict_reason;
+	if (world::modifiers_conflict(config.effective_modifiers(), &conflict_reason))
+	{
+		throw std::runtime_error("Field '" + pfx + ".modifiers' conflicts: " + conflict_reason);
+	}
+	validate_rule_overrides(config.overrides, pack, pfx + ".overrides");
+}
+
+void write_match_command(labrador::JsonWriter& writer, const rules::MatchCommand& cmd)
+{
+	writer.begin_object();
+	write_fields<MatchCommandSchema>(writer, cmd, current_resume_schema_version);
+	writer.end_object();
+}
+
+rules::MatchCommand read_match_command(const labrador::JsonValue& node, int version)
+{
+	reject_unknown_keys_for_version<3, current_resume_schema_version, MatchCommandSchema>(node,
+																						  version);
+	rules::MatchCommand cmd;
+	read_fields<MatchCommandSchema>(node, cmd, version);
+	return cmd;
+}
+
+void validate_match_command(const rules::MatchCommand& cmd, std::string_view prefix)
+{
+	const std::string pfx(prefix);
+	auto validate_cmd_target = [](const rules::Target& t, const std::string& field)
+	{
+		switch (t.kind)
+		{
+		case rules::TargetKind::none:
+			break;
+		case rules::TargetKind::player:
+			if (t.id != 0 && t.id != 1)
+			{
+				throw std::runtime_error("Field '" + field + "' player id must be 0 or 1 (got " +
+										 std::to_string(t.id) + ").");
+			}
+			break;
+		case rules::TargetKind::permanent:
+		case rules::TargetKind::stack_item:
+			if (t.id <= 0)
+			{
+				throw std::runtime_error("Field '" + field + "' id must be > 0 (got " +
+										 std::to_string(t.id) + ").");
+			}
+			break;
+		case rules::TargetKind::graveyard_card:
+			if (t.id < 0)
+			{
+				throw std::runtime_error("Field '" + field + "' graveyard id must be >= 0 (got " +
+										 std::to_string(t.id) + ").");
+			}
+			break;
+		}
+	};
+	require_player_index(cmd.player, pfx + ".player");
+	validate_cmd_target(cmd.target, pfx + ".target");
+	validate_cmd_target(cmd.cast_options.target, pfx + ".cast_options.target");
+	validate_cmd_target(cmd.cast_options.secondary_target, pfx + ".cast_options.secondary_target");
+	if (cmd.turn_number < 1)
+	{
+		throw std::runtime_error("Field '" + pfx + ".turn_number' must be >= 1 (got " +
+								 std::to_string(cmd.turn_number) + ").");
+	}
+	if (!is_valid_phase(cmd.phase))
+	{
+		throw std::runtime_error("Field '" + pfx + ".phase' has invalid phase value.");
+	}
+	if (!is_valid_phase(cmd.target_phase))
+	{
+		throw std::runtime_error("Field '" + pfx + ".target_phase' has invalid phase value.");
 	}
 }
 } // namespace manaclub::game::codec

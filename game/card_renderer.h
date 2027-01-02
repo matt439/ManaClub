@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace manaclub::game
@@ -163,6 +164,23 @@ void draw_hand_card_tiles_batched(labrador::DrawList& list,
 								  float anim_time = 0.0f, bool reduce_motion = false,
 								  const labrador::Vector2F& tilt = labrador::Vector2F::zero);
 
+std::pair<const char*, const char*> card_face_tab_labels(rules::MultiFaceKind kind) noexcept;
+rules::CardDef effective_display_card_def(const rules::CardDef& def, bool show_back_face);
+labrador::RectangleF card_face_tab_rect(float view_height = logical_height) noexcept;
+
+// Max width of the inspector stack/attached summary row (narrowed next to P/T and LYL boxes).
+float card_inspector_summary_max_width(rules::CardType type) noexcept;
+
+// Compact hand-card mechanic badge label (multi-face + v5 + legacy mechanics).
+std::string hand_card_mechanic_label(const rules::CardDef& def);
+bool hit_test_card_face_tab(const labrador::Vector2F& pos, float view_height,
+							bool& out_back_face) noexcept;
+void draw_card_inspector_face_tab(labrador::DrawList& list,
+								  const labrador::RenderResources& resources,
+								  labrador::FontHandle small_font, const rules::CardDef& def,
+								  bool showing_back_face, const PaletteColours& palette,
+								  float view_height = logical_height);
+
 void draw_card_inspector_overlay(
 	labrador::DrawList& list, const labrador::RenderResources& resources,
 	labrador::FontHandle title_font, labrador::FontHandle mono_font,
@@ -174,5 +192,5 @@ void draw_card_inspector_overlay(
 	std::string_view attached_summary = {}, float view_height = logical_height,
 	float rules_scroll_offset = 0.0f, bool show_reminders = true, bool foiled = false,
 	float anim_time = 0.0f, bool reduce_motion = false,
-	const labrador::Vector2F& tilt = labrador::Vector2F::zero);
+	const labrador::Vector2F& tilt = labrador::Vector2F::zero, bool show_back_face = false);
 } // namespace manaclub::game

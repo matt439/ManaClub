@@ -85,6 +85,7 @@ private:
 	bool is_overlay_open() const noexcept;
 	void clear_pending_movement_and_settle() noexcept;
 	void suppress_active_pointer() noexcept;
+	void sync_room_mood_override();
 	void request_current_room_bgm();
 	void sync_secret_unlocks(bool notify);
 	void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
@@ -117,6 +118,15 @@ private:
 	void launch_title_defense_duel();
 	void open_prop_inspection(const RoomProp& prop);
 	void close_prop_inspection();
+	bool is_beat_overlay_open() const noexcept
+	{
+		return !this->active_beat_id_.empty();
+	}
+	void try_trigger_beat_sheet();
+	void refresh_beat_wrapped_text();
+	void advance_or_close_beat();
+	void select_beat_choice(std::size_t choice_index);
+	void skip_active_beat();
 	void launch_selected_duel();
 	void open_bonus_booster();
 	void open_club_hall_list();
@@ -148,6 +158,8 @@ private:
 	void draw_master_league_panel(labrador::DrawList& list,
 								  const labrador::RenderResources& resources) const;
 	void draw_prop_panel(labrador::DrawList& list,
+						 const labrador::RenderResources& resources) const;
+	void draw_beat_panel(labrador::DrawList& list,
 						 const labrador::RenderResources& resources) const;
 	void draw_fast_travel_map(labrador::DrawList& list,
 							  const labrador::RenderResources& resources) const;
@@ -201,7 +213,13 @@ private:
 	std::size_t map_page_ = 0;
 	std::size_t map_focus_ = 0; // 0 = Hub, 1..vis_clubs = clubs on current page
 	bool modes_drawer_open_ = false;
-	std::size_t modes_focus_ = 0; // 0..5 = modes, 6 = CLOSE
+	std::size_t modes_focus_ = 0; // 0..6 = modes, 7 = CLOSE
+	bool has_active_spire_run_ = false;
+	std::string active_beat_id_;
+	std::size_t beat_step_index_ = 0;
+	std::size_t beat_choice_focus_ = 0;
+	bool beat_showing_response_ = false;
+	std::string beat_wrapped_text_;
 	bool auto_launch_first_duel_ = false;
 	std::optional<std::size_t> pending_sync_club_index_;
 

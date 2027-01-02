@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -38,6 +39,24 @@
 
 namespace manaclub::game::fs_hardening
 {
+#if defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+namespace
+{
+	// Durable flush: macOS fsync() only reaches the drive cache, so prefer F_FULLFSYNC and
+	// fall back to fsync() when the filesystem does not support it (e.g. network volumes).
+	int sync_fd_durable(int fd) noexcept
+	{
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+		if (::fcntl(fd, F_FULLFSYNC) == 0)
+		{
+			return 0;
+		}
+#endif
+		return ::fsync(fd);
+	}
+} // namespace
+#endif
+
 std::filesystem::path normalize_for_symlink_check(const std::filesystem::path& path)
 {
 	if (path.empty())
@@ -851,7 +870,7 @@ void write_json_file_atomic_hardened(const std::string& path, std::string_view j
 			}
 			written_total += static_cast<std::size_t>(written_now);
 		}
-		if (::fsync(fd_guard.get()) != 0)
+		if (sync_fd_durable(fd_guard.get()) != 0)
 		{
 			const int sync_err = errno;
 			if (sync_err != EINVAL && sync_err != ENOSYS && sync_err != ENOTSUP)
@@ -886,7 +905,7 @@ void write_json_file_atomic_hardened(const std::string& path, std::string_view j
 		const int dir_fd = ::open(sync_dir.c_str(), dir_flags);
 		if (dir_fd >= 0)
 		{
-			static_cast<void>(::fsync(dir_fd));
+			static_cast<void>(sync_fd_durable(dir_fd));
 			static_cast<void>(::close(dir_fd));
 		}
 		return;
@@ -899,33 +918,50 @@ void write_json_file_atomic_hardened(const std::string& path, std::string_view j
 							 "'.");
 }
 
+// Fail closed: returns an empty path when the path cannot be resolved to an absolute
+// canonical form (symlinks resolved for the existing prefix). The previous lexical
+// fallback let an unresolvable path masquerade as a normal one, which defeated
+// containment checks; callers must treat an empty result as "not contained".
 std::filesystem::path resolve_canonical_like(const std::filesystem::path& path) noexcept
 {
-	std::error_code ec;
-	std::filesystem::path canon = std::filesystem::canonical(path, ec);
-	if (!ec && !canon.empty())
+	try
 	{
-		return canon;
+		if (path.empty())
+		{
+			return {};
+		}
+		std::error_code ec;
+		const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+		if (ec || abs.empty())
+		{
+			return {};
+		}
+		std::filesystem::path canon = std::filesystem::canonical(abs, ec);
+		if (!ec && !canon.empty())
+		{
+			return canon;
+		}
+		ec.clear();
+		std::filesystem::path weak = std::filesystem::weakly_canonical(abs, ec);
+		if (!ec && !weak.empty())
+		{
+			return weak;
+		}
 	}
-	ec.clear();
-	std::filesystem::path weak = std::filesystem::weakly_canonical(path, ec);
-	if (!ec && !weak.empty())
+	catch (...)
 	{
-		return weak;
 	}
-	ec.clear();
-	std::filesystem::path abs = std::filesystem::absolute(path, ec);
-	if (!ec && !abs.empty())
-	{
-		return abs.lexically_normal();
-	}
-	return path.lexically_normal();
+	return {};
 }
 
 bool is_path_contained(const std::filesystem::path& root, const std::filesystem::path& candidate)
 {
 	const std::filesystem::path root_norm = resolve_canonical_like(root);
 	const std::filesystem::path cand_norm = resolve_canonical_like(candidate);
+	if (root_norm.empty() || cand_norm.empty())
+	{
+		return false;
+	}
 	auto r_it = root_norm.begin();
 	auto c_it = cand_norm.begin();
 	for (; r_it != root_norm.end(); ++r_it)
@@ -971,6 +1007,107 @@ void require_contained_regular_file(const std::filesystem::path& root_dir,
 	}
 }
 
+namespace
+{
+	enum class QuarantineRead
+	{
+		ok,
+		too_large,
+		error,
+	};
+
+	// Opens `native` without following a final symlink, verifies through the open handle that
+	// it is a regular file and reads it when it fits within `max_bytes`. Reading from the
+	// verified handle (instead of re-resolving the path) closes the check-then-copy race.
+	QuarantineRead read_regular_nofollow_bounded(const std::filesystem::path& native,
+												 std::size_t max_bytes, std::string& out_bytes,
+												 std::string& out_error)
+	{
+		try
+		{
+#if defined(_WIN32)
+			const HandleGuard file_guard(
+				CreateFileW(native.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+							FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+			if (!file_guard.valid())
+			{
+				out_error = std::system_category().message(static_cast<int>(GetLastError()));
+				return QuarantineRead::error;
+			}
+			validate_regular_file_handle(file_guard.get(), "quarantine source", true);
+			LARGE_INTEGER size{};
+			if (!GetFileSizeEx(static_cast<HANDLE>(file_guard.get()), &size) || size.QuadPart < 0)
+			{
+				out_error = "unable to determine file size";
+				return QuarantineRead::error;
+			}
+			if (static_cast<std::uint64_t>(size.QuadPart) > static_cast<std::uint64_t>(max_bytes))
+			{
+				return QuarantineRead::too_large;
+			}
+			out_bytes = read_handle_bytes_bounded(file_guard.get(), "quarantine source", max_bytes);
+			return QuarantineRead::ok;
+#elif defined(__unix__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+			int open_flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+			open_flags |= O_CLOEXEC;
+#endif
+#ifdef O_NONBLOCK
+			open_flags |= O_NONBLOCK;
+#endif
+			const FdGuard fd_guard(::open(native.c_str(), open_flags));
+			if (!fd_guard.valid())
+			{
+				out_error = std::error_code(errno, std::generic_category()).message();
+				return QuarantineRead::error;
+			}
+			struct stat file_stat{};
+			if (::fstat(fd_guard.get(), &file_stat) != 0 || !S_ISREG(file_stat.st_mode))
+			{
+				out_error = "not a regular file";
+				return QuarantineRead::error;
+			}
+			if (file_stat.st_size < 0 || static_cast<std::uintmax_t>(file_stat.st_size) >
+											 static_cast<std::uintmax_t>(max_bytes))
+			{
+				return QuarantineRead::too_large;
+			}
+			out_bytes = read_fd_bounded(fd_guard.get(), "quarantine source", max_bytes);
+			return QuarantineRead::ok;
+#else
+			std::error_code size_ec;
+			const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
+			if (size_ec)
+			{
+				return QuarantineRead::too_large;
+			}
+			if (file_bytes > static_cast<std::uintmax_t>(max_bytes))
+			{
+				return QuarantineRead::too_large;
+			}
+			std::ifstream in(native, std::ios::binary);
+			if (!in)
+			{
+				out_error = "unable to open file";
+				return QuarantineRead::error;
+			}
+			out_bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+			if (in.bad() || out_bytes.size() > max_bytes)
+			{
+				out_error = "read error";
+				return QuarantineRead::error;
+			}
+			return QuarantineRead::ok;
+#endif
+		}
+		catch (const std::exception& err)
+		{
+			out_error = err.what();
+			return QuarantineRead::error;
+		}
+	}
+} // namespace
+
 QuarantineResult quarantine_corrupt_file(const std::string& path, std::size_t max_copy_bytes)
 {
 	QuarantineResult result;
@@ -1014,17 +1151,28 @@ QuarantineResult quarantine_corrupt_file(const std::string& path, std::size_t ma
 		return result;
 	}
 
-	std::error_code size_ec;
-	const std::uintmax_t file_bytes = std::filesystem::file_size(native, size_ec);
+	std::string bytes;
+	std::string read_error;
+	const QuarantineRead read_status =
+		read_regular_nofollow_bounded(native, max_copy_bytes, bytes, read_error);
 	std::error_code op_ec;
-	if (!size_ec && file_bytes <= static_cast<std::uintmax_t>(max_copy_bytes))
+	if (read_status == QuarantineRead::error)
 	{
-		std::filesystem::copy_file(native, dst_native,
-								   std::filesystem::copy_options::overwrite_existing, op_ec);
-		if (op_ec)
+		result.error = "failed to read '" + path + "': " + read_error;
+		return result;
+	}
+	if (read_status == QuarantineRead::ok)
+	{
+		// Copy via an exclusive, no-follow temp file and an atomic rename over the quarantine
+		// path: a symlink planted at '<path>.corrupt' after the checks above is replaced, never
+		// followed, and readers never observe a half-written quarantine file.
+		try
 		{
-			result.error =
-				"failed to copy '" + path + "' to '" + dst_path + "': " + op_ec.message();
+			write_json_file_atomic_hardened(dst_path, bytes);
+		}
+		catch (const std::exception& err)
+		{
+			result.error = "failed to copy '" + path + "' to '" + dst_path + "': " + err.what();
 			return result;
 		}
 	}
@@ -1036,6 +1184,16 @@ QuarantineResult quarantine_corrupt_file(const std::string& path, std::size_t ma
 		{
 			result.error =
 				"failed to move '" + path + "' to '" + dst_path + "': " + op_ec.message();
+			return result;
+		}
+		// rename() moves whatever entry sat at the source path; if it was swapped for a
+		// symlink or special file after the checks above, do not leave it masquerading as a
+		// quarantined save.
+		if (inspect_entry_nofollow(dst_native).kind != EntryKind::regular)
+		{
+			std::error_code rm_ec;
+			std::filesystem::remove(dst_native, rm_ec);
+			result.error = "'" + path + "' changed type during quarantine";
 			return result;
 		}
 	}

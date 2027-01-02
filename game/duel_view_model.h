@@ -177,7 +177,13 @@ struct DuelViewCache
 	int opp_support_count = 0;
 	std::vector<DuelCachedSupportRow> player_support_rows;
 	std::vector<DuelCachedSupportRow> opp_support_rows;
+	std::vector<DuelAllyChipItem> opp_allies;
+	std::vector<DuelAllyChipItem> player_allies;
+	std::vector<std::string> adventure_exile_cards;
+	std::size_t adventure_exile_count = 0;
+	bool can_escape_from_gy = false;
 	std::vector<bool> player_gy_can_flashback;
+	std::vector<bool> player_gy_can_escape;
 	std::vector<std::string> stack_target_lines;
 	std::vector<std::string> wrapped_log_lines;
 	std::vector<std::string> wrapped_log_source;

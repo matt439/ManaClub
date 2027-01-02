@@ -62,6 +62,7 @@ private:
 	void toggle_sfx_muted();
 	void toggle_music_muted();
 	void toggle_muted();
+	void toggle_adaptive_bgm();
 
 	void set_display_filter(world::DisplayFilter filter);
 	void cycle_display_filter(int delta);
@@ -70,6 +71,7 @@ private:
 	void set_window_scale_preset(int scale);
 	void toggle_vsync();
 	void toggle_ai_speed();
+	void cycle_mood_theme(int delta);
 
 	void toggle_colorblind_mode();
 	void toggle_high_contrast();
@@ -80,6 +82,7 @@ private:
 	void toggle_rumble();
 	void toggle_casual_assist();
 	void toggle_auto_resume();
+	void cycle_language(int delta);
 
 	void activate_packs_button();
 	void refresh_packs();
@@ -124,6 +127,7 @@ private:
 	float focus_pulse_ = 0.0f;
 	std::string reset_message_;
 	std::string import_message_;
+	std::string saved_mood_override_;
 	std::string toast_text_;
 	bool toast_is_error_ = false;
 	float toast_timer_ = 0.0f;

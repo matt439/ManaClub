@@ -35,7 +35,8 @@ namespace
 			{
 				continue;
 			}
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef != nullptr && pdef->type == CardType::creature)
 			{
 				return true;
@@ -65,7 +66,8 @@ namespace
 		{
 			return false;
 		}
-		const CardDef* perm_def = catalog.find(perm->card_id);
+		std::optional<CardDef> perm_def_buf;
+		const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 		return perm_def != nullptr && perm_def->type == CardType::creature;
 	}
 } // namespace
@@ -271,7 +273,8 @@ namespace internal
 			{
 				return false;
 			}
-			const CardDef* perm_def = catalog.find(perm->card_id);
+			std::optional<CardDef> perm_def_buf;
+			const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 			return perm_def != nullptr && is_support_card(*perm_def);
 		}
 
@@ -299,7 +302,8 @@ namespace internal
 			{
 				return false;
 			}
-			const CardDef* perm_def = catalog.find(perm->card_id);
+			std::optional<CardDef> perm_def_buf;
+			const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 			if (perm_def == nullptr || is_aura_card(*perm_def))
 			{
 				return false;
@@ -341,8 +345,10 @@ namespace internal
 				{
 					return false;
 				}
-				const CardDef* perm_def = catalog.find(perm->card_id);
-				return perm_def != nullptr && perm_def->type == CardType::creature;
+				std::optional<CardDef> perm_def_buf;
+				const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
+				return perm_def != nullptr &&
+					   (perm_def->type == CardType::creature || perm_def->type == CardType::ally);
 			}
 			return false;
 		case EffectTarget::creature:
@@ -357,7 +363,8 @@ namespace internal
 				{
 					return false;
 				}
-				const CardDef* perm_def = catalog.find(perm->card_id);
+				std::optional<CardDef> perm_def_buf;
+				const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 				return perm_def != nullptr && perm_def->type == CardType::creature;
 			}
 		case EffectTarget::friendly_creature:
@@ -372,7 +379,8 @@ namespace internal
 				{
 					return false;
 				}
-				const CardDef* perm_def = catalog.find(perm->card_id);
+				std::optional<CardDef> perm_def_buf;
+				const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 				return perm_def != nullptr && perm_def->type == CardType::creature;
 			}
 		case EffectTarget::attacking_creature:
@@ -388,7 +396,8 @@ namespace internal
 				{
 					return false;
 				}
-				const CardDef* perm_def = catalog.find(perm->card_id);
+				std::optional<CardDef> perm_def_buf;
+				const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 				return perm_def != nullptr && perm_def->type == CardType::creature;
 			}
 		case EffectTarget::blocking_creature:
@@ -404,7 +413,8 @@ namespace internal
 				{
 					return false;
 				}
-				const CardDef* perm_def = catalog.find(perm->card_id);
+				std::optional<CardDef> perm_def_buf;
+				const CardDef* perm_def = resolve_permanent_def(*perm, catalog, perm_def_buf);
 				return perm_def != nullptr && perm_def->type == CardType::creature;
 			}
 		case EffectTarget::self:
@@ -452,6 +462,7 @@ bool effect_requires_target(EffectKind kind) noexcept
 	case EffectKind::drain_life:
 	case EffectKind::fetch_basic_land:
 	case EffectKind::prevent_combat_damage:
+	case EffectKind::transform_permanent:
 		return false;
 	}
 	return false;
@@ -605,7 +616,8 @@ std::vector<Target> legal_targets_for_effect(const MatchState& state, const Card
 		{
 			continue;
 		}
-		if (entry.is_creature && snap.is_targetable_by(entry, controller, source_def))
+		if ((entry.is_creature || (resolved == EffectTarget::any && entry.is_ally)) &&
+			snap.is_targetable_by(entry, controller, source_def))
 		{
 			targets.push_back(Target{TargetKind::permanent, entry.perm->instance_id});
 		}
@@ -671,7 +683,8 @@ std::vector<Target> legal_targets_for_card(const MatchState& state, const CardCa
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def != nullptr && def->type == CardType::creature)
 			{
 				targets.push_back(Target{TargetKind::permanent, perm.instance_id});
@@ -800,7 +813,8 @@ std::vector<Target> legal_secondary_targets_for_card(const MatchState& state,
 		{
 			continue;
 		}
-		const CardDef* def = catalog.find(perm.card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 		if (def != nullptr && def->type == CardType::creature)
 		{
 			targets.push_back(Target{TargetKind::permanent, perm.instance_id});
@@ -833,7 +847,8 @@ std::vector<Target> legal_secondary_targets_for_mode(const MatchState& state,
 		{
 			continue;
 		}
-		const CardDef* def = catalog.find(perm.card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 		if (def != nullptr && def->type == CardType::creature)
 		{
 			targets.push_back(Target{TargetKind::permanent, perm.instance_id});
@@ -851,8 +866,22 @@ std::vector<Target> legal_targets_for_pending_trigger(const MatchState& state,
 	{
 		return {};
 	}
-	const CardDef* source_def =
-		trigger.is_emblem_source ? nullptr : catalog.find(trigger.source_card_id);
+	std::optional<CardDef> source_def_buf;
+	const CardDef* source_def = nullptr;
+	if (!trigger.is_emblem_source)
+	{
+		if (trigger.source_permanent_id > 0)
+		{
+			if (const Permanent* sp = find_permanent(state, trigger.source_permanent_id))
+			{
+				source_def = resolve_permanent_def(*sp, catalog, source_def_buf);
+			}
+		}
+		if (source_def == nullptr)
+		{
+			source_def = catalog.find(trigger.source_card_id);
+		}
+	}
 	std::vector<Target> targets =
 		legal_targets_for_effect(state, catalog, trigger.controller, *target_eff, source_def);
 	if (target_eff->kind == EffectKind::fight && trigger.source_permanent_id > 0)
@@ -908,8 +937,22 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 	{
 		return false;
 	}
-	const CardDef* source_def =
-		front.is_emblem_source ? nullptr : catalog.find(front.source_card_id);
+	std::optional<CardDef> source_def_buf;
+	const CardDef* source_def = nullptr;
+	if (!front.is_emblem_source)
+	{
+		if (front.source_permanent_id > 0)
+		{
+			if (const Permanent* sp = find_permanent(state, front.source_permanent_id))
+			{
+				source_def = resolve_permanent_def(*sp, catalog, source_def_buf);
+			}
+		}
+		if (source_def == nullptr)
+		{
+			source_def = catalog.find(front.source_card_id);
+		}
+	}
 	if (!is_valid_effect_target(state, catalog, front.controller, *target_eff, target, source_def))
 	{
 		return false;
@@ -943,7 +986,9 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 					const Permanent* land = find_permanent(state, tap.instance_id);
 					if (land != nullptr && !land->tapped)
 					{
-						const CardDef* land_def = catalog.find(land->card_id);
+						std::optional<CardDef> land_def_buf;
+						const CardDef* land_def =
+							resolve_permanent_def(*land, catalog, land_def_buf);
 						if (land_def != nullptr && card_produces_color(*land_def, tap.color))
 						{
 							sim_pool.add(tap.color, 1);
@@ -971,7 +1016,8 @@ bool choose_trigger_target(MatchState& state, const CardCatalog& catalog, int pl
 			Permanent* land = find_permanent(state, tap.instance_id);
 			if (land != nullptr && !land->tapped)
 			{
-				const CardDef* land_def = catalog.find(land->card_id);
+				std::optional<CardDef> land_def_buf;
+				const CardDef* land_def = resolve_permanent_def(*land, catalog, land_def_buf);
 				if (land_def != nullptr && card_produces_color(*land_def, tap.color))
 				{
 					land->tapped = true;
@@ -1060,7 +1106,8 @@ std::vector<Target> legal_targets_for_mode(const MatchState& state, const CardCa
 			{
 				continue;
 			}
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef != nullptr && pdef->type == CardType::creature)
 			{
 				targets.push_back(Target{TargetKind::permanent, perm.instance_id});

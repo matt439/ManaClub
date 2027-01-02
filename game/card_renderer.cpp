@@ -924,6 +924,8 @@ namespace
 			if (rules::is_saga(def))
 				return "SAGA";
 			return def.is_aura ? "AURA" : "ENCH";
+		case rules::CardType::ally:
+			return "LYL " + std::to_string(def.starting_loyalty);
 		}
 		return "";
 	}
@@ -958,6 +960,37 @@ namespace
 		return false;
 	}
 
+	void draw_multiface_pip(labrador::DrawList& list, const labrador::RectangleF& box,
+							const PaletteColours& palette, bool is_back_or_transformed)
+	{
+		if (box.width < 9.0f || box.height < 6.0f)
+		{
+			return;
+		}
+		const labrador::Colour dark(8, 10, 14);
+		const labrador::Colour bg = is_back_or_transformed ? palette.accent : dark;
+		const labrador::Colour fg =
+			is_back_or_transformed ? contrasting_ink(palette.accent) : palette.accent;
+		draw_panel(list, box, palette.accent, bg, 1.0f);
+		const float cy = std::floor(box.y + box.height * 0.5f);
+		const float lx = std::floor(box.x + 2.0f);
+		const float rx = std::floor(box.x + box.width - 2.0f);
+		// Left chevron '<'
+		const std::array<labrador::Vector2F, 3> left_tri = {{
+			{lx, cy},
+			{lx + 2.5f, cy - 2.0f},
+			{lx + 2.5f, cy + 2.0f},
+		}};
+		// Right chevron '>'
+		const std::array<labrador::Vector2F, 3> right_tri = {{
+			{rx, cy},
+			{rx - 2.5f, cy - 2.0f},
+			{rx - 2.5f, cy + 2.0f},
+		}};
+		list.draw_polygon(left_tri, fg);
+		list.draw_polygon(right_tri, fg);
+	}
+
 	std::string format_hand_v3_label(const rules::CardDef& def)
 	{
 		const std::string add_cost_label = format_additional_cost_label(def.additional_cost);
@@ -972,12 +1005,31 @@ namespace
 			++count;
 		if (!add_cost_label.empty())
 			++count;
+		if (def.kicker_cost.has_value())
+			++count;
+		if (def.has_delve)
+			++count;
+		if (def.has_convoke)
+			++count;
+		if (def.escape_cost.has_value())
+			++count;
 
 		if (count == 0)
 		{
+			switch (def.multi_face_kind)
+			{
+			case rules::MultiFaceKind::adventure:
+				return "ADV";
+			case rules::MultiFaceKind::transform_dfc:
+				return "DFC";
+			case rules::MultiFaceKind::modal_dfc:
+				return "MDFC";
+			case rules::MultiFaceKind::none:
+				return {};
+			}
 			return {};
 		}
-		if (count == 1)
+		if (count == 1 && def.multi_face_kind == rules::MultiFaceKind::none)
 		{
 			if (!def.modal_options.empty())
 				return "MODAL";
@@ -993,6 +1045,14 @@ namespace
 				const int max_ch = static_cast<int>(def.saga_chapters.size());
 				return (max_ch <= 1) ? "I" : ("I-" + format_roman_numeral(max_ch));
 			}
+			if (def.kicker_cost.has_value())
+				return "KICK " + rules::format_mana_cost(*def.kicker_cost);
+			if (def.has_delve)
+				return "DELVE";
+			if (def.has_convoke)
+				return "CNVK";
+			if (def.escape_cost.has_value())
+				return "ESC " + rules::format_mana_cost(*def.escape_cost);
 			if (def.additional_cost.kind == rules::AdditionalCostKind::sacrifice_creature)
 			{
 				return def.additional_cost.count > 1
@@ -1015,6 +1075,30 @@ namespace
 				out.push_back('/');
 			out += part;
 		};
+		// Multi-face and v5 mechanic badges lead the compact label so truncation
+		// never hides them on multi-mechanic cards.
+		switch (def.multi_face_kind)
+		{
+		case rules::MultiFaceKind::adventure:
+			append("ADV");
+			break;
+		case rules::MultiFaceKind::transform_dfc:
+			append("DFC");
+			break;
+		case rules::MultiFaceKind::modal_dfc:
+			append("MDFC");
+			break;
+		case rules::MultiFaceKind::none:
+			break;
+		}
+		if (def.kicker_cost.has_value())
+			append("K" + rules::format_mana_cost(*def.kicker_cost));
+		if (def.has_delve)
+			append("DLV");
+		if (def.has_convoke)
+			append("CNV");
+		if (def.escape_cost.has_value())
+			append("E" + rules::format_mana_cost(*def.escape_cost));
 		if (!def.modal_options.empty())
 			append("MOD");
 		if (def.cycling_cost.has_value())
@@ -1306,10 +1390,12 @@ namespace
 			text_y += 12.0f;
 		}
 
-		const bool has_v3_info = def.has_x_cost || !def.modal_options.empty() ||
-								 def.cycling_cost.has_value() || def.flashback_cost.has_value() ||
-								 rules::is_saga(def) ||
-								 !format_additional_cost_label(def.additional_cost).empty();
+		const bool has_v3_info =
+			def.has_x_cost || !def.modal_options.empty() || def.cycling_cost.has_value() ||
+			def.flashback_cost.has_value() || rules::is_saga(def) ||
+			!format_additional_cost_label(def.additional_cost).empty() ||
+			def.kicker_cost.has_value() || def.has_delve || def.has_convoke ||
+			def.escape_cost.has_value() || def.multi_face_kind != rules::MultiFaceKind::none;
 		if (has_v3_info)
 		{
 			text_y += 12.0f;
@@ -1707,6 +1793,8 @@ std::string format_card_effect_hint(const rules::CardDef& def)
 		return "STN +" + amount_text();
 	case rules::EffectKind::add_charge_counters:
 		return "CHG +" + amount_text();
+	case rules::EffectKind::transform_permanent:
+		return "FLIP";
 	case rules::EffectKind::none:
 		return !def.activated_abilities.empty() ? "ACT" : "";
 	}
@@ -2260,6 +2348,17 @@ namespace
 			});
 		}
 
+		const bool is_multiface_tile = perm.transformed || def.back_face.has_value();
+		float top_left_x = art_rect.x + 1.0f + (show_sick ? 7.0f : 0.0f);
+		float top_right_limit = art_rect.x + art_rect.width - 1.0f;
+		if (is_multiface_tile && (top_right_limit - top_left_x) >= 11.0f)
+		{
+			draw_multiface_pip(list,
+							   labrador::RectangleF(top_left_x, badge_top_y + 1.0f, 10.0f, 7.0f),
+							   palette, perm.transformed);
+			top_left_x += 11.5f;
+		}
+
 		auto queue_badge = [&](const labrador::RectangleF& box, const labrador::Colour& bg,
 							   std::string text, bool force_border, const labrador::Colour& ink)
 		{
@@ -2281,8 +2380,6 @@ namespace
 			});
 		};
 
-		float top_right_limit = art_rect.x + art_rect.width - 1.0f;
-		float top_left_x = art_rect.x + 1.0f + (show_sick ? 7.0f : 0.0f);
 		float bot_right_limit_store = art_rect.x + art_rect.width - 1.0f;
 		float bot_left_x_store = art_rect.x + 1.0f;
 		float& bot_right_limit = single_art_row ? top_right_limit : bot_right_limit_store;
@@ -2875,6 +2972,13 @@ namespace
 		draw_frame_type_grammar(list, rect, layout.frame_desc, CardFrameStyle::hand_tile, nullptr,
 								def, palette);
 
+		if (def.back_face.has_value())
+		{
+			draw_multiface_pip(
+				list, labrador::RectangleF(art_rect.x + 1.5f, art_rect.y + 1.5f, 11.0f, 7.0f),
+				palette, false);
+		}
+
 		if (foiled)
 		{
 			draw_foil_shimmer(list, rect, anim_time, reduce_motion, tilt);
@@ -3128,14 +3232,22 @@ namespace
 		std::vector<DeferredUiText>& deferred_text, int precomputed_equip_count,
 		int precomputed_aura_count)
 	{
+		rules::CardDef transformed_def;
+		const rules::CardDef* eff_def = &def;
+		if (perm.transformed && def.back_face.has_value())
+		{
+			transformed_def = rules::make_face_card_def(def, *def.back_face);
+			eff_def = &transformed_def;
+		}
 		const CompactCreatureTileLayout layout = draw_compact_creature_tile_backdrop(
-			list, resources, rect, perm, def, palette, highlight, stack);
-		const bool drew_art = draw_compact_creature_tile_art(list, resources, def, layout, assets);
+			list, resources, rect, perm, *eff_def, palette, highlight, stack);
+		const bool drew_art =
+			draw_compact_creature_tile_art(list, resources, *eff_def, layout, assets);
 		deferred_text.clear();
 		draw_compact_creature_tile_overlays(
-			list, resources, small_font, layout, drew_art, perm, def, palette, highlight, stack,
-			match, catalog, attached_count, show_act_badge, foiled, anim_time, reduce_motion, tilt,
-			deferred_text, precomputed_equip_count, precomputed_aura_count);
+			list, resources, small_font, layout, drew_art, perm, *eff_def, palette, highlight,
+			stack, match, catalog, attached_count, show_act_badge, foiled, anim_time, reduce_motion,
+			tilt, deferred_text, precomputed_equip_count, precomputed_aura_count);
 		flush_deferred_ui_text(list, resources, deferred_text);
 		if (flash_alpha > 0.01f)
 		{
@@ -3308,15 +3420,43 @@ void draw_compact_creature_tiles_batched(
 		return;
 	}
 
-	std::vector<CompactCreatureTileLayout> layouts;
-	layouts.reserve(valid.size());
-	// Pass 1: backdrop/frame/header/art-bg quads (single white-texture batch).
+	std::vector<rules::CardDef> transformed_defs;
+	std::vector<const rules::CardDef*> effective_defs;
+	effective_defs.reserve(valid.size());
 	for (const std::size_t idx : valid)
 	{
 		const CompactCreatureTileItem& item = items[idx];
+		if (item.perm->transformed && item.def->back_face.has_value())
+		{
+			transformed_defs.push_back(rules::make_face_card_def(*item.def, *item.def->back_face));
+			effective_defs.push_back(nullptr);
+		}
+		else
+		{
+			effective_defs.push_back(item.def);
+		}
+	}
+	if (!transformed_defs.empty())
+	{
+		std::size_t t_idx = 0;
+		for (std::size_t i = 0; i < valid.size(); ++i)
+		{
+			if (effective_defs[i] == nullptr)
+			{
+				effective_defs[i] = &transformed_defs[t_idx++];
+			}
+		}
+	}
+
+	std::vector<CompactCreatureTileLayout> layouts;
+	layouts.reserve(valid.size());
+	// Pass 1: backdrop/frame/header/art-bg quads (single white-texture batch).
+	for (std::size_t i = 0; i < valid.size(); ++i)
+	{
+		const CompactCreatureTileItem& item = items[valid[i]];
 		layouts.push_back(draw_compact_creature_tile_backdrop(list, resources, item.rect,
-															  *item.perm, *item.def, palette,
-															  item.highlight, item.stack));
+															  *item.perm, *effective_defs[i],
+															  palette, item.highlight, item.stack));
 	}
 
 	// Pass 2: card art sprites (single card-art atlas batch).
@@ -3324,7 +3464,7 @@ void draw_compact_creature_tiles_batched(
 	drew_art.reserve(valid.size());
 	for (std::size_t i = 0; i < valid.size(); ++i)
 	{
-		drew_art.push_back(draw_compact_creature_tile_art(list, resources, *items[valid[i]].def,
+		drew_art.push_back(draw_compact_creature_tile_art(list, resources, *effective_defs[i],
 														  layouts[i], assets));
 	}
 
@@ -3343,10 +3483,10 @@ void draw_compact_creature_tiles_batched(
 		int au_cnt = -1;
 		resolve_attach_counts(item, eq_cnt, au_cnt);
 		draw_compact_creature_tile_overlays(
-			list, resources, small_font, layouts[i], drew_art[i], *item.perm, *item.def, palette,
-			item.highlight, item.stack, match, catalog, item.attached_count, item.show_act_badge,
-			item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt), *text_sink, eq_cnt,
-			au_cnt);
+			list, resources, small_font, layouts[i], drew_art[i], *item.perm, *effective_defs[i],
+			palette, item.highlight, item.stack, match, catalog, item.attached_count,
+			item.show_act_badge, item.foiled, anim_time, reduce_motion, effective_tilt(item.tilt),
+			*text_sink, eq_cnt, au_cnt);
 	}
 
 	bool has_flash = false;
@@ -3536,23 +3676,123 @@ void draw_hand_card_tiles_batched(labrador::DrawList& list,
 	draw_group(selected);
 }
 
+float card_inspector_summary_max_width(rules::CardType type) noexcept
+{
+	// Creature P/T and Ally LYL boxes occupy the right side of the summary row.
+	return (type == rules::CardType::creature || type == rules::CardType::ally) ? 148.0f : 232.0f;
+}
+
+std::string hand_card_mechanic_label(const rules::CardDef& def)
+{
+	return format_hand_v3_label(def);
+}
+
+std::pair<const char*, const char*> card_face_tab_labels(rules::MultiFaceKind kind) noexcept
+{
+	switch (kind)
+	{
+	case rules::MultiFaceKind::adventure:
+		return {"CREATURE", "ADVENTURE"};
+	case rules::MultiFaceKind::transform_dfc:
+		return {"DAY", "NIGHT"};
+	case rules::MultiFaceKind::modal_dfc:
+		return {"SPELL", "LAND"};
+	case rules::MultiFaceKind::none:
+		return {"FRONT", "BACK"};
+	}
+	return {"FRONT", "BACK"};
+}
+
+rules::CardDef effective_display_card_def(const rules::CardDef& def, bool show_back_face)
+{
+	if (show_back_face && def.back_face.has_value())
+	{
+		return rules::make_face_card_def(def, *def.back_face);
+	}
+	return def;
+}
+
+labrador::RectangleF card_face_tab_rect(float view_height) noexcept
+{
+	const float frame_y = 76.0f + std::floor(std::max(0.0f, view_height - logical_height) * 0.5f);
+	const float tab_y = std::max(4.0f, frame_y - 26.0f);
+	// 194px wide (x 16..210) so the bar clears DuelState's REM button (x >= 214) by 4px.
+	return labrador::RectangleF(16.0f, tab_y, 194.0f, 24.0f);
+}
+
+bool hit_test_card_face_tab(const labrador::Vector2F& pos, float view_height,
+							bool& out_back_face) noexcept
+{
+	const labrador::RectangleF bar = card_face_tab_rect(view_height);
+	if (!contains(bar, pos))
+	{
+		return false;
+	}
+	out_back_face = (pos.x >= bar.x + bar.width * 0.5f);
+	return true;
+}
+
+void draw_card_inspector_face_tab(labrador::DrawList& list,
+								  const labrador::RenderResources& resources,
+								  labrador::FontHandle small_font, const rules::CardDef& def,
+								  bool showing_back_face, const PaletteColours& palette,
+								  float view_height)
+{
+	if (!def.back_face.has_value())
+	{
+		return;
+	}
+	const labrador::RectangleF bar = card_face_tab_rect(view_height);
+	const float half_w = std::floor((bar.width - 4.0f) * 0.5f);
+	const labrador::RectangleF left_tab(bar.x, bar.y, half_w, bar.height);
+	const labrador::RectangleF right_tab(bar.x + half_w + 4.0f, bar.y, bar.width - half_w - 4.0f,
+										 bar.height);
+	const auto [front_lbl, back_lbl] = card_face_tab_labels(def.multi_face_kind);
+	draw_button(list, resources, small_font, left_tab, front_lbl, palette, true, !showing_back_face,
+				!showing_back_face);
+	draw_button(list, resources, small_font, right_tab, back_lbl, palette, true, showing_back_face,
+				showing_back_face);
+}
+
 void draw_card_inspector_overlay(
 	labrador::DrawList& list, const labrador::RenderResources& resources,
 	labrador::FontHandle title_font, labrador::FontHandle mono_font,
-	labrador::FontHandle small_font, const rules::CardDef& def, const rules::Permanent* perm,
+	labrador::FontHandle small_font, const rules::CardDef& base_def, const rules::Permanent* perm,
 	std::string_view wrapped_rules, std::string_view wrapped_flavor, const PaletteColours& palette,
 	bool draw_backdrop, std::string_view footer_hint, const PackAssets* assets,
 	std::string_view stack_summary, const rules::MatchState* match,
 	const rules::CardCatalog* catalog, std::string_view attached_summary, float view_height,
 	float rules_scroll_offset, bool show_reminders, bool foiled, float anim_time,
-	bool reduce_motion, const labrador::Vector2F& tilt)
+	bool reduce_motion, const labrador::Vector2F& tilt, bool show_back_face)
 {
+	const bool back_active = show_back_face && base_def.back_face.has_value();
+	const rules::CardDef face_def = effective_display_card_def(base_def, back_active);
+	const rules::CardDef& def = back_active ? face_def : base_def;
+	std::string back_rules_buf;
+	std::string back_flavor_buf;
+	std::string_view active_rules = wrapped_rules;
+	std::string_view active_flavor = wrapped_flavor;
+	if (back_active)
+	{
+		if (!def.rules_text.empty())
+		{
+			back_rules_buf =
+				wrap_utf8_text(resources, small_font, def.rules_text, 220.0f, list.camera().scale);
+		}
+		if (!def.flavor_text.empty())
+		{
+			back_flavor_buf =
+				wrap_utf8_text(resources, small_font, def.flavor_text, 220.0f, list.camera().scale);
+		}
+		active_rules = back_rules_buf;
+		active_flavor = back_flavor_buf;
+	}
 	const float cam_scale = list.camera().scale;
 	const labrador::FontHandle eff_mono = route_accessible_font(mono_font);
 	const labrador::FontHandle eff_small = route_accessible_font(small_font);
 	// Pass unrouted fonts: build_inspector_rules_layout routes them once internally.
 	const InspectorRulesLayout rlayout = build_inspector_rules_layout(
-		resources, mono_font, small_font, def, perm, wrapped_rules, wrapped_flavor, match, catalog,
+		resources, mono_font, small_font, def, perm, active_rules, active_flavor, match, catalog,
 		show_reminders, cam_scale, view_height);
 	const labrador::RectangleF frame(16.0f, rlayout.frame_y, 256.0f, 326.0f);
 	const CardFrameDescriptor frame_desc = build_card_frame_descriptor(def, palette);
@@ -3564,6 +3804,12 @@ void draw_card_inspector_overlay(
 	{
 		list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
 					   labrador::Colour::black.premultiplied(0.72f));
+	}
+
+	if (base_def.back_face.has_value())
+	{
+		draw_card_inspector_face_tab(list, resources, small_font, base_def, back_active, palette,
+									 view_height);
 	}
 
 	draw_card_frame_panel(list, resources, frame, def, CardFrameStyle::inspector, accent,
@@ -3835,6 +4081,24 @@ void draw_card_inspector_overlay(
 			}
 		}
 		append_v3(format_additional_cost_label(def.additional_cost));
+		if (def.kicker_cost.has_value())
+		{
+			append_v3("KICK " + rules::format_mana_cost(*def.kicker_cost));
+		}
+		if (def.has_delve)
+			append_v3("DELVE");
+		if (def.has_convoke)
+			append_v3("CONVOKE");
+		if (def.escape_cost.has_value())
+		{
+			append_v3("ESC " + rules::format_mana_cost(*def.escape_cost));
+		}
+		if (base_def.multi_face_kind == rules::MultiFaceKind::adventure)
+			append_v3("ADV");
+		else if (base_def.multi_face_kind == rules::MultiFaceKind::transform_dfc)
+			append_v3("DFC");
+		else if (base_def.multi_face_kind == rules::MultiFaceKind::modal_dfc)
+			append_v3("MDFC");
 		if (!v3_info.empty())
 		{
 			deferred_text.push_back(DeferredUiText{
@@ -3915,9 +4179,26 @@ void draw_card_inspector_overlay(
 		});
 	}
 
+	else if (def.type == rules::CardType::ally)
+	{
+		const int loyalty_val = (perm != nullptr) ? perm->loyalty_counters : def.starting_loyalty;
+		const std::string lyl_text = "LYL " + std::to_string(loyalty_val);
+		const labrador::RectangleF lyl_box(frame.x + frame.width - 88.0f, frame.y + 278.0f, 76.0f,
+										   22.0f);
+		draw_panel(list, lyl_box, accent, palette.bg, 1.5f);
+		deferred_text.push_back(DeferredUiText{
+			eff_mono,
+			truncate_text(resources, eff_mono, lyl_text, lyl_box.width - 6.0f, cam_scale),
+			labrador::Vector2F::zero,
+			lyl_box,
+			palette.accent,
+			true,
+		});
+	}
+
 	if (!stack_summary.empty())
 	{
-		const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
+		const float max_sum_w = card_inspector_summary_max_width(def.type);
 		deferred_text.push_back(DeferredUiText{
 			eff_small,
 			truncate_text(resources, eff_small, stack_summary, max_sum_w, cam_scale),
@@ -3929,7 +4210,7 @@ void draw_card_inspector_overlay(
 	}
 	else if (!attached_summary.empty())
 	{
-		const float max_sum_w = (def.type == rules::CardType::creature) ? 148.0f : 232.0f;
+		const float max_sum_w = card_inspector_summary_max_width(def.type);
 		deferred_text.push_back(DeferredUiText{
 			eff_small,
 			truncate_text(resources, eff_small, attached_summary, max_sum_w, cam_scale),
@@ -3942,9 +4223,10 @@ void draw_card_inspector_overlay(
 	else if (perm != nullptr)
 	{
 		float status_x = frame.x + 12.0f;
-		const float status_limit = (def.type == rules::CardType::creature)
-									   ? (frame.x + frame.width - 92.0f)
-									   : (frame.x + frame.width - 12.0f);
+		const float status_limit =
+			(def.type == rules::CardType::creature || def.type == rules::CardType::ally)
+				? (frame.x + frame.width - 92.0f)
+				: (frame.x + frame.width - 12.0f);
 		auto draw_status_pill = [&](const std::string& lbl, const labrador::Colour& bg)
 		{
 			const float avail = status_limit - status_x;
@@ -4121,13 +4403,13 @@ void draw_card_inspector_overlay(
 		}
 	}
 
-	if (!wrapped_flavor.empty() && rlayout.flavor_area.height > 0.0f)
+	if (!active_flavor.empty() && rlayout.flavor_area.height > 0.0f)
 	{
 		push_intersected_clip(rlayout.flavor_area);
 		const float flavor_draw_y =
 			!has_main ? (rlayout.rules_box.y + 8.0f) : (rlayout.flavor_area.y + 2.0f);
 		draw_ui_text(
-			list, eff_small, wrapped_flavor,
+			list, eff_small, active_flavor,
 			labrador::Vector2F(std::floor(rlayout.rules_box.x + 6.0f), std::floor(flavor_draw_y)),
 			palette.text_muted);
 	}

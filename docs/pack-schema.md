@@ -2,10 +2,10 @@
 
 Every pack is a directory containing five required JSON files plus optional
 `boosters.json`, `puzzles.json`, `achievements.json`, `bounties.json`,
-`quests.json`, `rivals.json`, `tutorial.json`, `art/`, and `audio/` assets. The
-schema is **backward-compatible additive v1** (`"schema_version": 1`): existing
-packs that contain only the five core JSON files continue loading unchanged with
-safe defaults.
+`quests.json`, `rivals.json`, `beats.json`, `spire.json`, `tutorial.json`,
+`locales/`, `art/`, and `audio/` assets. The schema is **backward-compatible
+additive v1** (`"schema_version": 1`): existing packs that contain only the five
+core JSON files continue loading unchanged with safe defaults.
 
 `ManaClubPackLoader` uses the declarative C++20 codec (`game/json_codec.h`),
 enforces `reject_unknown_keys(...)` on every JSON object, bounds JSON file
@@ -40,9 +40,12 @@ see [docs/pack-quickstart.md](pack-quickstart.md).
 ├── puzzles.json       # optional (Lethal Duel Puzzles)
 ├── achievements.json  # optional (pack-authored achievements merged with 18 built-ins)
 ├── bounties.json      # optional (pack-authored bounty templates merged with built-ins)
-├── quests.json        # optional (club-linked side-missions)
+├── quests.json        # optional (club-linked & branching side-missions)
 ├── rivals.json        # optional (multi-stage recurring rival arcs)
+├── beats.json         # optional (clubhouse narrative beat sheets)
+├── spire.json         # optional (Relic Spire roguelite relics & encounters)
 ├── tutorial.json      # optional (declarative practice tutorial & coaching hints)
+├── locales/           # optional (per-locale JSON translation tables)
 ├── art/               # optional (<=256-color PNG + Labrador SpriteSheet JSON)
 └── audio/             # optional (Ogg Vorbis .ogg music streams)
 ```
@@ -74,6 +77,7 @@ see [docs/pack-quickstart.md](pack-quickstart.md).
 | `limited_entry_fees` | object | no | Optional Keeper Limited entry fees (see below) |
 | `cosmetics` | object[] | no | Optional pack-authored cosmetic items (see below) |
 | `limited_cubes` | object[] | no | Optional curated Limited Draft/Sealed cubes (see below, max `64`) |
+| `locales` | object[] | no | Optional pack localization manifest entries (`code`, `display_name`, `file`, optional `font_file`; max `64`) |
 
 ### `audio` object (optional)
 
@@ -89,6 +93,8 @@ Per-club (`room_bgm`, `duel_bgm`), per-NPC (`duel_bgm`), and per-rival-stage
 | `cup_bgm` | slug string | `""` | Knockout Cup / Limited Gauntlet screens (falls back to `duel_bgm` / `club_bgm`) |
 | `puzzle_bgm` | slug string | `""` | Lethal Duel Puzzles (falls back to `duel_bgm` / `club_bgm`) |
 | `victory_bgm` | slug string | `""` | Victory / Hall of Fame screen (falls back to `club_bgm`) |
+| `spire_bgm` | slug string | `""` | Relic Spire roguelite screen (falls back to `club_bgm` / `duel_bgm`) |
+| `adaptive_layers` | object | `{}` | Optional map (`<= 64` entries) from base track stem (e.g. `"duel_bgm"`) to `{ "tension_stem": "<slug>", "low_life_stem": "<slug>" }` |
 
 ### `art_sheets` object (optional)
 
@@ -228,17 +234,25 @@ All hex strings use **6 or 8 hex digits with no leading `#`** (`RRGGBB` or
 | `border_hex` | string | Frame border colour |
 | `accent_hex` | string | Highlight / title colour |
 | `text_hex` | string | Primary body text colour |
+| `moods` | object[] | Optional palette-LUT mood themes (`<= 64` entries) fed to single-pass `handheld_lcd.hlsl` |
+
+Each `palette.moods[]` entry supports: `id` (required slug), `name` (required
+string), `strength` (`0..1`), `quantize_levels` (`0` = smooth, `>= 2` =
+ordered-dither quantization), `dither_strength` (`0..1`), `contrast`,
+`saturation`, `shadow_hex`, `mid_dark_hex`, `mid_light_hex`, `highlight_hex`,
+and `accent_preserve` (`0..1`). Demo ships 4 moods: `dusk_warm`,
+`crimson_tension`, `astral_spire`, and `pocket_green`.
 
 ## `cards.json`
 
-Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v4.0**.
+Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v5.0**.
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
 | `id` | identifier string | yes | Unique card ID within pack |
 | `name` | string | yes | Non-empty display name |
 | `cost` | string | yes | Mana cost like `""`, `"R"`, `"1U"`, `"2BB"`, `"10G"` (uppercase `W`/`U`/`B`/`R`/`G` + optional generic digits) |
-| `type` | string | yes | `"land"`, `"creature"`, `"sorcery"`, `"instant"`, `"artifact"`, or `"enchantment"` |
+| `type` | string | yes | `"land"`, `"creature"`, `"sorcery"`, `"instant"`, `"artifact"`, `"enchantment"`, or `"ally"` (v5.0 Loyalty Ally; `default_max_ally_slots = 2`) |
 | `rarity` | string | no | `"common"`, `"uncommon"`, or `"rare"` (default `"common"`) |
 | `subtypes` | string[] | no | Generic tribal/group tags (default `[]`; matched case-sensitively by `static_buffs[].subtype` / `cost_modifiers`) |
 | `produces` | string | land only | Single mana color letter (`"W"`, `"U"`, `"B"`, `"R"`, or `"G"`). Lands must define `produces` or non-empty `produces_colors`. Forbidden on non-lands. |
@@ -278,6 +292,17 @@ Root object: `{ "cards": [ ... ] }`. Supports all mechanics through **v4.0**.
 | `art` | slug string | no | Sprite frame name in `card_art` (default `""` → falls back to `id`; valid ASCII slug when non-empty) |
 | `single_price` | integer | no | Per-card Singles Shop price override (default `-1` = use `singles_pricing.<rarity>`; `>= 0` when set) |
 | `purchasable_single` | boolean | no | Whether buyable individually in Singles Shop (default `true`) |
+| `has_delve` | boolean | no | v5.0 Delve: exiling `N` own graveyard cards reduces generic cost by `N` (default `false`) |
+| `has_convoke` | boolean | no | v5.0 Convoke: tap untapped creatures (incl. summoning-sick) to pay 1 mana of their color or generic (default `false`) |
+| `escape_cost` | string | no | v5.0 Escape mana cost to cast from graveyard (default `""` = disabled) |
+| `escape_exile_count` | integer | no | v5.0 other graveyard cards exiled as Escape cost (default `0`, `>= 0`) |
+| `kicker_cost` | string | no | v5.0 optional extra mana cost when casting (default `""` = disabled) |
+| `kicked_effects` | object[] | no | v5.0 extra effects appended on resolution when kicked (default `[]`) |
+| `kicked_plus_counters` | integer | no | v5.0 `+1/+1` counters added on permanent ETB when kicked (default `0`, `>= 0`) |
+| `starting_loyalty` | integer | no | v5.0 starting loyalty counters for `type: "ally"` (default `0`, `>= 0`) |
+| `loyalty_abilities` | object[] | no | v5.0 Loyalty Ally abilities (max `16`): `{ "label", "loyalty_delta", "effects"[], optional "creates_emblem" }` |
+| `multi_face_kind` | string | no | v5.0 single-ID multi-face kind: `"none"` (default), `"adventure"`, `"transform_dfc"`, or `"modal_dfc"` |
+| `back_face` | object | no | v5.0 non-recursive `CardFaceDef` (`name`, `cost`, `type`, `subtypes`, `produces`/`produces_colors`, `enters_tapped`, `color`, `power`, `toughness`, `starting_loyalty`, `ward_cost`, `keywords`, `effects`, `activated_abilities`, `static_buffs`, `triggers`, `loyalty_abilities`, `rules_text`, `flavor_text`, `art`, `protection_colors`, `replacements`) |
 
 ### `effect` object
 
@@ -286,7 +311,7 @@ Used for spell `effect`/`effects`, `modal_options`, `saga_chapters`,
 
 | Key | Type | Required | Contract |
 |---|---|---|---|
-| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"create_token_copy"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, `"fetch_basic_land"`, `"prevent_combat_damage"`, `"add_shield_counters"`, `"add_minus_counters"`, `"add_keyword_counter"`, `"add_stun_counters"`, or `"add_charge_counters"` |
+| `kind` | string | yes | `"none"`, `"deal_damage"`, `"destroy_creature"`, `"tap_creature"`, `"buff_until_eot"`, `"draw_cards"`, `"gain_life"`, `"add_plus_counters"`, `"create_tokens"`, `"create_token_copy"`, `"exile_creature"`, `"counter_spell"`, `"deal_damage_all"`, `"destroy_all_creatures"`, `"bounce_creature"`, `"destroy_support"`, `"scry"`, `"mill"`, `"discard_opponent"`, `"reanimate_creature"`, `"return_from_graveyard"`, `"add_mana"`, `"fight"`, `"opponent_sacrifices"`, `"drain_life"`, `"fetch_basic_land"`, `"prevent_combat_damage"`, `"add_shield_counters"`, `"add_minus_counters"`, `"add_keyword_counter"`, `"add_stun_counters"`, `"add_charge_counters"`, or `"transform_permanent"` (v5.0) |
 | `amount` | integer | no | Numeric amount (default `0`) |
 | `use_x` | boolean | no | Substitutes spell's chosen `X` as numeric amount (default `false`; cast spell/modal effects with `has_x_cost: true` only) |
 | `power_delta` | integer | no | Power modifier for `buff_until_eot` (default `0`) |
@@ -436,6 +461,7 @@ Each club object:
 | `props` | object[] | no | v4.0 bespoke inspectable room lore props (up to `64`; see below) |
 | `room_bgm` | slug string | no | Optional `audio/<stem>.ogg` override while inside this club room |
 | `duel_bgm` | slug string | no | Optional `audio/<stem>.ogg` override for duels in this club |
+| `mood_id` | slug string | no | Optional M13 palette-LUT mood ID (from `palette.moods` or built-ins) applied in this club |
 | `npcs` | object[] | yes | Array of NPC objects (see below) |
 
 ### Shared `ModifierFlags` (v4.0)
@@ -669,6 +695,48 @@ Root object: `{ "quests": [ ... ] }`. Displayed in `BountyBoardState`'s
 | `reward_booster_id` | string | no | Optional valid booster ID |
 | `reward_cosmetic_id` | string | no | Optional valid cosmetic ID from `pack.json` |
 | `unlocks_npc_id` | string | no | Optional valid NPC ID from `clubs.json` |
+| `prerequisite_quest_id` | string | no | Optional M13 quest ID that must be completed first |
+| `exclusive_group_id` | string | no | Optional M13 mutual-exclusion group ID for branching quest pairs |
+| `requires_story_flag` | string | no | Optional M13 story flag required to unlock quest |
+| `choices` | object[] | no | Optional M13 branching choices (max `16`): `{ "id", "label", "summary", "sets_story_flag", "next_quest_id", "reward_currency", "reward_booster_id", "reward_cosmetic_id" }` |
+
+## `beats.json` (optional, M13)
+
+Root object: `{ "beats": [ ... ] }`. Declarative clubhouse narrative beat
+sheets triggered on club entry or progression milestones (`world/narrative.*`).
+
+- Beat keys: `id` (slug), `club_id` (optional, `""` = hub/global), `priority`
+  (int, default `0`), `repeatable` (bool, default `false`), `condition`
+  (`min_badges`, `max_badges`, `require_champion`, `min_spire_clears`,
+  `requires_story_flag`, `forbids_story_flag`, `requires_completed_quest_id`),
+  and `steps[]` (max `128`).
+- Step keys: `speaker_name`, `speaker_portrait`, `speaker_npc_id`, `line`
+  (required), `mood_id` (optional palette-LUT mood), and `choices[]` (max `16`:
+  `id`, `label`, `response_line`, `sets_story_flag`, `reward_currency`,
+  `unlocks_quest_id`).
+
+## `spire.json` (optional, M13)
+
+Root object: `{ "relics": [ ... ], "encounters": [ ... ] }`. Defines the
+repeatable **Relic Spire** roguelite mode (`world/spire.*`, `SpireState`,
+isolated run save `spire_run_<pack_id>.json` + `.bak`, `<= 256 KiB`).
+
+- `relics[]` keys: `id` (slug), `name` (required), `description`, `rarity`
+  (`common`/`uncommon`/`rare`), `icon_key`, `emblem` (`EmblemDef`), `life_bonus`,
+  `starting_hand_bonus`, `shop_price`.
+- `encounters[]` keys: `id` (slug), `floor_min`, `floor_max`, `tier`
+  (`standard`/`elite`/`boss`), `name` (required), `title`, `portrait`, `deck_id`,
+  `ai_tier`, `ai_profile`, `modifiers` (`ModifierFlags`), `enemy_emblems` (max
+  `64` `EmblemDef`), `reward_currency`, `mood_id`.
+
+## `locales/*.json` (optional, M13)
+
+Referenced from `pack.json` `locales[]` (`code`, `display_name`, `file`,
+optional `font_file`). Root object keys (all optional maps except metadata):
+`code`, `display_name`, `font_file`, `ui_strings`, `card_names`, `card_rules`,
+`card_flavors`, `club_names`, `npc_names`, `npc_greetings`, `quest_titles`,
+`quest_descriptions`, and `beat_lines`. Strings are scanned into
+`DynamicGlyphAtlas` (up to `2048` glyphs) at runtime.
 
 ## `rivals.json` (optional)
 
@@ -768,12 +836,12 @@ Validation & soft-lint rules (`world::lint_pack` / `world::validate_pack`):
   `ManaClubPackValidator`; export transparent sheets as 8-bit paletted mode `'P'`
   with `tRNS` chunks). **Do not use `.dds`/S3TC**. Rendered with
   `TextureFilter::point`.
-- `art_sheets.overworld` resolves **41 standard frames** (32 character walk
+- `art_sheets.overworld` resolves **42 standard frames** (32 character walk
   frames `{player|npc_member|npc_leader|npc_champion}_{down|up|left|right}_{0|1}`
-  plus 9 Hub station frames `station_shop`, `station_deck`,
+  plus 10 Hub station frames `station_shop`, `station_deck`,
   `station_tournament`, `station_trophy`, `station_directory`, `station_limited`,
-  `station_puzzles`, `station_bounties`, `station_skirmish`), plus any optional
-  `room.floor_tile_key` / `room.table_tile_key` overrides.
+  `station_puzzles`, `station_bounties`, `station_skirmish`, `station_spire`),
+  plus any optional `room.floor_tile_key` / `room.table_tile_key` overrides.
 - `art_sheets.card_back` checks `"default"` and any cosmetic `art_key` matching
   equipped `card_back` cosmetics; `art_sheets.card_frames` provides optional
   custom frame sprites.
@@ -781,10 +849,13 @@ Validation & soft-lint rules (`world::lint_pack` / `world::validate_pack`):
 ### `audio/` (Ogg Vorbis `.ogg` streams)
 
 - Global pack stems (`club_bgm`, `duel_bgm`, `boss_bgm`, `cup_bgm`,
-  `puzzle_bgm`, `victory_bgm`) plus per-club `room_bgm`/`duel_bgm`, per-NPC
-  `duel_bgm`, and per-rival-stage `duel_bgm` stream from `audio/<stem>.ogg`.
-- In Emscripten builds, non-hub mode BGMs (`duel_bgm.ogg`, `boss_bgm.ogg`,
-  `cup_bgm.ogg`, `puzzle_bgm.ogg`, `victory_bgm.ogg`) from `MANACLUB_ACTIVE_PACK`
-  are split out of `ManaClub.data` and staged as flat files warmed
-  asynchronously by `sw.js`.
+  `puzzle_bgm`, `victory_bgm`, `spire_bgm`), adaptive layer stems
+  (`audio.adaptive_layers`: `duel_tension_stem`, `duel_low_life_stem` in demo),
+  plus per-club `room_bgm`/`duel_bgm`, per-NPC `duel_bgm`, and per-rival-stage
+  `duel_bgm` stream from `audio/<stem>.ogg`.
+- In Emscripten builds, 8 non-hub mode BGMs & adaptive stems (`duel_bgm.ogg`,
+  `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`, `victory_bgm.ogg`,
+  `spire_bgm.ogg`, `duel_tension_stem.ogg`, `duel_low_life_stem.ogg`) from
+  `MANACLUB_ACTIVE_PACK` are split out of `ManaClub.data` and staged as flat
+  files warmed asynchronously by `sw.js`.
 - Playback unlocks automatically on the first user tap/click in browsers.

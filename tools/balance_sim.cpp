@@ -892,6 +892,8 @@ DeckProfile build_deck_profile(const manaclub::world::DeckDef& deck,
 		case manaclub::rules::CardType::enchantment:
 			profile.type_enchantment += count;
 			break;
+		case manaclub::rules::CardType::ally:
+			break;
 		}
 
 		if (def->type == manaclub::rules::CardType::land)

@@ -1711,6 +1711,7 @@ namespace
 			case rules::EffectKind::drain_life:
 			case rules::EffectKind::fetch_basic_land:
 			case rules::EffectKind::prevent_combat_damage:
+			case rules::EffectKind::transform_permanent:
 				break;
 			}
 		}

@@ -298,6 +298,8 @@ std::uint8_t card_type_filter_bit(rules::CardType type) noexcept
 		return static_cast<std::uint8_t>(CardTypeFilterBit::enchantment);
 	case rules::CardType::land:
 		return static_cast<std::uint8_t>(CardTypeFilterBit::land);
+	case rules::CardType::ally:
+		return static_cast<std::uint8_t>(CardTypeFilterBit::ally);
 	}
 	return 0u;
 }
@@ -462,6 +464,8 @@ std::string compact_card_meta_text(const rules::CardDef& card)
 		return card.is_equipment ? "EQP" : "ART";
 	case rules::CardType::enchantment:
 		return card.is_aura ? "AURA" : "ENCH";
+	case rules::CardType::ally:
+		return "ALLY " + std::to_string(card.starting_loyalty);
 	}
 	return "";
 }
@@ -777,30 +781,31 @@ void CardFilterSheet::rebuild_layout(const CardFilterSheetOptions& options)
 	}
 	++row;
 
-	// Rows 3-4: Granular CardType (CRT/INST/SORC, ART/ENCH/LND)
+	// Rows 3-4: Granular CardType (CRT/INST/SORC/ART, ENCH/LND/ALLY)
 	struct TypeChipDef
 	{
 		const char* label;
 		CardTypeFilterBit bit;
 	};
-	constexpr std::array<TypeChipDef, 6> type_defs = {{
+	constexpr std::array<TypeChipDef, 7> type_defs = {{
 		{"CRT", CardTypeFilterBit::creature},
 		{"INST", CardTypeFilterBit::instant},
 		{"SORC", CardTypeFilterBit::sorcery},
 		{"ART", CardTypeFilterBit::artifact},
 		{"ENCH", CardTypeFilterBit::enchantment},
 		{"LND", CardTypeFilterBit::land},
+		{"ALLY", CardTypeFilterBit::ally},
 	}};
 	for (std::size_t i = 0; i < type_defs.size(); ++i)
 	{
-		const std::size_t col = i % 3;
-		const std::size_t tr = i / 3;
+		const std::size_t col = i % 4;
+		const std::size_t tr = i / 4;
 		this->chips_.push_back(Chip{
 			ChipKind::type,
 			static_cast<std::uint32_t>(type_defs[i].bit),
 			type_defs[i].label,
-			labrador::RectangleF(16.0f + static_cast<float>(col) * 86.0f,
-								 186.0f + static_cast<float>(tr) * 25.0f, 83.0f, 22.0f),
+			labrador::RectangleF(16.0f + static_cast<float>(col) * 65.0f,
+								 186.0f + static_cast<float>(tr) * 25.0f, 61.0f, 22.0f),
 			row + tr,
 			0,
 			false,

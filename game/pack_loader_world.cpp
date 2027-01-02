@@ -312,10 +312,11 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 	root.reject_unknown_keys(root_allowed);
 
 	const labrador::JsonValue clubs_node = root.array("clubs");
-	constexpr std::array<std::string_view, 15> club_allowed = {
+	constexpr std::array<std::string_view, 16> club_allowed = {
 		"id",		 "name",	 "badge_name", "required_badges", "is_champion",
 		"badge_art", "modifier", "modifiers",  "master_modifier", "master_modifiers",
-		"room",		 "props",	 "room_bgm",   "duel_bgm",		  "npcs",
+		"room",		 "props",	 "room_bgm",   "duel_bgm",		  "mood_id",
+		"npcs",
 	};
 	constexpr std::array<std::string_view, 26> npc_allowed = {
 		"id",
@@ -400,6 +401,7 @@ std::vector<world::ClubDef> load_clubs(const labrador::JsonDocument& doc,
 			}
 			club.room_bgm = node.string_or("room_bgm", "");
 			club.duel_bgm = node.string_or("duel_bgm", "");
+			club.mood_id = node.string_or("mood_id", "");
 
 			const labrador::JsonValue npcs_node = node.array("npcs");
 			codec::require_element_limit(npcs_node, npcs_node.size(), codec::k_max_array_items,

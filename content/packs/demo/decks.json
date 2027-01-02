@@ -3403,6 +3403,266 @@
           "count": 2
         }
       ]
+    },
+    {
+      "id": "v5_grave_tides",
+      "name": "Grave Tides",
+      "archetype_tag": "UBR Delve",
+      "difficulty_tag": "Veteran",
+      "summary": "Mill and burn early to fuel Delve finishers and relentless Escape threats.",
+      "cards": [
+        {
+          "card_id": "demo_island",
+          "count": 5
+        },
+        {
+          "card_id": "demo_swamp",
+          "count": 5
+        },
+        {
+          "card_id": "demo_mountain",
+          "count": 4
+        },
+        {
+          "card_id": "demo_tide_crypt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_cinder_mire",
+          "count": 1
+        },
+        {
+          "card_id": "demo_ember_tarn",
+          "count": 1
+        },
+        {
+          "card_id": "v5_delve_archive",
+          "count": 3
+        },
+        {
+          "card_id": "v5_delve_titan",
+          "count": 2
+        },
+        {
+          "card_id": "v5_escape_hound",
+          "count": 3
+        },
+        {
+          "card_id": "v5_escape_phoenix",
+          "count": 2
+        },
+        {
+          "card_id": "demo_chronicle_mill",
+          "count": 2
+        },
+        {
+          "card_id": "demo_veil_sifter",
+          "count": 2
+        },
+        {
+          "card_id": "demo_cinder_bolt",
+          "count": 3
+        },
+        {
+          "card_id": "demo_spark_cyclist",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ash_imp",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "id": "v5_banner_kicker",
+      "name": "Banner & Kicker",
+      "archetype_tag": "WRG Convoke",
+      "difficulty_tag": "Intermediate",
+      "summary": "Flood the board with tokens for Convoke discounts and scale late with Kicker.",
+      "cards": [
+        {
+          "card_id": "demo_plains",
+          "count": 6
+        },
+        {
+          "card_id": "demo_mountain",
+          "count": 5
+        },
+        {
+          "card_id": "demo_forest",
+          "count": 5
+        },
+        {
+          "card_id": "demo_sunforge_ridge",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pyre_glade",
+          "count": 1
+        },
+        {
+          "card_id": "v5_convoke_march",
+          "count": 3
+        },
+        {
+          "card_id": "v5_convoke_golem",
+          "count": 3
+        },
+        {
+          "card_id": "v5_kicker_bolt",
+          "count": 3
+        },
+        {
+          "card_id": "v5_kicker_warden",
+          "count": 3
+        },
+        {
+          "card_id": "demo_lantern_squires",
+          "count": 3
+        },
+        {
+          "card_id": "demo_sapling_tender",
+          "count": 3
+        },
+        {
+          "card_id": "demo_sun_duelist",
+          "count": 2
+        },
+        {
+          "card_id": "demo_forge_hound",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "v5_allies_oath",
+      "name": "Allies' Oath",
+      "archetype_tag": "UW Allies",
+      "difficulty_tag": "Veteran",
+      "summary": "Guard Soren and Lyra behind steady blockers while climbing toward Emblem ultimates.",
+      "cards": [
+        {
+          "card_id": "demo_plains",
+          "count": 8
+        },
+        {
+          "card_id": "demo_island",
+          "count": 8
+        },
+        {
+          "card_id": "demo_sky_citadel",
+          "count": 2
+        },
+        {
+          "card_id": "v5_ally_soren",
+          "count": 2
+        },
+        {
+          "card_id": "v5_ally_lyra",
+          "count": 2
+        },
+        {
+          "card_id": "v5_dfc_lantern",
+          "count": 2
+        },
+        {
+          "card_id": "v5_adv_blade",
+          "count": 2
+        },
+        {
+          "card_id": "demo_ward_guard",
+          "count": 3
+        },
+        {
+          "card_id": "demo_cloud_scribe",
+          "count": 3
+        },
+        {
+          "card_id": "demo_wind_owl",
+          "count": 2
+        },
+        {
+          "card_id": "demo_arcane_halt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_dawn_warden",
+          "count": 2
+        },
+        {
+          "card_id": "demo_tide_courier",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "v5_shifting_paths",
+      "name": "Shifting Paths",
+      "archetype_tag": "URG Multi-Face",
+      "difficulty_tag": "Veteran",
+      "summary": "Adapt every draw with Adventures, transforming threats, and flexible Modal DFCs.",
+      "cards": [
+        {
+          "card_id": "demo_forest",
+          "count": 5
+        },
+        {
+          "card_id": "demo_island",
+          "count": 5
+        },
+        {
+          "card_id": "demo_mountain",
+          "count": 4
+        },
+        {
+          "card_id": "demo_mist_canopy",
+          "count": 1
+        },
+        {
+          "card_id": "demo_pyre_glade",
+          "count": 1
+        },
+        {
+          "card_id": "v5_adv_scout",
+          "count": 3
+        },
+        {
+          "card_id": "v5_dfc_monk",
+          "count": 3
+        },
+        {
+          "card_id": "v5_mdfc_grove",
+          "count": 3
+        },
+        {
+          "card_id": "v5_mdfc_spark",
+          "count": 3
+        },
+        {
+          "card_id": "demo_aether_opt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_cinder_bolt",
+          "count": 2
+        },
+        {
+          "card_id": "demo_grove_stag",
+          "count": 2
+        },
+        {
+          "card_id": "demo_frost_bind",
+          "count": 2
+        },
+        {
+          "card_id": "demo_spark_runner",
+          "count": 2
+        },
+        {
+          "card_id": "demo_briar_surge",
+          "count": 2
+        }
+      ]
     }
   ]
 }

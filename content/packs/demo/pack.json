@@ -3,8 +3,8 @@
   "id": "demo",
   "display_name": "ManaClub Demo",
   "author": "ManaClub",
-  "version": "2.0.0",
-  "description": "Original 6-club tactical card RPG showcase pack with puzzles, quests, a recurring rival arc, and a singleton draft cube.",
+  "version": "3.0.0",
+  "description": "Original 6-club tactical card RPG showcase pack with v5 mechanics, branching beats, the Relic Spire, puzzles, quests, rival arc, and draft cube.",
   "icon": "badge_citadel",
   "currency_name": "Coins",
   "min_deck_size": 40,
@@ -22,7 +22,14 @@
     "boss_bgm": "boss_bgm",
     "cup_bgm": "cup_bgm",
     "puzzle_bgm": "puzzle_bgm",
-    "victory_bgm": "victory_bgm"
+    "victory_bgm": "victory_bgm",
+    "spire_bgm": "spire_bgm",
+    "adaptive_layers": {
+      "duel_bgm": {
+        "tension_stem": "duel_tension_stem",
+        "low_life_stem": "duel_low_life_stem"
+      }
+    }
   },
   "art_sheets": {
     "card_art": "card_art",
@@ -341,6 +348,18 @@
         "demo_canopy_elder",
         "demo_ballad_of_roots"
       ]
+    }
+  ],
+  "locales": [
+    {
+      "code": "en",
+      "display_name": "English",
+      "file": "locales/en.json"
+    },
+    {
+      "code": "es",
+      "display_name": "Español",
+      "file": "locales/es.json"
     }
   ]
 }

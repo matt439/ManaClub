@@ -1,6 +1,7 @@
 #include "game/duel_hud.h"
 
 #include "game/card_renderer.h"
+#include "game/pack_assets.h"
 
 #include <algorithm>
 #include <array>
@@ -560,11 +561,12 @@ void draw_duel_top_bar(labrador::DrawList& list, const labrador::RenderResources
 								 model.projected_lethal, model.pulse_time, model.reduce_motion);
 	}
 
-	draw_ui_text(list, mono_font,
-				 truncate_text(resources, mono_font, model.opponent_name,
-							   layout.opp_name_rect.width, model.camera_scale),
-				 labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f),
-				 pal.text);
+	const bool opp_has_allies = model.opponent_ally_count > 0;
+	const float opp_name_w = layout.opp_name_rect.width - (opp_has_allies ? 34.0f : 0.0f);
+	draw_ui_text(
+		list, mono_font,
+		truncate_text(resources, mono_font, model.opponent_name, opp_name_w, model.camera_scale),
+		labrador::Vector2F(layout.opp_name_rect.x, layout.opp_name_rect.y + 1.0f), pal.text);
 
 	const bool has_mod = !model.modifier_short_tag.empty();
 	if (has_mod)
@@ -593,9 +595,22 @@ void draw_duel_top_bar(labrador::DrawList& list, const labrador::RenderResources
 
 	const std::string opp_counts = "H:" + std::to_string(model.opponent_hand_count) +
 								   " L:" + std::to_string(model.opponent_library_count);
-	draw_ui_text(list, small_font, opp_counts,
-				 labrador::Vector2F(layout.opp_counts_rect.x, layout.opp_counts_rect.y + 2.0f),
-				 pal.text_muted);
+	if (opp_has_allies)
+	{
+		// Compact counts beside the name; the counts rect is covered by ally chips.
+		draw_ui_text(list, small_font,
+					 "H" + std::to_string(model.opponent_hand_count) + " L" +
+						 std::to_string(model.opponent_library_count),
+					 labrador::Vector2F(layout.opp_name_rect.x + opp_name_w + 2.0f,
+										layout.opp_name_rect.y + 3.0f),
+					 pal.text_muted);
+	}
+	else
+	{
+		draw_ui_text(list, small_font, opp_counts,
+					 labrador::Vector2F(layout.opp_counts_rect.x, layout.opp_counts_rect.y + 2.0f),
+					 pal.text_muted);
+	}
 
 	const bool cb = colorblind_mode();
 	for (const DuelLandBadge& badge : model.opponent_lands)
@@ -1150,6 +1165,96 @@ void draw_duel_banner_strip(labrador::DrawList& list, const labrador::RenderReso
 										 layout.tutorial_banner_rect.width - 8.0f,
 										 model.camera_scale),
 						   pal.success);
+	}
+}
+
+void draw_ally_chips(labrador::DrawList& list, const labrador::RenderResources& resources,
+					 labrador::FontHandle small_font, const PackAssets* assets,
+					 std::span<const labrador::RectangleF, 2> rects,
+					 std::span<const DuelAllyChipItem> allies, const PaletteColours& pal,
+					 float pulse_time, bool reduce_motion)
+{
+	if (allies.empty())
+	{
+		return;
+	}
+	const std::size_t count = std::min<std::size_t>(allies.size(), 2u);
+	const bool pulse_on = reduce_motion || (std::sin(pulse_time * 8.0f) >= 0.0f);
+	const labrador::Colour dark(8, 10, 14);
+
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const DuelAllyChipItem& ally = allies[i];
+		const labrador::RectangleF& rect = rects[i];
+		if (rect.width < 12.0f || rect.height < 12.0f)
+		{
+			continue;
+		}
+		const labrador::Colour tint =
+			ally.color.has_value() ? pal.mana_colors[rules::color_index(*ally.color)] : pal.accent;
+		const labrador::Colour border =
+			ally.is_attack_target
+				? (pulse_on ? pal.danger : pal.accent)
+				: (ally.is_legal_target
+					   ? pal.accent
+					   : (ally.selected ? pal.success
+										: (ally.activated_this_turn ? pal.border : tint)));
+		const float border_w =
+			(ally.is_attack_target || ally.is_legal_target || ally.selected) ? 2.0f : 1.5f;
+
+		draw_panel(list, rect, border, pal.bg, border_w);
+		const labrador::RectangleF art_inner(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f,
+											 rect.height - 4.0f);
+		const std::string_view art_id =
+			!ally.art_key.empty() ? std::string_view(ally.art_key) : std::string_view(ally.card_id);
+		const bool drew_art =
+			(assets != nullptr && assets->draw_card_art(list, resources, art_id, art_inner));
+		if (!drew_art)
+		{
+			list.draw_rect(art_inner, tint.premultiplied(0.38f));
+		}
+		if (ally.activated_this_turn)
+		{
+			list.draw_rect(art_inner, labrador::Colour::black.premultiplied(0.38f));
+		}
+
+		// Loyalty diamond badge (bottom-center of chip).
+		const float cx = std::floor(rect.x + rect.width * 0.5f);
+		const float cy = std::floor(rect.y + rect.height - 6.0f);
+		constexpr float r_outer = 6.5f;
+		constexpr float r_inner = 5.5f;
+		const std::array<labrador::Vector2F, 4> outer_diamond = {{
+			{cx, cy - r_outer},
+			{cx + r_outer, cy},
+			{cx, cy + r_outer},
+			{cx - r_outer, cy},
+		}};
+		const std::array<labrador::Vector2F, 4> inner_diamond = {{
+			{cx, cy - r_inner},
+			{cx + r_inner, cy},
+			{cx, cy + r_inner},
+			{cx - r_inner, cy},
+		}};
+		const labrador::Colour diamond_fill = ally.activated_this_turn ? pal.panel_alt : tint;
+		list.draw_polygon(outer_diamond, dark);
+		list.draw_polygon(inner_diamond, diamond_fill);
+		draw_centered_text(list, resources, small_font,
+						   labrador::RectangleF(cx - 6.0f, cy - 5.0f, 12.0f, 10.0f),
+						   std::to_string(ally.loyalty), contrasting_ink(diamond_fill));
+
+		// Ready '+/-' pip (top-right corner when activatable this turn).
+		if (ally.can_activate && !ally.activated_this_turn)
+		{
+			const labrador::RectangleF pip(rect.x + rect.width - 9.0f, rect.y + 1.0f, 8.0f, 7.0f);
+			draw_panel(list, pip, dark, pal.success, 1.0f);
+			draw_centered_text(list, resources, small_font, pip, "+", contrasting_ink(pal.success));
+		}
+		else if (ally.is_attack_target)
+		{
+			const labrador::RectangleF pip(rect.x + 1.0f, rect.y + 1.0f, 8.0f, 7.0f);
+			draw_panel(list, pip, dark, pal.danger, 1.0f);
+			draw_centered_text(list, resources, small_font, pip, "!", contrasting_ink(pal.danger));
+		}
 	}
 }
 

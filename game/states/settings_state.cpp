@@ -93,6 +93,102 @@ namespace
 		return "Off";
 	}
 
+	struct ThemeChoice
+	{
+		std::string id;
+		std::string label;
+	};
+
+	std::vector<ThemeChoice> build_mood_theme_choices(const world::PackData& pack)
+	{
+		std::vector<ThemeChoice> out;
+		out.push_back(ThemeChoice{"", "DEFAULT"});
+		auto push_unique_choice = [&](const std::string& id, const std::string& name)
+		{
+			if (id.empty() || id == "neutral")
+			{
+				return;
+			}
+			for (const ThemeChoice& existing : out)
+			{
+				if (existing.id == id)
+				{
+					return;
+				}
+			}
+			out.push_back(ThemeChoice{id, name.empty() ? id : name});
+		};
+		for (const world::MoodThemeDef& mood : pack.palette.moods)
+		{
+			push_unique_choice(mood.id, mood.name);
+		}
+		for (const MoodParams& preset : builtin_mood_presets())
+		{
+			push_unique_choice(preset.id, preset.name);
+		}
+		return out;
+	}
+
+	std::string resolve_mood_label(const world::PackData& pack, std::string_view mood_id)
+	{
+		if (mood_id.empty() || mood_id == "neutral")
+		{
+			return "DEFAULT";
+		}
+		for (const ThemeChoice& choice : build_mood_theme_choices(pack))
+		{
+			if (choice.id == mood_id)
+			{
+				return choice.label;
+			}
+		}
+		return std::string(mood_id);
+	}
+
+	std::vector<ThemeChoice> build_locale_choices(const world::PackData& pack)
+	{
+		std::vector<ThemeChoice> out;
+		out.push_back(ThemeChoice{"", "DEFAULT"});
+		for (const world::LocaleManifestEntry& entry : pack.locale_entries)
+		{
+			if (entry.code.empty())
+			{
+				continue;
+			}
+			bool duplicate = false;
+			for (const ThemeChoice& existing : out)
+			{
+				if (existing.id == entry.code)
+				{
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate)
+			{
+				out.push_back(ThemeChoice{
+					entry.code, entry.display_name.empty() ? entry.code : entry.display_name});
+			}
+		}
+		return out;
+	}
+
+	std::string resolve_locale_label(const world::PackData& pack, std::string_view code)
+	{
+		if (code.empty())
+		{
+			return "DEFAULT";
+		}
+		for (const ThemeChoice& choice : build_locale_choices(pack))
+		{
+			if (choice.id == code)
+			{
+				return choice.label;
+			}
+		}
+		return std::string(code);
+	}
+
 	std::string format_toggle_aria(const char* name, bool enabled_state)
 	{
 		return std::string(name) + (enabled_state ? ": ON" : ": OFF");
@@ -295,6 +391,7 @@ namespace
 		music_slider,
 		music_mute,
 		mute_all,
+		adaptive_bgm,
 		// Display
 		filter_row,
 		scaling_row,
@@ -302,6 +399,7 @@ namespace
 		window_scale_row,
 		vsync_toggle,
 		ai_speed,
+		mood_theme,
 		// Accessibility
 		colorblind,
 		high_contrast,
@@ -312,6 +410,7 @@ namespace
 		rumble,
 		casual_assist,
 		auto_resume,
+		language,
 		// Data
 		packs,
 		refresh_packs,
@@ -372,6 +471,7 @@ namespace
 		labrador::RectangleF music_plus{};
 		labrador::RectangleF music_mute{};
 		labrador::RectangleF mute_all{};
+		labrador::RectangleF adaptive_bgm_btn{};
 		labrador::RectangleF audio_status_rect{};
 		labrador::RectangleF audio_tip_rect{};
 		// Display
@@ -392,6 +492,7 @@ namespace
 		labrador::RectangleF web_display_note_rect{};
 		labrador::RectangleF gameplay_label_rect{};
 		labrador::RectangleF ai_speed_btn{};
+		labrador::RectangleF mood_theme_btn{};
 		// Accessibility
 		labrador::RectangleF colorblind_btn{};
 		labrador::RectangleF high_contrast_btn{};
@@ -404,6 +505,7 @@ namespace
 		bool show_rumble_note = false;
 		labrador::RectangleF casual_assist_btn{};
 		labrador::RectangleF auto_resume_btn{};
+		labrador::RectangleF language_btn{};
 		// Data
 		labrador::RectangleF pack_header_rect{};
 		labrador::RectangleF pack_name_rect{};
@@ -459,7 +561,11 @@ namespace
 
 			layout.mute_all = labrador::RectangleF(content_x, y, content_w, 24.0f);
 			layout.focus_items.push_back(ControlId::mute_all);
-			y += 34.0f;
+			y += 29.0f;
+
+			layout.adaptive_bgm_btn = labrador::RectangleF(content_x, y, content_w, 24.0f);
+			layout.focus_items.push_back(ControlId::adaptive_bgm);
+			y += 32.0f;
 
 			layout.audio_status_rect = labrador::RectangleF(content_x, y, content_w, 15.0f);
 			y += 18.0f;
@@ -528,6 +634,10 @@ namespace
 			y += 15.0f;
 			layout.ai_speed_btn = labrador::RectangleF(content_x, y, content_w, 24.0f);
 			layout.focus_items.push_back(ControlId::ai_speed);
+			y += 28.0f;
+
+			layout.mood_theme_btn = labrador::RectangleF(content_x, y, content_w, 24.0f);
+			layout.focus_items.push_back(ControlId::mood_theme);
 			y += 30.0f;
 			layout.content_height = y;
 		}
@@ -579,6 +689,10 @@ namespace
 
 			layout.auto_resume_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
 			layout.focus_items.push_back(ControlId::auto_resume);
+			y += btn_h + gap;
+
+			layout.language_btn = labrador::RectangleF(content_x, y, content_w, btn_h);
+			layout.focus_items.push_back(ControlId::language);
 			y += btn_h + 6.0f;
 
 			layout.content_height = y;
@@ -661,6 +775,9 @@ namespace
 		case ControlId::mute_all:
 			out = layout.mute_all;
 			return true;
+		case ControlId::adaptive_bgm:
+			out = layout.adaptive_bgm_btn;
+			return true;
 		case ControlId::filter_row:
 			out = layout.filter_row_rect;
 			return true;
@@ -678,6 +795,9 @@ namespace
 			return true;
 		case ControlId::ai_speed:
 			out = layout.ai_speed_btn;
+			return true;
+		case ControlId::mood_theme:
+			out = layout.mood_theme_btn;
 			return true;
 		case ControlId::colorblind:
 			out = layout.colorblind_btn;
@@ -705,6 +825,9 @@ namespace
 			return true;
 		case ControlId::auto_resume:
 			out = layout.auto_resume_btn;
+			return true;
+		case ControlId::language:
+			out = layout.language_btn;
 			return true;
 		case ControlId::packs:
 			out = layout.packs_btn;
@@ -803,6 +926,8 @@ namespace
 		case ControlId::mute_all:
 			return format_toggle_aria("Mute all",
 									  effective_sfx_muted(save) && effective_music_muted(save));
+		case ControlId::adaptive_bgm:
+			return format_toggle_aria("Adaptive BGM", save.adaptive_bgm_enabled);
 		case ControlId::filter_row:
 			return std::string("Post-FX filter: ") + display_filter_name(save.display_filter);
 		case ControlId::scaling_row:
@@ -821,6 +946,8 @@ namespace
 			return format_toggle_aria("VSync", session.desktop_prefs().vsync);
 		case ControlId::ai_speed:
 			return save.ai_speed == world::AiSpeed::fast ? "AI speed: Fast" : "AI speed: Normal";
+		case ControlId::mood_theme:
+			return "Mood theme: " + resolve_mood_label(session.pack, save.active_mood_id);
 		case ControlId::colorblind:
 			return format_toggle_aria("Colorblind mode", save.colorblind_mode);
 		case ControlId::high_contrast:
@@ -839,6 +966,8 @@ namespace
 			return format_toggle_aria("Casual assist", save.casual_assist);
 		case ControlId::auto_resume:
 			return format_toggle_aria("Auto-resume", save.auto_resume_on_launch);
+		case ControlId::language:
+			return "Language: " + resolve_locale_label(session.pack, save.active_locale);
 		case ControlId::packs:
 			if (!allow_pack_switch)
 			{
@@ -1010,6 +1139,11 @@ void SettingsState::init()
 	this->focus_index_ = 0;
 	this->focus_pulse_ = 0.0f;
 	this->seen_reload_generation_ = this->session_->reload_generation();
+	this->saved_mood_override_ = this->session_->mood_override();
+	if (!this->saved_mood_override_.empty())
+	{
+		this->session_->clear_mood_override();
+	}
 	this->session_->stop_rumble();
 	set_diagnostics_active_pack(!this->session_->active_pack_id.empty()
 									? this->session_->active_pack_id
@@ -1372,6 +1506,15 @@ void SettingsState::toggle_muted()
 	this->session_->announce_accessibility(format_toggle_aria("Mute all", next_muted), false);
 }
 
+void SettingsState::toggle_adaptive_bgm()
+{
+	const bool next_enabled = !this->session_->save.adaptive_bgm_enabled;
+	this->session_->set_adaptive_bgm_enabled(next_enabled);
+	this->session_->audio.play_sfx(SfxId::ui_tap);
+	this->persist_if_saved();
+	this->session_->announce_accessibility(format_toggle_aria("Adaptive BGM", next_enabled), false);
+}
+
 void SettingsState::set_display_filter(world::DisplayFilter filter)
 {
 	if (this->session_->save.display_filter == filter)
@@ -1452,6 +1595,33 @@ void SettingsState::toggle_ai_speed()
 											   ? "AI speed: Fast"
 											   : "AI speed: Normal",
 										   false);
+}
+
+void SettingsState::cycle_mood_theme(int delta)
+{
+	const std::vector<ThemeChoice> choices = build_mood_theme_choices(this->session_->pack);
+	if (choices.empty())
+	{
+		return;
+	}
+	std::size_t current = 0;
+	for (std::size_t i = 0; i < choices.size(); ++i)
+	{
+		if (choices[i].id == this->session_->save.active_mood_id)
+		{
+			current = i;
+			break;
+		}
+	}
+	const std::size_t count = choices.size();
+	const int step = (delta < 0) ? -1 : 1;
+	const std::size_t next = (current + count + static_cast<std::size_t>(step)) % count;
+	// Bypass any active scene mood override so cycling MOOD previews live in Settings.
+	this->session_->clear_mood_override();
+	this->session_->set_active_mood(choices[next].id);
+	this->session_->audio.play_sfx(SfxId::ui_tap);
+	this->persist_if_saved();
+	this->session_->announce_accessibility("Mood theme: " + choices[next].label, false);
 }
 
 void SettingsState::toggle_colorblind_mode()
@@ -1549,6 +1719,31 @@ void SettingsState::toggle_auto_resume()
 	this->persist_if_saved();
 	this->session_->announce_accessibility(
 		format_toggle_aria("Auto-resume", this->session_->save.auto_resume_on_launch), false);
+}
+
+void SettingsState::cycle_language(int delta)
+{
+	const std::vector<ThemeChoice> choices = build_locale_choices(this->session_->pack);
+	if (choices.empty())
+	{
+		return;
+	}
+	std::size_t current = 0;
+	for (std::size_t i = 0; i < choices.size(); ++i)
+	{
+		if (choices[i].id == this->session_->save.active_locale)
+		{
+			current = i;
+			break;
+		}
+	}
+	const std::size_t count = choices.size();
+	const int step = (delta < 0) ? -1 : 1;
+	const std::size_t next = (current + count + static_cast<std::size_t>(step)) % count;
+	this->session_->set_active_locale(choices[next].id);
+	this->session_->audio.play_sfx(SfxId::ui_tap);
+	this->persist_if_saved();
+	this->session_->announce_accessibility("Language: " + choices[next].label, false);
 }
 
 void SettingsState::activate_packs_button()
@@ -2103,6 +2298,11 @@ void SettingsState::update(float dt)
 		{
 			this->session_->announce_accessibility("Closing settings.", false);
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			if (!this->saved_mood_override_.empty())
+			{
+				this->session_->set_mood_override(this->saved_mood_override_);
+				this->saved_mood_override_.clear();
+			}
 			this->context()->pop();
 		}
 		return;
@@ -2342,6 +2542,9 @@ void SettingsState::update(float dt)
 		case ControlId::mute_all:
 			this->toggle_muted();
 			return;
+		case ControlId::adaptive_bgm:
+			this->toggle_adaptive_bgm();
+			return;
 		case ControlId::filter_row:
 			this->cycle_display_filter(lr_delta);
 			return;
@@ -2382,6 +2585,9 @@ void SettingsState::update(float dt)
 		case ControlId::ai_speed:
 			this->toggle_ai_speed();
 			return;
+		case ControlId::mood_theme:
+			this->cycle_mood_theme(lr_delta);
+			return;
 		case ControlId::colorblind:
 			this->toggle_colorblind_mode();
 			return;
@@ -2408,6 +2614,9 @@ void SettingsState::update(float dt)
 			return;
 		case ControlId::auto_resume:
 			this->toggle_auto_resume();
+			return;
+		case ControlId::language:
+			this->cycle_language(lr_delta);
 			return;
 		case ControlId::refresh_packs:
 			if (lr_delta > 0 && this->focus_index_ + 1 < layout.focus_items.size() &&
@@ -2477,6 +2686,9 @@ void SettingsState::update(float dt)
 		case ControlId::mute_all:
 			this->toggle_muted();
 			return;
+		case ControlId::adaptive_bgm:
+			this->toggle_adaptive_bgm();
+			return;
 		case ControlId::filter_row:
 			this->cycle_display_filter(1);
 			return;
@@ -2518,6 +2730,9 @@ void SettingsState::update(float dt)
 		case ControlId::ai_speed:
 			this->toggle_ai_speed();
 			return;
+		case ControlId::mood_theme:
+			this->cycle_mood_theme(1);
+			return;
 		case ControlId::colorblind:
 			this->toggle_colorblind_mode();
 			return;
@@ -2544,6 +2759,9 @@ void SettingsState::update(float dt)
 			return;
 		case ControlId::auto_resume:
 			this->toggle_auto_resume();
+			return;
+		case ControlId::language:
+			this->cycle_language(1);
 			return;
 		case ControlId::packs:
 			this->activate_packs_button();
@@ -2583,6 +2801,11 @@ void SettingsState::update(float dt)
 			this->session_->stop_rumble();
 			this->session_->announce_accessibility("Closing settings.", false);
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			if (!this->saved_mood_override_.empty())
+			{
+				this->session_->set_mood_override(this->saved_mood_override_);
+				this->saved_mood_override_.clear();
+			}
 			this->context()->pop();
 			return;
 		}
@@ -2612,6 +2835,11 @@ void SettingsState::update(float dt)
 		this->session_->stop_rumble();
 		this->session_->announce_accessibility("Closing settings.", false);
 		this->session_->audio.play_sfx(SfxId::ui_back);
+		if (!this->saved_mood_override_.empty())
+		{
+			this->session_->set_mood_override(this->saved_mood_override_);
+			this->saved_mood_override_.clear();
+		}
 		this->context()->pop();
 		return;
 	}
@@ -2680,6 +2908,10 @@ void SettingsState::update(float dt)
 		{
 			this->toggle_muted();
 		}
+		else if (contains(shift_rect_y(layout.adaptive_bgm_btn, content_origin_y), tap_pos))
+		{
+			this->toggle_adaptive_bgm();
+		}
 		return;
 	}
 
@@ -2739,6 +2971,11 @@ void SettingsState::update(float dt)
 			this->toggle_ai_speed();
 			return;
 		}
+		if (contains(shift_rect_y(layout.mood_theme_btn, content_origin_y), tap_pos))
+		{
+			this->cycle_mood_theme(1);
+			return;
+		}
 		return;
 	}
 
@@ -2779,6 +3016,10 @@ void SettingsState::update(float dt)
 		else if (contains(shift_rect_y(layout.auto_resume_btn, content_origin_y), tap_pos))
 		{
 			this->toggle_auto_resume();
+		}
+		else if (contains(shift_rect_y(layout.language_btn, content_origin_y), tap_pos))
+		{
+			this->cycle_language(1);
 		}
 		return;
 	}
@@ -2989,6 +3230,9 @@ void SettingsState::draw(labrador::Renderer& renderer) const
 			draw_toggle_button(list, resources, session.mono_font,
 							   shift_rect_y(layout.mute_all, origin_y), "MUTE ALL", all_muted,
 							   palette);
+			draw_toggle_button(list, resources, session.mono_font,
+							   shift_rect_y(layout.adaptive_bgm_btn, origin_y), "ADAPTIVE BGM",
+							   session.save.adaptive_bgm_enabled, palette);
 
 			const bool device_audio_unlocked =
 				(session.app != nullptr && session.app->audio_device() != nullptr)
@@ -3114,6 +3358,15 @@ void SettingsState::draw(labrador::Renderer& renderer) const
 			draw_button(
 				list, resources, session.mono_font, shift_rect_y(layout.ai_speed_btn, origin_y),
 				fast_ai ? "AI SPEED: FAST" : "AI SPEED: NORMAL", palette, true, fast_ai, false);
+			const std::string mood_label = truncate_text(
+				resources, session.mono_font,
+				"MOOD: " + resolve_mood_label(session.pack, session.save.active_mood_id),
+				content_w - 8.0f, cam_scale);
+			const bool mood_active =
+				!session.save.active_mood_id.empty() && session.save.active_mood_id != "neutral";
+			draw_button(list, resources, session.mono_font,
+						shift_rect_y(layout.mood_theme_btn, origin_y), mood_label, palette, true,
+						mood_active, false);
 		}
 		else if (this->category_ == Category::accessibility)
 		{
@@ -3154,6 +3407,14 @@ void SettingsState::draw(labrador::Renderer& renderer) const
 			draw_toggle_button(list, resources, session.mono_font,
 							   shift_rect_y(layout.auto_resume_btn, origin_y), "AUTO-RESUME",
 							   session.save.auto_resume_on_launch, palette);
+			const std::string lang_label = truncate_text(
+				resources, session.mono_font,
+				"LANGUAGE: " + resolve_locale_label(session.pack, session.save.active_locale),
+				content_w - 8.0f, cam_scale);
+			const bool lang_active = !session.save.active_locale.empty();
+			draw_button(list, resources, session.mono_font,
+						shift_rect_y(layout.language_btn, origin_y), lang_label, palette, true,
+						lang_active, false);
 		}
 		else // Category::data
 		{

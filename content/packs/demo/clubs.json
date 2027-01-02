@@ -211,7 +211,8 @@
             "facing": "right"
           }
         ]
-      }
+      },
+      "mood_id": "dusk_warm"
     },
     {
       "id": "verdant_court",
@@ -401,7 +402,8 @@
             "facing": "left"
           }
         ]
-      }
+      },
+      "mood_id": "pocket_green"
     },
     {
       "id": "aether_spire",
@@ -669,7 +671,8 @@
             "facing": "right"
           }
         ]
-      }
+      },
+      "mood_id": "astral_spire"
     },
     {
       "id": "obsidian_vault",
@@ -855,7 +858,8 @@
             "facing": "left"
           }
         ]
-      }
+      },
+      "mood_id": "crimson_tension"
     },
     {
       "id": "sunforge_bastion",
@@ -1050,7 +1054,8 @@
             "facing": "right"
           }
         ]
-      }
+      },
+      "mood_id": "dusk_warm"
     },
     {
       "id": "grand_citadel",
@@ -1265,7 +1270,8 @@
             "facing": "down"
           }
         ]
-      }
+      },
+      "mood_id": "astral_spire"
     }
   ]
 }

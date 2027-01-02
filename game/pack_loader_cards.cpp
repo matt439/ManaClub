@@ -19,49 +19,7 @@ namespace manaclub::game::pack_loader_detail
 {
 rules::SpellEffect load_effect(const labrador::JsonValue& node)
 {
-	constexpr std::array<std::string_view, 12> allowed = {
-		"kind",
-		"amount",
-		"power_delta",
-		"toughness_delta",
-		"target",
-		"token_id",
-		"mana_color",
-		"use_x",
-		"enters_tapped",
-		"haste",
-		"sacrifice_at_end_step",
-		"grants_keywords",
-	};
-	node.reject_unknown_keys(allowed);
-
-	rules::SpellEffect effect;
-	effect.kind = codec::parse_enum_field(node, "kind", rules::parse_effect_kind);
-	effect.amount = node.integer_or("amount", 0);
-	effect.power_delta = node.integer_or("power_delta", 0);
-	effect.toughness_delta = node.integer_or("toughness_delta", 0);
-	effect.use_x = node.boolean_or("use_x", false);
-	effect.enters_tapped = node.boolean_or("enters_tapped", false);
-	effect.haste = node.boolean_or("haste", false);
-	effect.sacrifice_at_end_step = node.boolean_or("sacrifice_at_end_step", false);
-	if (node.has("grants_keywords"))
-	{
-		effect.grants_keywords =
-			codec::read_keyword_array(node.array("grants_keywords"), "grants_keywords");
-	}
-	if (node.has("target"))
-	{
-		effect.target = codec::parse_enum_field(node, "target", rules::parse_effect_target);
-	}
-	if (node.has("token_id"))
-	{
-		effect.token_card_id = node.identifier("token_id");
-	}
-	if (node.has("mana_color"))
-	{
-		effect.mana_color = codec::parse_enum_field(node, "mana_color", rules::parse_mana_color);
-	}
-	return effect;
+	return codec::read_spell_effect(node);
 }
 
 rules::ModalOption load_modal_option(const labrador::JsonValue& node)
@@ -198,31 +156,7 @@ rules::ActivatedAbilityDef load_activated_ability(const labrador::JsonValue& nod
 
 rules::StaticBuffDef load_static_buff(const labrador::JsonValue& node)
 {
-	constexpr std::array<std::string_view, 7> allowed = {
-		"scope",	"subtype",	  "power_delta",	   "toughness_delta",
-		"keywords", "ward_delta", "protection_colors",
-	};
-	node.reject_unknown_keys(allowed);
-
-	rules::StaticBuffDef buff;
-	if (node.has("scope"))
-	{
-		buff.scope = codec::parse_enum_field(node, "scope", rules::parse_static_buff_scope);
-	}
-	buff.subtype = node.string_or("subtype", "");
-	buff.power_delta = node.integer_or("power_delta", 0);
-	buff.toughness_delta = node.integer_or("toughness_delta", 0);
-	buff.ward_delta = node.integer_or("ward_delta", 0);
-	if (node.has("keywords"))
-	{
-		buff.keywords = codec::read_keyword_array(node.array("keywords"), "keywords");
-	}
-	if (node.has("protection_colors"))
-	{
-		buff.protection_colors =
-			codec::read_mana_color_flags(node.array("protection_colors"), "protection_colors");
-	}
-	return buff;
+	return codec::read_static_buff_def(node);
 }
 
 rules::CostModifierDef load_cost_modifier(const labrador::JsonValue& node)
@@ -277,74 +211,196 @@ rules::StaticRuleDef load_static_rule(const labrador::JsonValue& node)
 
 rules::TriggerDef load_trigger(const labrador::JsonValue& node)
 {
-	constexpr std::array<std::string_view, 3> allowed = {
-		"event",
-		"effect",
+	return codec::read_trigger_def(node);
+}
+
+rules::EmblemDef load_emblem(const labrador::JsonValue& node)
+{
+	return codec::read_emblem_def(node);
+}
+
+rules::LoyaltyAbilityDef load_loyalty_ability(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 4> allowed = {
+		"label",
+		"loyalty_delta",
 		"effects",
+		"creates_emblem",
 	};
 	node.reject_unknown_keys(allowed);
 
-	rules::TriggerDef trigger;
-	trigger.event = codec::parse_enum_field(node, "event", rules::parse_trigger_event);
-	if (node.has("effect") && node.has("effects"))
+	rules::LoyaltyAbilityDef ab;
+	ab.label = node.string_or("label", "");
+	ab.loyalty_delta = node.integer_or("loyalty_delta", 0);
+	if (node.has("effects"))
 	{
-		throw std::runtime_error(node.where() + ": cannot specify both 'effect' and 'effects'.");
-	}
-	if (node.has("effect"))
-	{
-		rules::SpellEffect eff = load_effect(node.object("effect"));
-		if (eff.kind != rules::EffectKind::none)
+		const labrador::JsonValue effs = node.array("effects");
+		codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
+		ab.effects.reserve(effs.size());
+		for (std::size_t i = 0; i < effs.size(); ++i)
 		{
-			trigger.effects.push_back(std::move(eff));
+			ab.effects.push_back(load_effect(effs.at(i)));
 		}
+	}
+	if (node.has("creates_emblem"))
+	{
+		ab.creates_emblem = load_emblem(node.object("creates_emblem"));
+	}
+	return ab;
+}
+
+rules::CardFaceDef load_card_face(const labrador::JsonValue& node, std::string_view card_id)
+{
+	constexpr std::array<std::string_view, 23> allowed = {
+		"name",
+		"cost",
+		"type",
+		"subtypes",
+		"produces",
+		"produces_colors",
+		"enters_tapped",
+		"color",
+		"power",
+		"toughness",
+		"starting_loyalty",
+		"ward_cost",
+		"keywords",
+		"effects",
+		"activated_abilities",
+		"static_buffs",
+		"triggers",
+		"loyalty_abilities",
+		"rules_text",
+		"flavor_text",
+		"art",
+		"protection_colors",
+		"replacements",
+	};
+	node.reject_unknown_keys(allowed);
+
+	rules::CardFaceDef face;
+	face.name = node.string("name");
+	if (node.has("cost"))
+	{
+		face.cost = codec::parse_enum_field(node, "cost", rules::parse_mana_cost);
+	}
+	if (node.has("type"))
+	{
+		face.type = codec::parse_enum_field(node, "type", rules::parse_card_type);
+	}
+	if (node.has("subtypes"))
+	{
+		face.subtypes = codec::read_string_array(node, "subtypes");
+	}
+	auto push_unique_color = [&](rules::ManaColor c) noexcept
+	{
+		if (!face.produces_colors.contains(c))
+		{
+			face.produces_colors.push_back(c);
+		}
+	};
+	if (node.has("produces"))
+	{
+		push_unique_color(codec::parse_enum_field(node, "produces", rules::parse_mana_color));
+	}
+	if (node.has("produces_colors"))
+	{
+		for (const rules::ManaColor c : codec::read_color_array(node, "produces_colors"))
+		{
+			push_unique_color(c);
+		}
+	}
+	face.enters_tapped = node.boolean_or("enters_tapped", false);
+	if (node.has("color"))
+	{
+		face.color = codec::parse_enum_field(node, "color", rules::parse_mana_color);
+	}
+	face.power = node.integer_or("power", 0);
+	face.toughness = node.integer_or("toughness", 0);
+	face.starting_loyalty = node.integer_or("starting_loyalty", 0);
+	if (face.starting_loyalty < 0)
+	{
+		throw std::runtime_error(node.where() + ": card '" + std::string(card_id) +
+								 "' back_face field 'starting_loyalty' must be >= 0 (got " +
+								 std::to_string(face.starting_loyalty) + ").");
+	}
+	face.ward_cost = node.integer_or("ward_cost", 0);
+	if (face.ward_cost < 0)
+	{
+		throw std::runtime_error(node.where() + ": card '" + std::string(card_id) +
+								 "' back_face field 'ward_cost' must be >= 0 (got " +
+								 std::to_string(face.ward_cost) + ").");
+	}
+	if (node.has("keywords"))
+	{
+		face.keywords = codec::read_keyword_array(node.array("keywords"), "keywords");
 	}
 	if (node.has("effects"))
 	{
 		const labrador::JsonValue effs = node.array("effects");
 		codec::require_element_limit(effs, effs.size(), codec::k_max_array_items, "effects");
-		trigger.effects.reserve(effs.size());
+		face.effects.reserve(effs.size());
 		for (std::size_t i = 0; i < effs.size(); ++i)
 		{
-			trigger.effects.push_back(load_effect(effs.at(i)));
+			face.effects.push_back(load_effect(effs.at(i)));
 		}
 	}
-	return trigger;
-}
-
-rules::EmblemDef load_emblem(const labrador::JsonValue& node)
-{
-	constexpr std::array<std::string_view, 4> allowed = {
-		"id",
-		"label",
-		"static_buffs",
-		"triggers",
-	};
-	node.reject_unknown_keys(allowed);
-
-	rules::EmblemDef emb;
-	emb.id = node.string_or("id", "");
-	emb.label = node.string_or("label", "");
+	if (node.has("activated_abilities"))
+	{
+		const labrador::JsonValue abs = node.array("activated_abilities");
+		codec::require_element_limit(abs, abs.size(), codec::k_max_array_items,
+									 "activated_abilities");
+		face.activated_abilities.reserve(abs.size());
+		for (std::size_t i = 0; i < abs.size(); ++i)
+		{
+			face.activated_abilities.push_back(load_activated_ability(abs.at(i)));
+		}
+	}
 	if (node.has("static_buffs"))
 	{
 		const labrador::JsonValue buffs = node.array("static_buffs");
-		codec::require_element_limit(buffs, buffs.size(), 64u, "static_buffs");
-		emb.static_buffs.reserve(buffs.size());
+		codec::require_element_limit(buffs, buffs.size(), codec::k_max_array_items, "static_buffs");
+		face.static_buffs.reserve(buffs.size());
 		for (std::size_t i = 0; i < buffs.size(); ++i)
 		{
-			emb.static_buffs.push_back(load_static_buff(buffs.at(i)));
+			face.static_buffs.push_back(load_static_buff(buffs.at(i)));
 		}
 	}
 	if (node.has("triggers"))
 	{
 		const labrador::JsonValue triggers = node.array("triggers");
-		codec::require_element_limit(triggers, triggers.size(), 64u, "triggers");
-		emb.triggers.reserve(triggers.size());
+		codec::require_element_limit(triggers, triggers.size(), codec::k_max_array_items,
+									 "triggers");
+		face.triggers.reserve(triggers.size());
 		for (std::size_t i = 0; i < triggers.size(); ++i)
 		{
-			emb.triggers.push_back(load_trigger(triggers.at(i)));
+			face.triggers.push_back(load_trigger(triggers.at(i)));
 		}
 	}
-	return emb;
+	if (node.has("loyalty_abilities"))
+	{
+		const labrador::JsonValue labs = node.array("loyalty_abilities");
+		codec::require_element_limit(labs, labs.size(), 16u, "loyalty_abilities");
+		face.loyalty_abilities.reserve(labs.size());
+		for (std::size_t i = 0; i < labs.size(); ++i)
+		{
+			face.loyalty_abilities.push_back(load_loyalty_ability(labs.at(i)));
+		}
+	}
+	face.rules_text = node.string_or("rules_text", "");
+	face.flavor_text = node.string_or("flavor_text", "");
+	face.art = node.string_or("art", "");
+	if (node.has("protection_colors"))
+	{
+		face.protection_colors =
+			codec::read_mana_color_flags(node.array("protection_colors"), "protection_colors");
+	}
+	if (node.has("replacements"))
+	{
+		face.replacements =
+			codec::read_replacement_defs(node.array("replacements"), "replacements");
+	}
+	return face;
 }
 
 rules::MatchSideOverrides load_match_side_overrides(const labrador::JsonValue& node)
@@ -406,7 +462,7 @@ std::vector<rules::CardDef> load_cards(const labrador::JsonDocument& doc,
 	root.reject_unknown_keys(root_allowed);
 
 	const labrador::JsonValue cards_node = root.array("cards");
-	constexpr std::array<std::string_view, 43> card_allowed = {
+	constexpr std::array<std::string_view, 54> card_allowed = {
 		"id",
 		"name",
 		"cost",
@@ -450,6 +506,17 @@ std::vector<rules::CardDef> load_cards(const labrador::JsonDocument& doc,
 		"art",
 		"single_price",
 		"purchasable_single",
+		"has_delve",
+		"has_convoke",
+		"escape_cost",
+		"escape_exile_count",
+		"kicker_cost",
+		"kicked_effects",
+		"kicked_plus_counters",
+		"starting_loyalty",
+		"loyalty_abilities",
+		"multi_face_kind",
+		"back_face",
 	};
 
 	codec::require_element_limit(cards_node, cards_node.size(), codec::k_max_array_items, "cards");
@@ -727,6 +794,91 @@ std::vector<rules::CardDef> load_cards(const labrador::JsonDocument& doc,
 				card.single_price = price;
 			}
 			card.purchasable_single = node.boolean_or("purchasable_single", true);
+			card.has_delve = node.boolean_or("has_delve", false);
+			card.has_convoke = node.boolean_or("has_convoke", false);
+			if (node.has("escape_cost"))
+			{
+				const std::string text = node.string("escape_cost");
+				if (!text.empty())
+				{
+					try
+					{
+						card.escape_cost = rules::parse_mana_cost(text);
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": card '" + card.id +
+												 "' field 'escape_cost': " + err.what());
+					}
+				}
+			}
+			card.escape_exile_count = node.integer_or("escape_exile_count", 0);
+			if (card.escape_exile_count < 0)
+			{
+				throw std::runtime_error(node.where() + ": card '" + card.id +
+										 "' field 'escape_exile_count' must be >= 0 (got " +
+										 std::to_string(card.escape_exile_count) + ").");
+			}
+			if (node.has("kicker_cost"))
+			{
+				const std::string text = node.string("kicker_cost");
+				if (!text.empty())
+				{
+					try
+					{
+						card.kicker_cost = rules::parse_mana_cost(text);
+					}
+					catch (const std::invalid_argument& err)
+					{
+						throw std::runtime_error(node.where() + ": card '" + card.id +
+												 "' field 'kicker_cost': " + err.what());
+					}
+				}
+			}
+			if (node.has("kicked_effects"))
+			{
+				const labrador::JsonValue keffs = node.array("kicked_effects");
+				codec::require_element_limit(keffs, keffs.size(), codec::k_max_array_items,
+											 "kicked_effects");
+				card.kicked_effects.reserve(keffs.size());
+				for (std::size_t j = 0; j < keffs.size(); ++j)
+				{
+					card.kicked_effects.push_back(load_effect(keffs.at(j)));
+				}
+			}
+			card.kicked_plus_counters = node.integer_or("kicked_plus_counters", 0);
+			if (card.kicked_plus_counters < 0)
+			{
+				throw std::runtime_error(node.where() + ": card '" + card.id +
+										 "' field 'kicked_plus_counters' must be >= 0 (got " +
+										 std::to_string(card.kicked_plus_counters) + ").");
+			}
+			card.starting_loyalty = node.integer_or("starting_loyalty", 0);
+			if (card.starting_loyalty < 0)
+			{
+				throw std::runtime_error(node.where() + ": card '" + card.id +
+										 "' field 'starting_loyalty' must be >= 0 (got " +
+										 std::to_string(card.starting_loyalty) + ").");
+			}
+			if (node.has("loyalty_abilities"))
+			{
+				const labrador::JsonValue labs = node.array("loyalty_abilities");
+				codec::require_element_limit(labs, labs.size(), 16u, "loyalty_abilities");
+				card.loyalty_abilities.reserve(labs.size());
+				for (std::size_t j = 0; j < labs.size(); ++j)
+				{
+					card.loyalty_abilities.push_back(load_loyalty_ability(labs.at(j)));
+				}
+			}
+			if (node.has("multi_face_kind"))
+			{
+				card.multi_face_kind =
+					codec::parse_enum_field(node, "multi_face_kind", rules::parse_multi_face_kind);
+			}
+			if (node.has("back_face"))
+			{
+				card.back_face = load_card_face(node.object("back_face"), card.id);
+			}
 			cards.push_back(std::move(card));
 		}
 		catch (const std::exception& err)

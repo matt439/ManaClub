@@ -9,42 +9,65 @@ A reusable, franchise-neutral **MTG-style Club RPG** built on the
 - **256-color retro aesthetic:** pack-defined palettes, paletted mode `'P'` PNG
   art, optional Handheld LCD / Retro CRT shaders, and full colorblind,
   high-contrast, large-text, tap-only, left-handed, and reduce-motion options.
-- **Rich Club RPG loop (Save v9, Resume v4):** 18 portrait screens covering
-  walkable clubs with Fast-Travel Map, bespoke `ClubProp` lore props, recurring
-  rivals & side-missions, hidden Secret Challengers, deterministic Hub visitors
-  (Club Scout & rotating Card Trader), **Master League / New Game+** with
+- **Rich Club RPG loop (Save v10, Resume v5, sidecar Replay v1 & Spire v1):** 20 portrait screens (including `ReplayState` and `SpireState`) covering
+  walkable clubs with Fast-Travel Map, bespoke `ClubProp` lore props,
+  declarative **Clubhouse Beat Sheets** (`beats.json`), branching quests,
+  recurring rivals & side-missions, hidden Secret Challengers, deterministic Hub
+  visitors (Club Scout & rotating Card Trader), **Relic Spire** repeatable
+  roguelite runs (`spire.json`, `EmblemDef` relics, isolated
+  `spire_run_<pack_id>.json` + `.bak`), **Master League / New Game+** with
   rotating Title Defense, **8-entrant Knockout Bracket, 4-round Swiss League,
   and UTC-seeded Daily/Weekly Challenge Cups** with Opponent Scouting,
-  Phantom & Keeper Limited Draft/Sealed (with curated cubes), 12-slot decks
-  with 15-card sideboards, Pre-Duel Sideboard Swap, opening-hand **Goldfisher**
-  (100-hand Monte Carlo + T1–T3 curve sim), **Skirmish Playtest Lab**
-  (Spectator AI-vs-AI, Goldfish seat, `SandboxConfig` presets, combinable
-  `ModifierFlags`), `MC2:` share codes, Crafting Shards/Salvage, rotating shop
-  deals (`purchased_shop_deals`), cosmetics (`quest_only` supported, duplicate
-  quest-cosmetic Coin/shard refunds) & tilt-reactive foil upgrades,
-  bounties, quests, achievements, optional `casual_assist`, **6-Lesson
-  Interactive Academy**, **Lethal + Survival Duel Puzzles** with progressive
-  hints & 24-step undo, pack-authored numeric **`AiProfile` + honest `ai_tells`**,
-  and **`MatchEvent`-driven kinesthetics** (integer-snapped hitstop, `CardSlam`,
-  anchor-aware VFX, 4×4 Bayer ordered-dither transitions, PolyBLEP/PolyBLAMP
-  pitch-escalating SFX with `counter_shatter`, and cooldown-gated Web haptics /
-  gamepad rumble).
-- **Data-driven content packs (additive v1 schema, Demo Pack 2.0, v4.0 mechanics):** this repository ships only the
-  original `demo` pack (**192 cards [188 collectible, 4 tokens], 46 decks, 6
-  clubs / 18 NPCs [16 regular + 2 secret challengers, 8 NPCs with `ai_profile`
-  + `ai_tells`, 13 `ClubProp` lore props, 1 Champion `EmblemDef`], 9 boosters,
-  32 verified Duel Puzzles [29 lethal, 3 survive], 5 quests, 5 bounties, 5 pack
-  achievements, 1 rival arc [3 stages, all with `ai_profile` + `ai_tells`],
-  optional `tutorial.json` [12 declarative hints], 13 cosmetics [2 `quest_only`],
-  and 1 singleton cube [120 cards]**). External packs attach via gitignored
+  Phantom & Keeper Limited Draft/Sealed (with curated cubes and signal-reading
+  / lane-cutting 4-seat bots via `DraftSeatMemory`), 12-slot decks with 15-card
+  sideboards, Pre-Duel Sideboard Swap, opening-hand **Goldfisher** (100-hand
+  Monte Carlo + T1–T3 curve sim), **Skirmish Playtest Lab** (Spectator
+  AI-vs-AI, Goldfish seat, `SandboxConfig` presets, combinable `ModifierFlags`),
+  `MC2:` share codes, Crafting Shards/Salvage, rotating shop deals
+  (`purchased_shop_deals`), cosmetics (`quest_only` supported, duplicate
+  quest-cosmetic Coin/shard refunds) & tilt-reactive foil upgrades, bounties,
+  quests, achievements, optional `casual_assist`, **6-Lesson Interactive
+  Academy**, **Lethal + Survival Duel Puzzles** with progressive hints &
+  24-step undo, pack-authored numeric **`AiProfile` + honest `ai_tells`**,
+  fair **`PlayerMatchView`-scoped Determinized ISMCTS/Beam AI & zero-LLM
+  Blunder Coach + "What-If?" Skirmish branch** over sidecar `ReplayEnvelope v1`
+  files (`replays/<pack_id>/`, rolling 10 cap, `<= 512 KiB`), **Dynamic
+  Unicode/CJK Glyph Atlas** (up to 2048 glyphs) + localization tables,
+  **Adaptive Multi-Layer BGM** (phase-locked tension/low-life stems) +
+  single-pass 256-color **Palette-LUT Mood shader**, and **`MatchEvent`-driven
+  kinesthetics** (integer-snapped hitstop, `CardSlam`, anchor-aware VFX, 4×4
+  Bayer ordered-dither transitions, PolyBLEP/PolyBLAMP pitch-escalating SFX with
+  `counter_shatter`, and cooldown-gated Web haptics / gamepad rumble).
+- **Data-driven content packs (additive v1 schema, Demo Pack 3.0, v5.0 mechanics):** this repository ships only the
+  original `demo` pack (**version `"3.0.0"`: 208 cards [204 collectible, 4
+  tokens; 16 v5 cards: 2 Delve, 2 Escape, 2 Convoke, 2 Kicker, 2 Loyalty Allies
+  with Emblem ultimates, 2 Adventures, 2 Transform DFCs, 2 Modal DFCs; 20/20
+  `v5_*` art keys, 212 `card_art` frames, 42 `overworld` frames incl.
+  `station_spire`], 50 decks [4 new v5 showcase decks], 6 clubs / 18 NPCs [16
+  regular + 2 secret challengers, 8 NPCs with `ai_profile` + `ai_tells`, 13
+  `ClubProp` lore props, 1 Champion `EmblemDef`, all 6 clubs with `mood_id`], 9
+  boosters, 35 verified Duel Puzzles [32 lethal, 3 survive; 10 easy, 14 medium,
+  11 hard], 7 quests [1 branching pair], 5 bounties, 5 pack achievements, 1
+  rival arc [3 stages, all with `ai_profile` + `ai_tells`], optional
+  `tutorial.json` [12 declarative hints], 5 clubhouse beat sheets
+  [`beats.json`], 12 `EmblemDef`-powered Relic Spire relics + 9 encounters
+  [`spire.json`], 4 palette moods [`dusk_warm`, `crimson_tension`,
+  `astral_spire`, `pocket_green`], 2 locales [`en`, `es`; optional CJK
+  `font_file` fallback supported], 9 audio tracks
+  [incl. `spire_bgm.ogg` and phase-locked `duel_tension_stem.ogg` /
+  `duel_low_life_stem.ogg`], 13 cosmetics [2 `quest_only`], and 1 singleton
+  cube [120 cards]**). External packs attach via gitignored
   `CMakeUserPresets.json`, `--packs-dir`, `MANACLUB_PACKS_DIR`, user/executable
   `packs/` folders, or streaming runtime `.zip` import (Web drag-and-drop/file
   picker into IDBFS & Desktop `IMPORT ZIP`) with zero C++ changes.
-- **Accessible WebGL2 shell:** strict-CSP externalized flat ES modules
+- **Accessible WebGL2 shell & isolated Browser Pack Studio:** strict-CSP
+  externalized flat ES modules
   (`shell.js` + `shell_{app,audio,bridge,dom,idbfs,overlays,sw,zip}.js`) with
   screen-reader ARIA live narration (`#mc-aria-polite` / `#mc-aria-assertive`),
   full keyboard focus trapping on `#mc-modal`, WebGL context-loss recovery, and
-  sandboxed streaming `.zip` drop overlay.
+  sandboxed streaming `.zip` drop overlay, plus a zero-backend headless
+  **Browser Pack Studio** on `/studio/` powered by `ManaClubStudioCore.wasm`
+  (Web Worker, strict CSP, excluded from player PWA Brotli budgets).
 - **Headless deterministic rules & tooling:** `rules/` (`CardDefId`,
   `MatchEvent`, `PlayerMatchView`, `compact_sort.h`) and `world/` have zero
   engine dependencies enforced by `cmake/check_layer_includes.cmake`
@@ -141,11 +164,11 @@ and [docs/pack-schema.md](docs/pack-schema.md) for details.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md) — rules and workflow for coding agents
-- [TODO.md](TODO.md) — milestone roadmap (19/19 P2 items complete; M12.1–M12.4 complete except physical 8-point mobile QA)
-- [docs/architecture.md](docs/architecture.md) — layering (`ManaClubStates`, `hardened_fs`, `CardDefId`/`MatchEvent`/`PlayerMatchView`/`compact_sort`), include-wall check, diagnostics/streaming-ZIP/15+3 golden harness, 18 portrait screens, Save v9 / Resume v4, flat ES-module Web ARIA bridge, and M12.4 kinesthetics/AI
+- [TODO.md](TODO.md) — milestone roadmap (19/19 P2 items complete; M12.1–M12.4 and M13 complete; 8-point physical mobile QA from M12.1 remains open)
+- [docs/architecture.md](docs/architecture.md) — layering (`ManaClubStates`, `hardened_fs`, `CardDefId`/`MatchEvent`/`PlayerMatchView`/`compact_sort`), include-wall check, diagnostics/streaming-ZIP/15+3 golden harness, 20 portrait screens (incl. `ReplayState` & `SpireState`), Save v10 / Resume v5 / Replay v1 / Spire v1, ISMCTS/Coach, `DynamicGlyphAtlas`, Adaptive BGM, Palette-LUT Mood shader, `/studio/` `ManaClubStudioCore.wasm`, and flat ES-module Web ARIA bridge
 - [docs/pack-quickstart.md](docs/pack-quickstart.md) — step-by-step guide to scaffolding (`--init`), live-checking (`--watch`), validating, balancing (`limited`/`modifiers`/`puzzles`), and `.zip`-importing a pack
-- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v4.0 cards/triggers/replacements/modifiers/emblems, `AiProfile`/`ai_tells`, `quest_only` cosmetics, props/secrets, survival puzzles, quests/rivals/cubes, optional `tutorial.json`)
-- [docs/deployment.md](docs/deployment.md) — deterministic builds, golden regression checks, puzzle CI gate, strict-CSP Cloudflare Workers PWA deployment, and real-device mobile QA checklist
+- [docs/pack-schema.md](docs/pack-schema.md) — JSON schema (v5.0 cards/alt-costs/allies/multi-face, triggers/replacements/modifiers/emblems, `AiProfile`/`ai_tells`, `quest_only` cosmetics, props/secrets, survival puzzles, branching quests/rivals/cubes, `beats.json`, `spire.json`, `palette.moods`, `locales/`, adaptive audio layers, optional `tutorial.json`)
+- [docs/deployment.md](docs/deployment.md) — deterministic builds, golden regression checks, puzzle CI gate, isolated `/studio/` deployment, strict-CSP Cloudflare Workers PWA deployment, and real-device mobile QA checklist
 
 ## Licence
 

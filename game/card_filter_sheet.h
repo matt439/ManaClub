@@ -44,6 +44,7 @@ enum class CardTypeFilterBit : std::uint8_t
 	artifact = 1u << 3,
 	enchantment = 1u << 4,
 	land = 1u << 5,
+	ally = 1u << 6,
 };
 
 struct CardFilterState

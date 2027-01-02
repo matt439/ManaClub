@@ -146,7 +146,8 @@ namespace
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -516,7 +517,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr || def->type != CardType::land)
 			{
 				continue;
@@ -715,6 +717,219 @@ namespace internal
 		return chosen;
 	}
 
+	std::optional<ConvokePlan> plan_auto_tap_with_convoke(const MatchState& state,
+														  const CardCatalog& catalog, int player,
+														  const ManaCost& cost,
+														  std::span<const int> convoke_perm_ids,
+														  int exclude_land_id)
+	{
+		if (convoke_perm_ids.empty())
+		{
+			auto lands_plan = plan_auto_tap_detailed(state, catalog, player, cost, exclude_land_id);
+			if (!lands_plan.has_value())
+			{
+				return std::nullopt;
+			}
+			return ConvokePlan{std::move(*lands_plan), {}};
+		}
+		if (player < 0 || player > 1 || cost.generic < 0)
+		{
+			return std::nullopt;
+		}
+		for (std::size_t c = 0; c < mana_color_count; ++c)
+		{
+			if (cost.colored[c] < 0)
+			{
+				return std::nullopt;
+			}
+		}
+
+		// Validate all convoke creatures are unique, controlled, untapped creatures.
+		// Summoning-sick creatures CAN convoke.
+		std::vector<MultiColorLandOption> sources;
+		std::vector<std::uint8_t> has_utility_ability;
+		std::vector<int> validated_convoke;
+		validated_convoke.reserve(convoke_perm_ids.size());
+		for (const int pid : convoke_perm_ids)
+		{
+			if (contains_id(validated_convoke, pid))
+			{
+				return std::nullopt;
+			}
+			const Permanent* perm = find_permanent(state, pid);
+			if (perm == nullptr || perm->controller != player || perm->tapped)
+			{
+				return std::nullopt;
+			}
+			std::optional<CardDef> cdef_buf;
+			const CardDef* cdef = resolve_permanent_def(*perm, catalog, cdef_buf);
+			if (cdef == nullptr || cdef->type != CardType::creature)
+			{
+				return std::nullopt;
+			}
+			const ManaColorFlags cflags = card_color_flags(*cdef);
+			std::vector<ManaColor> colors;
+			for (std::size_t c = 0; c < mana_color_count; ++c)
+			{
+				const auto mc = static_cast<ManaColor>(c);
+				if (cflags.has(mc))
+				{
+					colors.push_back(mc);
+				}
+			}
+			validated_convoke.push_back(pid);
+			sources.push_back(MultiColorLandOption{pid, std::move(colors), false});
+			has_utility_ability.push_back(std::uint8_t{0});
+		}
+
+		const std::size_t convoke_count = sources.size();
+		for (const Permanent& perm : state.battlefield)
+		{
+			if (perm.controller != player || perm.tapped ||
+				(exclude_land_id > 0 && perm.instance_id == exclude_land_id) ||
+				contains_id(validated_convoke, perm.instance_id))
+			{
+				continue;
+			}
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
+			if (def == nullptr || def->type != CardType::land)
+			{
+				continue;
+			}
+			const auto colors = card_mana_colors(*def);
+			if (colors.empty())
+			{
+				continue;
+			}
+			sources.push_back(MultiColorLandOption{
+				perm.instance_id, std::vector<ManaColor>(colors.begin(), colors.end()), false});
+			// Mark lands as utility=1 relative to convoke creatures so convoke pays colored
+			// deficits first before tapping any land.
+			has_utility_ability.push_back(std::uint8_t{1});
+		}
+
+		const PlayerState& current = state.players[static_cast<std::size_t>(player)];
+		ManaPool sim_pool = current.mana_pool;
+		std::array<int, mana_color_count> deficits{};
+		for (std::size_t c = 0; c < mana_color_count; ++c)
+		{
+			const int deficit = cost.colored[c] - sim_pool.colored[c];
+			deficits[c] = deficit > 0 ? deficit : 0;
+		}
+
+		std::array<int, mana_color_count> post_demand =
+			compute_future_demand(state, catalog, player);
+		for (std::size_t c = 0; c < mana_color_count; ++c)
+		{
+			const int pips = cost.colored[c];
+			if (pips > 0)
+			{
+				post_demand[c] = (post_demand[c] > pips) ? (post_demand[c] - pips) : 0;
+			}
+		}
+
+		std::vector<PlannedLandTap> chosen_colored;
+		int nodes_remaining = 512;
+		if (!assign_colored_deficits_with_fallback(sources, deficits, post_demand,
+												   has_utility_ability, chosen_colored,
+												   nodes_remaining))
+		{
+			return std::nullopt;
+		}
+
+		ConvokePlan plan;
+		plan.convoked_perm_ids = validated_convoke;
+		int convoke_used_for_colored = 0;
+		std::array<int, mana_color_count> need_from_pool = cost.colored;
+		for (const PlannedLandTap& tap : chosen_colored)
+		{
+			bool matched_convoke = false;
+			for (std::size_t i = 0; i < convoke_count; ++i)
+			{
+				if (sources[i].instance_id == tap.instance_id && sources[i].used)
+				{
+					matched_convoke = true;
+					break;
+				}
+			}
+			if (matched_convoke)
+			{
+				++convoke_used_for_colored;
+				const std::size_t ci = color_index(tap.color);
+				if (need_from_pool[ci] > 0)
+				{
+					--need_from_pool[ci];
+					++plan.convoke_colored_paid[ci];
+				}
+			}
+			else
+			{
+				plan.lands.push_back(tap);
+				++sim_pool.colored[color_index(tap.color)];
+			}
+		}
+
+		int spare_in_pool = current.mana_pool.colorless;
+		for (std::size_t c = 0; c < mana_color_count; ++c)
+		{
+			spare_in_pool += (sim_pool.colored[c] - need_from_pool[c]);
+		}
+
+		const int unused_convoke = static_cast<int>(convoke_count) - convoke_used_for_colored;
+		const int generic_after_pool = std::max(0, cost.generic - spare_in_pool);
+		if (unused_convoke > generic_after_pool)
+		{
+			return std::nullopt;
+		}
+		plan.convoke_generic_paid = unused_convoke;
+		int generic_deficit = cost.generic - spare_in_pool - plan.convoke_generic_paid;
+		if (generic_deficit <= 0)
+		{
+			return plan;
+		}
+
+		// Tap unused lands to cover remaining generic mana.
+		while (generic_deficit > 0)
+		{
+			int best_index = -1;
+			std::int64_t best_demand = std::numeric_limits<std::int64_t>::max();
+			std::size_t best_flex = std::numeric_limits<std::size_t>::max();
+			for (std::size_t i = convoke_count; i < sources.size(); ++i)
+			{
+				if (sources[i].used)
+				{
+					continue;
+				}
+				std::int64_t demand = 0;
+				for (const ManaColor mc : sources[i].colors)
+				{
+					demand += static_cast<std::int64_t>(post_demand[color_index(mc)]);
+				}
+				const std::size_t flex = sources[i].colors.size();
+				if (best_index < 0 || demand < best_demand ||
+					(demand == best_demand && flex < best_flex) ||
+					(demand == best_demand && flex == best_flex &&
+					 sources[i].instance_id <
+						 sources[static_cast<std::size_t>(best_index)].instance_id))
+				{
+					best_index = static_cast<int>(i);
+					best_demand = demand;
+					best_flex = flex;
+				}
+			}
+			if (best_index < 0)
+			{
+				return std::nullopt;
+			}
+			MultiColorLandOption& pick = sources[static_cast<std::size_t>(best_index)];
+			pick.used = true;
+			plan.lands.push_back(PlannedLandTap{pick.instance_id, pick.colors.front()});
+			--generic_deficit;
+		}
+		return plan;
+	}
+
 	int clamp_to_nonneg_int(std::int64_t value) noexcept
 	{
 		if (value <= 0)
@@ -773,7 +988,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef != nullptr &&
 				card_matches_cost_filter(pdef, filter_type, filter_subtype, noncreature_only))
 			{
@@ -789,7 +1005,8 @@ namespace internal
 		std::int64_t delta = 0;
 		for (const Permanent& perm : state.battlefield)
 		{
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -843,7 +1060,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* pdef = catalog.find(perm.card_id);
+			std::optional<CardDef> pdef_buf;
+			const CardDef* pdef = resolve_permanent_def(perm, catalog, pdef_buf);
 			if (pdef == nullptr)
 			{
 				continue;
@@ -1179,7 +1397,8 @@ namespace
 		{
 			if (Permanent* perm = find_permanent(state, perm_id))
 			{
-				const CardDef* def = catalog.find(perm->card_id);
+				std::optional<CardDef> def_buf;
+				const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 				if (def != nullptr &&
 					static_cast<std::size_t>(ability_index) < def->activated_abilities.size())
 				{
@@ -1256,7 +1475,8 @@ namespace internal
 		{
 			return false;
 		}
-		const CardDef* def = catalog.find(perm->card_id);
+		std::optional<CardDef> def_buf;
+		const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 		if (def == nullptr || def->type != CardType::land)
 		{
 			return false;
@@ -1303,7 +1523,8 @@ bool tap_land_for_mana(MatchState& state, const CardCatalog& catalog, int player
 	{
 		return false;
 	}
-	const CardDef* def = catalog.find(perm->card_id);
+	std::optional<CardDef> def_buf;
+	const CardDef* def = resolve_permanent_def(*perm, catalog, def_buf);
 	if (def == nullptr || def->type != CardType::land)
 	{
 		return false;
@@ -1956,7 +2177,8 @@ OpenManaSummary compute_open_mana(const MatchState& state, const CardCatalog& ca
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -2499,7 +2721,8 @@ namespace internal
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -2710,7 +2933,8 @@ ManaSourceTotals compute_mana_source_totals(const MatchState& state, const CardC
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr)
 			{
 				continue;
@@ -2965,7 +3189,8 @@ ManaShortfall compute_mana_shortfall(const MatchState& state, const CardCatalog&
 			{
 				continue;
 			}
-			const CardDef* def = catalog.find(perm.card_id);
+			std::optional<CardDef> def_buf;
+			const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 			if (def == nullptr || def->type != CardType::land)
 			{
 				continue;
@@ -3117,7 +3342,7 @@ std::optional<std::vector<int>> plan_auto_tap(const MatchState& state, const Car
 }
 
 bool can_play_land(const MatchState& state, const CardCatalog& catalog, int player,
-				   std::size_t hand_index) noexcept
+				   std::size_t hand_index, bool back_face) noexcept
 {
 	if (player < 0 || player > 1)
 	{
@@ -3142,7 +3367,16 @@ bool can_play_land(const MatchState& state, const CardCatalog& catalog, int play
 		return false;
 	}
 	const CardDef* def = catalog.find(current.hand[hand_index]);
-	return def != nullptr && def->type == CardType::land;
+	if (def == nullptr)
+	{
+		return false;
+	}
+	if (back_face)
+	{
+		return def->multi_face_kind == MultiFaceKind::modal_dfc && def->back_face.has_value() &&
+			   def->back_face->type == CardType::land;
+	}
+	return def->type == CardType::land;
 }
 
 bool play_land(MatchState& state, int player, std::size_t hand_index, const CardDef& def)
@@ -3153,11 +3387,11 @@ bool play_land(MatchState& state, int player, std::size_t hand_index, const Card
 	}
 	CardCatalog single_catalog;
 	single_catalog.add(def);
-	return play_land(state, single_catalog, player, hand_index, def);
+	return play_land(state, single_catalog, player, hand_index, def, false);
 }
 
 bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::size_t hand_index,
-			   const CardDef& def)
+			   const CardDef& def, bool back_face)
 {
 	validate_player_index(player);
 	if (!is_in_priority_window(state))
@@ -3172,7 +3406,19 @@ bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::s
 	{
 		return false;
 	}
-	if (def.type != CardType::land)
+	std::optional<CardDef> face_buf;
+	const CardDef* land_def = &def;
+	if (back_face)
+	{
+		if (def.multi_face_kind != MultiFaceKind::modal_dfc || !def.back_face.has_value() ||
+			def.back_face->type != CardType::land)
+		{
+			return false;
+		}
+		face_buf.emplace(make_face_card_def(def, *def.back_face));
+		land_def = &*face_buf;
+	}
+	else if (def.type != CardType::land)
 	{
 		return false;
 	}
@@ -3202,8 +3448,9 @@ bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::s
 	std::vector<TriggerSource> land_triggers;
 	EnterBattlefieldOptions enter_opts;
 	enter_opts.summoning_sick = false;
+	enter_opts.transformed = back_face;
 	const Permanent* entered_land =
-		enter_battlefield(state, catalog, player, def, enter_opts, land_triggers);
+		enter_battlefield(state, catalog, player, *land_def, enter_opts, land_triggers);
 	const int land_id = (entered_land != nullptr) ? entered_land->instance_id : 0;
 	const std::string land_card_id = def.id;
 	const bool entered_tapped = (entered_land != nullptr) && entered_land->tapped;
@@ -3211,7 +3458,7 @@ bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::s
 	current.hand.erase(current.hand.begin() + static_cast<std::ptrdiff_t>(hand_index));
 	++current.lands_played_this_turn;
 	state.consecutive_passes = 0;
-	append_log(state, player_label(player) + " plays " + def.name);
+	append_log(state, player_label(player) + " plays " + land_def->name);
 	if (state.record_events)
 	{
 		MatchEvent ev;
@@ -3268,6 +3515,7 @@ bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::s
 	cmd.kind = CommandKind::play_land;
 	cmd.player = player;
 	cmd.zone_index = hand_index;
+	cmd.flag = back_face;
 	record_command(state, std::move(cmd));
 	return true;
 }
@@ -3316,7 +3564,8 @@ int max_affordable_x(const MatchState& state, const CardCatalog& catalog, int pl
 		{
 			continue;
 		}
-		const CardDef* ldef = catalog.find(perm.card_id);
+		std::optional<CardDef> ldef_buf;
+		const CardDef* ldef = resolve_permanent_def(perm, catalog, ldef_buf);
 		if (ldef != nullptr && ldef->type == CardType::land && !card_mana_colors(*ldef).empty())
 		{
 			++total_avail;

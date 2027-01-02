@@ -45,6 +45,7 @@ private:
 	void claim_all();
 	void reroll_slot(std::size_t slot_index);
 	void inspect_mission_slot(std::size_t visible_index);
+	void apply_mission_choice(std::size_t visible_index, std::size_t choice_index);
 	std::string describe_bounty_slot(std::size_t slot_index) const;
 	std::string describe_mission_slot(std::size_t visible_index) const;
 	void announce_focus() const;
@@ -65,6 +66,7 @@ private:
 	std::size_t selected_slot_ = 0;
 	std::size_t selected_mission_ = 0;
 	std::size_t mission_page_ = 0;
+	std::size_t choice_focus_ = 0;
 	std::string toast_text_;
 	float toast_timer_ = 0.0f;
 	bool toast_is_success_ = false;

@@ -40,6 +40,8 @@ _OVERWORLD_DIRS = ("down", "up", "left", "right")
 _OVERWORLD_STEPS = (0, 1)
 # Matches world/pack.cpp: npc_rival walk sprites are optional (fall back to standard NPC sprites).
 _OPTIONAL_ARCHETYPES = frozenset({"npc_rival"})
+_DUEL_LOCKSTEP_STEMS = ("duel_tension_stem", "duel_low_life_stem")
+_EXPECTED_AUDIO_SAMPLE_RATE = 22050
 _MAX_PNG_DIMENSION = 16384
 _MAX_VORBIS_HEADER_BYTES = 4 * 1024 * 1024
 _MAX_VORBIS_COMMENT_STRING_BYTES = 1024 * 1024
@@ -422,15 +424,57 @@ def _compare_key_sets(
     keys_a: set[str],
     label_b: str,
     keys_b: set[str],
+    allowed_extra_in_b: frozenset[str] = frozenset(),
 ) -> list[str]:
     errors: list[str] = []
     missing_in_b = sorted(keys_a - keys_b)
-    extra_in_b = sorted(keys_b - keys_a)
+    extra_in_b = sorted(keys_b - keys_a - allowed_extra_in_b)
     if missing_in_b:
         errors.append(f"Keys in {label_a} missing from {label_b}: {missing_in_b}")
     if extra_in_b:
         errors.append(f"Keys in {label_b} missing from {label_a}: {extra_in_b}")
     return errors
+
+
+def _read_ogg_vorbis_metrics(ogg_path: Path) -> tuple[int, int, int] | str:
+    """Return ``(sample_rate, channels, eos_granule_pos)`` for a single-stream Ogg Vorbis file."""
+    data = ogg_path.read_bytes()
+    offset = 0
+    stream_serial: int | None = None
+    channels = 0
+    sample_rate = 0
+    eos_granule = -1
+    first_page = True
+    while offset < len(data):
+        if offset + 27 > len(data) or data[offset : offset + 4] != b"OggS":
+            return f"{ogg_path.name}: malformed Ogg page at offset {offset}"
+        header_type = data[offset + 5]
+        (granule,) = struct.unpack_from("<q", data, offset + 6)
+        (serial,) = struct.unpack_from("<I", data, offset + 14)
+        seg_count = data[offset + 26]
+        table_end = offset + 27 + seg_count
+        if table_end > len(data):
+            return f"{ogg_path.name}: truncated Ogg segment table at offset {offset}"
+        payload_size = sum(data[offset + 27 : table_end])
+        payload_end = table_end + payload_size
+        if payload_end > len(data):
+            return f"{ogg_path.name}: truncated Ogg payload at offset {offset}"
+        if first_page:
+            first_page = False
+            stream_serial = serial
+            id_packet = data[table_end:payload_end]
+            if len(id_packet) < 30 or id_packet[:7] != b"\x01vorbis":
+                return f"{ogg_path.name}: missing Vorbis identification packet"
+            channels = id_packet[11]
+            (sample_rate,) = struct.unpack_from("<I", id_packet, 12)
+        elif serial != stream_serial:
+            return f"{ogg_path.name}: unexpected chained logical stream serial"
+        if (header_type & 0x04) != 0:
+            eos_granule = granule
+        offset = payload_end
+    if eos_granule < 0:
+        return f"{ogg_path.name}: missing Ogg EOS page / granule position"
+    return (sample_rate, channels, eos_granule)
 
 
 def _check_audio_stem(
@@ -552,6 +596,27 @@ def verify_demo_assets(
         report.errors.append("pack.json: missing or non-object 'audio' section")
     else:
         for role, stem in audio_cfg.items():
+            if role == "adaptive_layers":
+                if not isinstance(stem, dict):
+                    report.errors.append("pack.json: audio.adaptive_layers must be an object")
+                    continue
+                for base_stem, layer in stem.items():
+                    if not isinstance(layer, dict):
+                        report.errors.append(
+                            f"pack.json: audio.adaptive_layers.{base_stem} must be an object"
+                        )
+                        continue
+                    for layer_role in ("tension_stem", "low_life_stem"):
+                        layer_stem = layer.get(layer_role)
+                        if layer_stem is not None and layer_stem != "":
+                            _check_audio_stem(
+                                f"pack.json: audio.adaptive_layers.{base_stem}.{layer_role}",
+                                layer_stem,
+                                audio_dir,
+                                checked_audio_stems,
+                                report,
+                            )
+                continue
             _check_audio_stem(f"pack.json: audio.{role}", stem, audio_dir, checked_audio_stems, report)
 
     card_art_stem = resolved_stems.get("card_art")
@@ -565,6 +630,11 @@ def verify_demo_assets(
             art_key = card.get("art") or card.get("id")
             if isinstance(art_key, str) and art_key:
                 card_art_keys.add(art_key)
+            back_face = card.get("back_face")
+            if isinstance(back_face, dict):
+                back_art_key = back_face.get("art")
+                if isinstance(back_art_key, str) and back_art_key:
+                    card_art_keys.add(back_art_key)
         report.errors.extend(
             _compare_key_sets(
                 "cards.json",
@@ -766,5 +836,199 @@ def verify_demo_assets(
         )
     elif not pack_assets_cpp.exists():
         report.errors.append(f"Missing C++ asset loader source: {pack_assets_cpp}")
+
+    # Validate spire.json assets, deck references, and floor coverage.
+    spire_path = demo_dir / "spire.json"
+    if spire_path.exists():
+        spire_json = _load_json(spire_path)
+        decks_path = demo_dir / "decks.json"
+        known_deck_ids: set[str] = set()
+        if decks_path.exists():
+            decks_json = _load_json(decks_path)
+            decks_list = decks_json.get("decks")
+            if isinstance(decks_list, list):
+                for deck in decks_list:
+                    if isinstance(deck, dict) and isinstance(deck.get("id"), str):
+                        known_deck_ids.add(deck["id"])
+        icon_pool = (
+            (sheet_frame_sets.get(badges_stem, set()) if badges_stem else set())
+            | (sheet_frame_sets.get(overworld_stem, set()) if overworld_stem else set())
+        )
+        relics_list = spire_json.get("relics")
+        if isinstance(relics_list, list):
+            for relic in relics_list:
+                if not isinstance(relic, dict):
+                    continue
+                relic_id = relic.get("id") or "<relic>"
+                icon_key = relic.get("icon_key")
+                if isinstance(icon_key, str) and icon_key and icon_pool and icon_key not in icon_pool:
+                    report.errors.append(
+                        f"spire.json: relics[{relic_id}].icon_key={icon_key!r} "
+                        "missing from badges/overworld sheets"
+                    )
+        encounters_list = spire_json.get("encounters")
+        if isinstance(encounters_list, list):
+            tier_floors: dict[str, set[int]] = {"standard": set(), "elite": set(), "boss": set()}
+            portrait_pool = sheet_frame_sets.get(portraits_stem, set()) if portraits_stem else set()
+            for enc in encounters_list:
+                if not isinstance(enc, dict):
+                    continue
+                enc_id = enc.get("id") or "<encounter>"
+                enc_portrait = enc.get("portrait")
+                if isinstance(enc_portrait, str) and enc_portrait and portrait_pool and enc_portrait not in portrait_pool:
+                    report.errors.append(
+                        f"spire.json: encounters[{enc_id}].portrait={enc_portrait!r} "
+                        f"missing from art/{portraits_stem}.json"
+                    )
+                deck_id = enc.get("deck_id")
+                if isinstance(deck_id, str) and deck_id and known_deck_ids and deck_id not in known_deck_ids:
+                    report.errors.append(
+                        f"spire.json: encounters[{enc_id}].deck_id={deck_id!r} "
+                        "missing from decks.json"
+                    )
+                tier = enc.get("tier")
+                f_min = enc.get("floor_min")
+                f_max = enc.get("floor_max")
+                if (
+                    isinstance(tier, str)
+                    and tier in tier_floors
+                    and _is_json_int(f_min)
+                    and _is_json_int(f_max)
+                    and f_min <= f_max
+                ):
+                    tier_floors[tier].update(range(f_min, f_max + 1))
+            missing_std = sorted(set(range(0, 7)) - tier_floors["standard"])
+            if missing_std:
+                report.errors.append(f"spire.json: standard encounters missing floors {missing_std}")
+            missing_elite = sorted(set(range(2, 8)) - tier_floors["elite"])
+            if missing_elite:
+                report.errors.append(f"spire.json: elite encounters missing floors {missing_elite}")
+            if 8 not in tier_floors["boss"]:
+                report.errors.append("spire.json: boss encounters missing floor 8")
+
+    # Validate beats.json speaker portraits.
+    beats_path = demo_dir / "beats.json"
+    if beats_path.exists():
+        beats_json = _load_json(beats_path)
+        beats_list = beats_json.get("beats")
+        portrait_pool = sheet_frame_sets.get(portraits_stem, set()) if portraits_stem else set()
+        if isinstance(beats_list, list):
+            for beat in beats_list:
+                if not isinstance(beat, dict):
+                    continue
+                beat_id = beat.get("id") or "<beat>"
+                steps = beat.get("steps")
+                if not isinstance(steps, list):
+                    continue
+                for step_idx, step in enumerate(steps):
+                    if not isinstance(step, dict):
+                        continue
+                    sp = step.get("speaker_portrait")
+                    if isinstance(sp, str) and sp and portrait_pool and sp not in portrait_pool:
+                        report.errors.append(
+                            f"beats.json: beats[{beat_id}].steps[{step_idx}].speaker_portrait={sp!r} "
+                            f"missing from art/{portraits_stem}.json"
+                        )
+
+    # Validate pack.json locales[] manifest files and ui_strings key parity.
+    locales_cfg = pack_json.get("locales")
+    if isinstance(locales_cfg, list):
+        ui_keys_by_locale: dict[str, set[str]] = {}
+        seen_locale_codes: set[str] = set()
+        for idx, entry in enumerate(locales_cfg):
+            if not isinstance(entry, dict):
+                report.errors.append(f"pack.json: locales[{idx}] must be an object")
+                continue
+            code = entry.get("code")
+            rel_file = entry.get("file")
+            if not isinstance(code, str) or not _SLUG_RE.fullmatch(code):
+                report.errors.append(f"pack.json: locales[{idx}].code={code!r} is invalid")
+                continue
+            if code in seen_locale_codes:
+                report.errors.append(f"pack.json: duplicate locale code {code!r}")
+                continue
+            seen_locale_codes.add(code)
+            if not isinstance(rel_file, str) or not rel_file:
+                report.errors.append(f"pack.json: locales[{idx}].file must be a non-empty string")
+                continue
+            loc_path = demo_dir / rel_file
+            if not loc_path.exists():
+                report.errors.append(f"pack.json: locales[{idx}].file={rel_file!r} missing on disk")
+                continue
+            loc_json = _load_json(loc_path)
+            if loc_json.get("code") != code:
+                report.errors.append(
+                    f"{rel_file}: code={loc_json.get('code')!r} does not match manifest {code!r}"
+                )
+            ui_strings = loc_json.get("ui_strings")
+            if isinstance(ui_strings, dict):
+                ui_keys_by_locale[code] = set(ui_strings.keys())
+            else:
+                report.errors.append(f"{rel_file}: missing or non-object 'ui_strings'")
+        if len(ui_keys_by_locale) > 1:
+            base_code = sorted(ui_keys_by_locale.keys())[0]
+            base_keys = ui_keys_by_locale[base_code]
+            for other_code in sorted(ui_keys_by_locale.keys())[1:]:
+                report.errors.extend(
+                    _compare_key_sets(
+                        f"locales/{base_code}.json ui_strings",
+                        base_keys,
+                        f"locales/{other_code}.json ui_strings",
+                        ui_keys_by_locale[other_code],
+                    )
+                )
+
+    # Validate adaptive audio layer sample rate, channel count, and phase-lock against base track.
+    if isinstance(audio_cfg, dict) and isinstance(audio_cfg.get("adaptive_layers"), dict):
+        for base_stem, layer in audio_cfg["adaptive_layers"].items():
+            if not isinstance(layer, dict):
+                continue
+            base_ogg = audio_dir / f"{base_stem}.ogg"
+            if not base_ogg.exists():
+                continue
+            base_metrics = _read_ogg_vorbis_metrics(base_ogg)
+            if isinstance(base_metrics, str):
+                report.errors.append(base_metrics)
+                continue
+            base_sr, base_ch, base_samples = base_metrics
+            for stem_role in ("tension_stem", "low_life_stem"):
+                stem_name = layer.get(stem_role)
+                if not isinstance(stem_name, str) or not stem_name:
+                    continue
+                stem_ogg = audio_dir / f"{stem_name}.ogg"
+                if not stem_ogg.exists():
+                    continue
+                stem_metrics = _read_ogg_vorbis_metrics(stem_ogg)
+                if isinstance(stem_metrics, str):
+                    report.errors.append(stem_metrics)
+                    continue
+                s_sr, s_ch, _s_samples = stem_metrics
+                if s_sr != _EXPECTED_AUDIO_SAMPLE_RATE or s_ch != 1:
+                    report.errors.append(
+                        f"{stem_ogg.name}: expected {_EXPECTED_AUDIO_SAMPLE_RATE} Hz mono, "
+                        f"got {s_sr} Hz ch={s_ch}"
+                    )
+                if stem_metrics != (base_sr, base_ch, base_samples):
+                    report.errors.append(
+                        f"{stem_ogg.name}: phase-lock mismatch vs {base_ogg.name} "
+                        f"(expected {(base_sr, base_ch, base_samples)}, got {stem_metrics})"
+                    )
+    elif (audio_dir / "duel_bgm.ogg").exists():
+        base_metrics = _read_ogg_vorbis_metrics(audio_dir / "duel_bgm.ogg")
+        if isinstance(base_metrics, str):
+            report.errors.append(base_metrics)
+        else:
+            for stem in _DUEL_LOCKSTEP_STEMS:
+                stem_ogg = audio_dir / f"{stem}.ogg"
+                if not stem_ogg.exists():
+                    continue
+                stem_metrics = _read_ogg_vorbis_metrics(stem_ogg)
+                if isinstance(stem_metrics, str):
+                    report.errors.append(stem_metrics)
+                elif stem_metrics != base_metrics:
+                    report.errors.append(
+                        f"{stem_ogg.name}: phase-lock mismatch vs duel_bgm.ogg "
+                        f"(expected {base_metrics}, got {stem_metrics})"
+                    )
 
     return report

@@ -1,3 +1,5 @@
+#include "game/replay_io.h"
+#include "game/spire_io.h"
 #include "tests/pack_loader_test_helpers.h"
 
 using namespace manaclub;
@@ -354,7 +356,7 @@ TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legac
 
 	game::ResumeSnapshot snap;
 	snap.schema_version = game::current_resume_schema_version;
-	REQUIRE(game::current_resume_schema_version == 4);
+	REQUIRE(game::current_resume_schema_version == 5);
 	snap.pack_id = pack.id;
 
 	rules::MatchState m;
@@ -409,7 +411,7 @@ TEST_CASE("resume_io v4 round-trips v3.0 and v3 fields and safely discards legac
 	const std::string json = game::serialize_resume_snapshot(snap);
 	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v3_rt.json");
 	CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
-	CHECK(rt.schema_version == 4);
+	CHECK(rt.schema_version == game::current_resume_schema_version);
 	REQUIRE(rt.match_state.has_value());
 	const rules::MatchState& rm = *rt.match_state;
 	CHECK(rm.config.modifier == rules::DuelModifier::turbo_mana);
@@ -1136,7 +1138,7 @@ TEST_CASE("Wave 2B additive ResumeSnapshot v2 -> v3 migration, v3 combat/keeper/
   "cup_modifier": "pauper"
 })";
 	const game::ResumeSnapshot migrated = game::parse_resume_snapshot(v2_json, "resume_v2.json");
-	CHECK(migrated.schema_version == 4);
+	CHECK(migrated.schema_version == game::current_resume_schema_version);
 	CHECK(migrated.pack_id == "demo");
 	CHECK(migrated.cup_modifier == rules::DuelModifier::pauper);
 	CHECK(migrated.pending_attackers.empty());
@@ -1253,7 +1255,7 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
   "pending_attackers": []
 })";
 	const game::ResumeSnapshot mig = game::parse_resume_snapshot(v3_json, "resume_v3.json");
-	CHECK(mig.schema_version == 4);
+	CHECK(mig.schema_version == game::current_resume_schema_version);
 	CHECK(mig.cup_modifier == rules::DuelModifier::singleton);
 	CHECK(mig.cup_modifiers.empty());
 	CHECK_NOTHROW(game::validate_resume_snapshot(mig, pack));
@@ -1338,7 +1340,7 @@ TEST_CASE("Wave 2C ResumeSnapshot v3 -> v4 additive migration, v4 full round-tri
 	const std::string j4 = game::serialize_resume_snapshot(s4);
 	const game::ResumeSnapshot rt4 = game::parse_resume_snapshot(j4, "resume_v4.json");
 	CHECK_NOTHROW(game::validate_resume_snapshot(rt4, pack));
-	CHECK(rt4.schema_version == 4);
+	CHECK(rt4.schema_version == game::current_resume_schema_version);
 	CHECK(rt4.cup_modifiers == s4.cup_modifiers);
 	REQUIRE(rt4.match_state.has_value());
 	CHECK(rt4.match_state->combat.prevent_combat_damage);
@@ -1664,9 +1666,9 @@ TEST_CASE("F0929 resume_io v4 round-trips is_title_defense and validates campaig
 
 		// v3 rejects is_title_defense because it was added in schema_version 4.
 		std::string v3_json = td_json;
-		const std::size_t ver_pos = v3_json.find("\"schema_version\":4");
+		const std::size_t ver_pos = v3_json.find("\"schema_version\":5");
 		REQUIRE(ver_pos != std::string::npos);
-		v3_json.replace(ver_pos, std::string("\"schema_version\":4").size(),
+		v3_json.replace(ver_pos, std::string("\"schema_version\":5").size(),
 						"\"schema_version\":3");
 		try
 		{
@@ -1781,6 +1783,7 @@ TEST_CASE("F0261 resume_io caps command_log size and count and stays under max_r
 			snap.match_state->command_log.push_back(std::move(cmd));
 		}
 		snap.match_state->next_command_seq = 151u;
+		snap.match_state->next_instance_id = 3;
 
 		const std::string json = game::serialize_resume_snapshot(snap);
 		CHECK(json.size() < game::max_resume_json_bytes);
@@ -2241,8 +2244,9 @@ TEST_CASE("F0044 F0046 F0125 F0126 resume_io v4 optional deferred spell, source_
 		game::ResumeSnapshot v3_snap = snap;
 		v3_snap.match_state->config.overrides = {};
 		std::string json_v3 = game::serialize_resume_snapshot(v3_snap);
-		replace_first(json_v3, "\"schema_version\":4", "\"schema_version\":3");
+		replace_first(json_v3, "\"schema_version\":5", "\"schema_version\":3");
 		replace_first(json_v3, ",\"record_log\":true", "");
+		replace_first(json_v3, ",\"max_ally_slots\":2", "");
 		const game::ResumeSnapshot rt_v3 = game::parse_resume_snapshot(json_v3, "v3_defaults.json");
 		CHECK(rt_v3.schema_version == game::current_resume_schema_version);
 		CHECK_NOTHROW(game::validate_resume_snapshot(rt_v3, pack));
@@ -2479,4 +2483,697 @@ TEST_CASE("F0044 F0046 F0125 F0126 resume_io v4 optional deferred spell, source_
 			},
 			[](const rules::MatchState& m) { return m.pending_land_fetch(); });
 	}
+}
+
+TEST_CASE("resume_io v5 round-trips all v5 fields, migrates v4 -> v5, and rejects invalid v5 data")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_island = "demo_island";
+	const std::string c_guard = "demo_ward_guard";
+	const std::string c_bolt = "demo_cinder_bolt";
+
+	// Minimal v4 snapshot additively migrates to v5 with safe defaults.
+	const std::string v4_json = R"({
+  "schema_version": 4,
+  "pack_id": "demo",
+  "cup_modifier": "none"
+})";
+	const game::ResumeSnapshot mig = game::parse_resume_snapshot(v4_json, "resume_v4_mig.json");
+	CHECK(mig.schema_version == 5);
+	CHECK_NOTHROW(game::validate_resume_snapshot(mig, pack));
+
+	game::ResumeSnapshot snap;
+	snap.schema_version = game::current_resume_schema_version;
+	snap.pack_id = pack.id;
+
+	game::DuelResumeContext ctx;
+	ctx.kind = game::DuelResumeKind::campaign;
+	ctx.npc.id = "npc_test";
+	ctx.npc.name = "Tester";
+	ctx.npc.title = "T";
+	ctx.npc.deck_id = "starter";
+	ctx.player_deck_cards = {c_plains, c_guard};
+	ctx.opp_deck_cards = {c_island, c_bolt};
+	rules::AiProfile prof = rules::AiProfile::from_difficulty(rules::AiDifficulty::master);
+	prof.search_beam_width = 6;
+	prof.ismcts_determinizations = 5;
+	ctx.ai_profile = prof;
+	snap.duel_context = ctx;
+
+	rules::MatchState m;
+	m.active_player = 0;
+	m.priority_player = 0;
+	m.starting_player = 0;
+	m.turn_number = 3;
+	m.phase = rules::Phase::combat_attackers;
+	m.next_instance_id = 10;
+	m.next_stack_id = 5;
+	m.config.max_ally_slots = 3;
+	m.players[0].life = 18;
+	m.players[0].library = {c_plains};
+	m.players[0].adventure_exile = {c_bolt};
+	m.players[1].life = 15;
+	m.players[1].library = {c_island};
+	m.players[1].adventure_exile = {c_guard};
+
+	std::string c_dfc;
+	for (const rules::CardDef& def : pack.cards)
+	{
+		if (def.multi_face_kind == rules::MultiFaceKind::transform_dfc)
+		{
+			c_dfc = def.id;
+			break;
+		}
+	}
+	REQUIRE_FALSE(c_dfc.empty());
+	rules::Permanent atk;
+	atk.instance_id = 1;
+	atk.card_id = c_dfc;
+	atk.controller = 0;
+	atk.summoning_sick = false;
+	atk.loyalty_counters = 3;
+	atk.loyalty_activated_this_turn = true;
+	atk.transformed = true;
+	m.battlefield.push_back(atk);
+
+	std::string c_ally;
+	for (const rules::CardDef& def : pack.cards)
+	{
+		if (def.type == rules::CardType::ally)
+		{
+			c_ally = def.id;
+			break;
+		}
+	}
+	REQUIRE_FALSE(c_ally.empty());
+	rules::Permanent opp_ally;
+	opp_ally.instance_id = 2;
+	opp_ally.card_id = c_ally;
+	opp_ally.controller = 1;
+	opp_ally.summoning_sick = false;
+	m.battlefield.push_back(opp_ally);
+
+	m.combat.attackers = {1};
+	m.combat.attacker_ally_targets = {rules::AttackerTarget{1, 2}};
+
+	rules::StackItem si;
+	si.stack_id = 1;
+	si.card_id = c_bolt;
+	si.controller = 0;
+	si.kind = rules::StackItemKind::spell;
+	si.was_kicked = true;
+	si.from_escape = true;
+	si.cast_back_face = true;
+	si.is_loyalty_ability = true;
+	si.source_transformed = true;
+	m.stack.push_back(si);
+
+	rules::PendingScry scry;
+	scry.player = 0;
+	scry.cards = {c_plains};
+	scry.defer_spell_move = true;
+	scry.deferred_spell_card_id = c_bolt;
+	scry.deferred_spell_controller = 0;
+	scry.deferred_spell_cast_back_face = true;
+	m.set_pending_choice(scry);
+
+	m.next_command_seq = 2;
+	rules::MatchCommand cmd;
+	cmd.command_seq = 1;
+	cmd.turn_number = 3;
+	cmd.phase = rules::Phase::combat_attackers;
+	cmd.kind = rules::CommandKind::declare_attackers;
+	cmd.player = 0;
+	cmd.attacker_ids = {1};
+	cmd.attacker_ally_targets = {rules::AttackerTarget{1, 2}};
+	cmd.cast_options.kicked = true;
+	cmd.cast_options.cast_back_face = true;
+	cmd.cast_options.delve_exile_indices = {0, 2};
+	cmd.cast_options.escape_exile_indices = {1};
+	cmd.cast_options.convoke_perm_ids = {1};
+	m.command_log.push_back(cmd);
+	snap.match_state = m;
+
+	world::LimitedRunState run;
+	run.format = world::LimitedFormat::draft;
+	run.stage = world::LimitedStage::deck_building;
+	run.seed = 42ULL;
+	run.player_pool = {c_plains, c_guard};
+	run.seat_memories[0].signal_weights = {1.5f, 0.0f, 0.5f, 0.0f, 2.0f};
+	run.seat_memories[0].picked_weights = {2.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+	run.seat_memories[0].primary_color = 0;
+	run.seat_memories[0].secondary_color = 2;
+	run.seat_memories[0].picks_made = 5;
+	snap.limited_run = run;
+
+	const std::string json = game::serialize_resume_snapshot(snap);
+	const game::ResumeSnapshot rt = game::parse_resume_snapshot(json, "resume_v5.json");
+	CHECK_NOTHROW(game::validate_resume_snapshot(rt, pack));
+	CHECK(rt.schema_version == 5);
+	REQUIRE(rt.duel_context->ai_profile.has_value());
+	CHECK(rt.duel_context->ai_profile->search_beam_width == 6);
+	CHECK(rt.duel_context->ai_profile->ismcts_determinizations == 5);
+	REQUIRE(rt.match_state.has_value());
+	CHECK(rt.match_state->config.max_ally_slots == 3);
+	CHECK(rt.match_state->players[0].adventure_exile == std::vector<std::string>{c_bolt});
+	CHECK(rt.match_state->players[1].adventure_exile == std::vector<std::string>{c_guard});
+	CHECK(rt.match_state->battlefield[0].loyalty_counters == 3);
+	CHECK(rt.match_state->battlefield[0].loyalty_activated_this_turn);
+	CHECK(rt.match_state->battlefield[0].transformed);
+	REQUIRE(rt.match_state->combat.attacker_ally_targets.size() == 1);
+	CHECK(rt.match_state->combat.attacker_ally_targets[0] == rules::AttackerTarget{1, 2});
+	REQUIRE(rt.match_state->stack.size() == 1);
+	CHECK(rt.match_state->stack[0].was_kicked);
+	CHECK(rt.match_state->stack[0].from_escape);
+	CHECK(rt.match_state->stack[0].cast_back_face);
+	CHECK(rt.match_state->stack[0].is_loyalty_ability);
+	CHECK(rt.match_state->stack[0].source_transformed);
+	REQUIRE(rt.match_state->pending_scry() != nullptr);
+	CHECK(rt.match_state->pending_scry()->deferred_spell_cast_back_face);
+	REQUIRE(rt.match_state->command_log.size() == 1);
+	CHECK(rt.match_state->command_log[0].attacker_ally_targets ==
+		  std::vector<rules::AttackerTarget>{{1, 2}});
+	CHECK(rt.match_state->command_log[0].cast_options.kicked);
+	CHECK(rt.match_state->command_log[0].cast_options.cast_back_face);
+	CHECK(rt.match_state->command_log[0].cast_options.delve_exile_indices ==
+		  std::vector<std::size_t>{0, 2});
+	CHECK(rt.match_state->command_log[0].cast_options.escape_exile_indices ==
+		  std::vector<std::size_t>{1});
+	CHECK(rt.match_state->command_log[0].cast_options.convoke_perm_ids == std::vector<int>{1});
+	REQUIRE(rt.limited_run.has_value());
+	CHECK(rt.limited_run->seat_memories[0].signal_weights[0] == doctest::Approx(1.5f));
+	CHECK(rt.limited_run->seat_memories[0].picked_weights[2] == doctest::Approx(1.0f));
+	CHECK(rt.limited_run->seat_memories[0].primary_color == 0);
+	CHECK(rt.limited_run->seat_memories[0].secondary_color == 2);
+	CHECK(rt.limited_run->seat_memories[0].picks_made == 5);
+
+	// v4 rejects v5-only keys.
+	std::string v4_bad = json;
+	const std::size_t vpos = v4_bad.find("\"schema_version\":5");
+	REQUIRE(vpos != std::string::npos);
+	v4_bad.replace(vpos, 18, "\"schema_version\":4");
+	CHECK_THROWS_AS(game::parse_resume_snapshot(v4_bad, "v4_with_v5_keys.json"),
+					std::runtime_error);
+
+	// Invalid v5 fields rejected by validate_resume_snapshot.
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.match_state->battlefield[0].loyalty_counters = -1;
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.match_state->config.max_ally_slots = 0;
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.match_state->combat.attacker_ally_targets[0].attacker_id = 999;
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.match_state->players[0].adventure_exile = {"nonexistent_card"};
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.limited_run->seat_memories[0].primary_color = 99;
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+	{
+		game::ResumeSnapshot bad = snap;
+		bad.limited_run->seat_memories[0].signal_weights[0] = -0.1f;
+		CHECK_THROWS_AS(game::validate_resume_snapshot(bad, pack), std::runtime_error);
+	}
+}
+
+TEST_CASE("replay_io round-trips, reconstructs deterministically, bounds, and enforces rolling cap")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const rules::CardCatalog catalog(pack.cards);
+	REQUIRE(pack.starter_deck_ids.size() >= 2);
+	const world::DeckDef* d0 = world::find_deck(pack, pack.starter_deck_ids[0]);
+	const world::DeckDef* d1 = world::find_deck(pack, pack.starter_deck_ids[1]);
+	REQUIRE(d0 != nullptr);
+	REQUIRE(d1 != nullptr);
+
+	const std::vector<std::string> deck_0 = world::expand_deck(*d0);
+	const std::vector<std::string> deck_1 = world::expand_deck(*d1);
+
+	rules::MatchState match = rules::create_match_with_mulligan(
+		deck_0, deck_1, 1337ULL, 0, pack.max_creature_slots, pack.max_support_slots);
+	for (int i = 0; i < 12 && !rules::match_over(match); ++i)
+	{
+		const int actor = pending_actor(match);
+		REQUIRE(rules::step_ai(match, catalog, actor));
+	}
+
+	const std::string temp_pack_id = make_unique_test_pack_id("replay");
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_pack_id;
+
+	game::ReplayEnvelope env;
+	env.schema_version = 1;
+	env.meta.schema_version = 1;
+	env.meta.replay_id = "match_001";
+	env.meta.pack_id = temp_pack_id;
+	env.meta.timestamp_utc = 1000ULL;
+	env.meta.mode = "campaign";
+	env.meta.player_deck_name = d0->name;
+	env.meta.opp_name = "Rival";
+	env.meta.opp_deck_name = d1->name;
+	env.meta.winner = match.winner;
+	env.meta.is_draw = match.is_draw;
+	env.meta.turn_count = match.turn_number;
+	env.meta.command_count = match.command_log.size();
+	env.deck_0 = deck_0;
+	env.deck_1 = deck_1;
+	env.seed = 1337ULL;
+	env.starting_player = 0;
+	env.with_mulligan = true;
+	env.config = match.config;
+	env.commands = match.command_log;
+
+	const std::string json = game::serialize_replay_envelope(env);
+	const game::ReplayEnvelope rt = game::parse_replay_envelope(json, "match_001.json");
+	CHECK_NOTHROW(game::validate_replay_envelope(rt, temp_pack));
+
+	// Deterministic replay reconstruction matches live match state exactly.
+	const rules::MatchState initial = game::reconstruct_initial_match(rt);
+	rules::MatchState replayed;
+	const rules::ReplayResult rres =
+		rules::replay_commands(initial, catalog, rt.commands, replayed, true);
+	REQUIRE(rres.ok);
+	CHECK(replayed.turn_number == match.turn_number);
+	CHECK(replayed.phase == match.phase);
+	CHECK(replayed.players[0].life == match.players[0].life);
+	CHECK(replayed.players[1].life == match.players[1].life);
+	CHECK(replayed.rng_state == match.rng_state);
+
+	// Reject unknown keys, bad slugs, and oversized JSON.
+	std::string bad_key = json;
+	const std::size_t pos = bad_key.rfind('}');
+	REQUIRE(pos != std::string::npos);
+	bad_key.insert(pos, ",\"bogus\":1");
+	CHECK_THROWS_AS(game::parse_replay_envelope(bad_key, "bad.json"), std::runtime_error);
+	CHECK_THROWS_AS(game::replay_directory_path("../escape"), std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_replay_envelope(std::string(game::max_replay_json_bytes + 1u, ' '), "big.json"),
+		std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_replay_envelope(std::string(game::max_replay_json_nesting_depth + 2u, '{') +
+										std::string(game::max_replay_json_nesting_depth + 2u, '}'),
+									"deep.json"),
+		std::runtime_error);
+
+	// Rolling cap of 10 replays evicts the oldest entries.
+	const std::filesystem::path rdir =
+		labrador::path_from_utf8(game::replay_directory_path(temp_pack_id));
+	struct CleanupDir
+	{
+		std::filesystem::path p;
+		~CleanupDir()
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(p, ec);
+		}
+	} dir_cleanup{rdir};
+
+	for (int i = 1; i <= 12; ++i)
+	{
+		game::ReplayEnvelope slot = env;
+		slot.meta.replay_id = "slot_" + std::to_string(i);
+		slot.meta.timestamp_utc = static_cast<std::uint64_t>(1000 + i);
+		REQUIRE(game::save_replay_envelope(slot));
+	}
+	const std::vector<game::ReplayMetadata> listed = game::list_saved_replays(temp_pack_id);
+	REQUIRE(listed.size() == game::max_saved_replays_per_pack);
+	CHECK(listed.front().replay_id == "slot_12");
+	CHECK(listed.back().replay_id == "slot_3");
+
+	std::string err;
+	CHECK_FALSE(game::load_replay_envelope(temp_pack, "slot_1", &err).has_value());
+	CHECK_FALSE(game::load_replay_envelope(temp_pack, "slot_2", &err).has_value());
+	const std::optional<game::ReplayEnvelope> loaded =
+		game::load_replay_envelope(temp_pack, "slot_12", &err);
+	REQUIRE(loaded.has_value());
+	CHECK(err.empty());
+	CHECK(loaded->meta.replay_id == "slot_12");
+	CHECK(game::delete_saved_replay(temp_pack_id, "slot_12"));
+	CHECK_FALSE(game::delete_saved_replay(temp_pack_id, "slot_12"));
+	CHECK(game::list_saved_replays(temp_pack_id).size() == 9u);
+}
+
+TEST_CASE("spire_io round-trips, validates, enforces bounds, and recovers from .bak")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string temp_pack_id = make_unique_test_pack_id("spire");
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_pack_id;
+
+	const std::string path = game::spire_run_path(temp_pack_id);
+	struct CleanupSpire
+	{
+		std::string id;
+		std::string p;
+		~CleanupSpire()
+		{
+			remove_file_and_sidecars(p);
+		}
+	} cleanup{temp_pack_id, path};
+	remove_file_and_sidecars(path);
+
+	CHECK_FALSE(game::spire_run_exists(temp_pack_id));
+
+	const world::DeckDef* starter = world::find_deck(pack, pack.starter_deck_ids[0]);
+	REQUIRE(starter != nullptr);
+	world::SpireRunState run = world::start_spire_run(temp_pack, world::expand_deck(*starter),
+													  98765ULL, temp_pack.spire_encounters, 6);
+	run.spire_gold = 123;
+	run.player_hp = 17;
+	if (!world::default_spire_relics().empty())
+	{
+		run.relic_ids.push_back(world::default_spire_relics().front().id);
+	}
+
+	const std::string json = game::serialize_spire_run(run);
+	const world::SpireRunState rt = game::parse_spire_run(json, "spire_rt.json");
+	CHECK_NOTHROW(game::validate_spire_run(rt, temp_pack));
+	CHECK(rt.seed == 98765ULL);
+	CHECK(rt.spire_gold == 123);
+	CHECK(rt.player_hp == 17);
+	CHECK(rt.nodes.size() == run.nodes.size());
+
+	// Bounds & strict validation.
+	std::string bad_key = json;
+	const std::size_t pos = bad_key.rfind('}');
+	REQUIRE(pos != std::string::npos);
+	bad_key.insert(pos, ",\"extra\":true");
+	CHECK_THROWS_AS(game::parse_spire_run(bad_key, "bad_spire.json"), std::runtime_error);
+	CHECK_THROWS_AS(game::spire_run_path("../bad"), std::runtime_error);
+	CHECK_THROWS_AS(
+		game::parse_spire_run(std::string(game::max_spire_run_json_bytes + 1u, ' '), "big.json"),
+		std::runtime_error);
+	{
+		world::SpireRunState bad = run;
+		bad.relic_ids.push_back("no_such_relic");
+		CHECK_THROWS_AS(game::validate_spire_run(bad, temp_pack), std::runtime_error);
+	}
+	{
+		world::SpireRunState bad = run;
+		bad.deck_cards.push_back("no_such_card");
+		CHECK_THROWS_AS(game::validate_spire_run(bad, temp_pack), std::runtime_error);
+	}
+
+	// Save, rotate to .bak, corrupt primary, recover from .bak, clear.
+	game::save_spire_run(run);
+	CHECK(game::spire_run_exists(temp_pack_id));
+
+	world::SpireRunState updated = run;
+	updated.spire_gold = 250;
+	game::save_spire_run(updated);
+
+	{
+		std::ofstream out(labrador::path_from_utf8(path), std::ios::binary | std::ios::trunc);
+		out << "{corrupt";
+	}
+	std::string err;
+	const std::optional<world::SpireRunState> recovered = game::load_spire_run(temp_pack, &err);
+	REQUIRE(recovered.has_value());
+	CHECK_FALSE(err.empty());
+	CHECK(recovered->spire_gold == 123);
+
+	game::clear_spire_run(temp_pack_id);
+	CHECK_FALSE(game::spire_run_exists(temp_pack_id));
+}
+
+TEST_CASE(
+	"resume_io validates transformed flag, ally attack targets, Pending* ids, and command_log")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string c_plains = "demo_plains";
+	const std::string c_creature = "demo_ward_guard";
+	REQUIRE(world::find_card(pack, c_plains) != nullptr);
+	const rules::CardDef* creature_def = world::find_card(pack, c_creature);
+	REQUIRE(creature_def != nullptr);
+	REQUIRE_FALSE(creature_def->back_face.has_value());
+
+	auto make_snap = [&]() -> game::ResumeSnapshot
+	{
+		game::ResumeSnapshot snap;
+		snap.schema_version = game::current_resume_schema_version;
+		snap.pack_id = pack.id;
+		rules::MatchState m;
+		m.turn_number = 3;
+		m.phase = rules::Phase::main_1;
+		m.active_player = 0;
+		m.priority_player = 0;
+		m.players[0].life = 20;
+		m.players[1].life = 20;
+		m.players[0].library = {c_plains};
+		m.players[1].library = {c_plains};
+		snap.match_state = std::move(m);
+		return snap;
+	};
+	auto add_perm = [](rules::MatchState& m, int id, const std::string& card_id, int controller)
+	{
+		rules::Permanent p;
+		p.instance_id = id;
+		p.card_id = card_id;
+		p.controller = controller;
+		m.battlefield.push_back(std::move(p));
+		if (m.next_instance_id <= id)
+		{
+			m.next_instance_id = id + 1;
+		}
+	};
+	auto require_rejects = [&](const game::ResumeSnapshot& snap, std::string_view needle)
+	{
+		try
+		{
+			game::validate_resume_snapshot(snap, pack);
+			FAIL("expected validate_resume_snapshot to throw");
+		}
+		catch (const std::runtime_error& err)
+		{
+			CAPTURE(std::string(err.what()));
+			CHECK(std::string(err.what()).find(needle) != std::string::npos);
+		}
+	};
+
+	SUBCASE("transformed requires a back face")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		add_perm(*snap.match_state, 1, c_creature, 0);
+		CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+		snap.match_state->battlefield[0].transformed = true;
+		require_rejects(snap, "back face");
+
+		std::string dfc_id;
+		std::string adventure_id;
+		for (const rules::CardDef& def : pack.cards)
+		{
+			if (def.multi_face_kind == rules::MultiFaceKind::transform_dfc && dfc_id.empty())
+			{
+				dfc_id = def.id;
+			}
+			if (def.multi_face_kind == rules::MultiFaceKind::adventure && adventure_id.empty())
+			{
+				adventure_id = def.id;
+			}
+		}
+		if (!dfc_id.empty())
+		{
+			snap.match_state->battlefield[0].card_id = dfc_id;
+			CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+		}
+		if (!adventure_id.empty())
+		{
+			snap.match_state->battlefield[0].card_id = adventure_id;
+			require_rejects(snap, "transformable back face");
+		}
+	}
+
+	SUBCASE("attacker_ally_targets must reference an Ally during a combat phase")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		rules::MatchState& m = *snap.match_state;
+		add_perm(m, 1, c_creature, 0);
+		add_perm(m, 2, c_creature, 1);
+		m.phase = rules::Phase::combat_attackers;
+		m.combat.attackers = {1};
+		m.combat.attackers_declared = true;
+		m.combat.attacker_ally_targets = {rules::AttackerTarget{1, 2}};
+		require_rejects(snap, "not an Ally");
+
+		// Out of the combat phases, ally targets are rejected outright.
+		m.phase = rules::Phase::main_2;
+		require_rejects(snap, "combat phase");
+
+		// A legal Ally target in a combat phase validates.
+		const rules::CardDef* ally_def = nullptr;
+		for (const rules::CardDef& def : pack.cards)
+		{
+			if (def.type == rules::CardType::ally)
+			{
+				ally_def = &def;
+				break;
+			}
+		}
+		if (ally_def != nullptr)
+		{
+			m.phase = rules::Phase::combat_attackers;
+			m.battlefield[1].card_id = ally_def->id;
+			CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+		}
+	}
+
+	SUBCASE("Pending* source ids and stack targets are bounded by next ids")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		rules::MatchState& m = *snap.match_state;
+		m.players[0].hand = {c_plains};
+		rules::PendingDiscard discard;
+		discard.player = 0;
+		discard.remaining = 1;
+		discard.after_source_permanent_id = 0;
+		m.set_pending_choice(discard);
+		CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+
+		discard.after_source_permanent_id = 999;
+		m.set_pending_choice(discard);
+		require_rejects(snap, "after_source_permanent_id");
+		m.clear_pending_choice();
+
+		rules::StackItem item;
+		item.controller = 0;
+		item.stack_id = 1;
+		item.card_id = c_plains;
+		item.target.kind = rules::TargetKind::permanent;
+		item.target.id = 999;
+		m.stack.push_back(item);
+		m.next_stack_id = 2;
+		require_rejects(snap, "next_instance_id");
+	}
+
+	SUBCASE("command_log entries are fully validated")
+	{
+		game::ResumeSnapshot snap = make_snap();
+		rules::MatchState& m = *snap.match_state;
+		m.next_command_seq = 3;
+		rules::MatchCommand cmd;
+		cmd.command_seq = 1;
+		cmd.turn_number = 1;
+		m.command_log.push_back(cmd);
+		CHECK_NOTHROW(game::validate_resume_snapshot(snap, pack));
+
+		m.command_log[0].command_seq = 3;
+		require_rejects(snap, "command_seq");
+		m.command_log[0].command_seq = 1;
+
+		m.command_log[0].turn_number = 0;
+		require_rejects(snap, "turn_number");
+		m.command_log[0].turn_number = 1;
+
+		m.command_log[0].permanent_id = 500;
+		require_rejects(snap, "out-of-bounds permanent id");
+		m.command_log[0].permanent_id = 0;
+
+		m.command_log[0].attacker_ids = {500};
+		require_rejects(snap, "attacker_ids");
+	}
+}
+
+TEST_CASE("replay_io honors starting_player when reconstructing a no-mulligan match")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	REQUIRE(pack.starter_deck_ids.size() >= 2);
+	const world::DeckDef* d0 = world::find_deck(pack, pack.starter_deck_ids[0]);
+	const world::DeckDef* d1 = world::find_deck(pack, pack.starter_deck_ids[1]);
+	REQUIRE(d0 != nullptr);
+	REQUIRE(d1 != nullptr);
+
+	game::ReplayEnvelope env;
+	env.schema_version = 1;
+	env.deck_0 = world::expand_deck(*d0);
+	env.deck_1 = world::expand_deck(*d1);
+	env.seed = 4242ULL;
+	env.starting_player = 1;
+	env.with_mulligan = false;
+	env.config.max_creature_slots = pack.max_creature_slots;
+	env.config.max_support_slots = pack.max_support_slots;
+
+	const rules::MatchState no_mull = game::reconstruct_initial_match(env);
+	CHECK(no_mull.starting_player == 1);
+	CHECK(no_mull.active_player == 1);
+	CHECK(no_mull.priority_player == 1);
+	CHECK(no_mull.phase == rules::Phase::main_1);
+	CHECK(no_mull.turn_number == 1);
+	CHECK(no_mull.players[0].mulligan_kept);
+	CHECK(no_mull.players[1].mulligan_kept);
+
+	env.starting_player = 0;
+	const rules::MatchState p0 = game::reconstruct_initial_match(env);
+	CHECK(p0.starting_player == 0);
+	CHECK(p0.active_player == 0);
+
+	env.starting_player = 1;
+	env.with_mulligan = true;
+	const rules::MatchState mull = game::reconstruct_initial_match(env);
+	CHECK(mull.starting_player == 1);
+	CHECK(mull.phase == rules::Phase::mulligan);
+}
+
+TEST_CASE("spire_io save refuses structurally invalid runs and keeps the verified .bak")
+{
+	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
+	const std::string temp_pack_id = make_unique_test_pack_id("spire_inv");
+	world::PackData temp_pack = pack;
+	temp_pack.id = temp_pack_id;
+	const std::string path = game::spire_run_path(temp_pack_id);
+	struct CleanupSpire
+	{
+		std::string p;
+		~CleanupSpire()
+		{
+			remove_file_and_sidecars(p);
+		}
+	} cleanup{path};
+	remove_file_and_sidecars(path);
+
+	const world::DeckDef* starter = world::find_deck(pack, pack.starter_deck_ids[0]);
+	REQUIRE(starter != nullptr);
+	world::SpireRunState run = world::start_spire_run(temp_pack, world::expand_deck(*starter),
+													  555ULL, temp_pack.spire_encounters, 6);
+	game::save_spire_run(run);
+	world::SpireRunState second = run;
+	second.spire_gold = 77;
+	game::save_spire_run(second);
+
+	const std::string bak_path = path + ".bak";
+	const auto read_all = [](const std::string& p)
+	{
+		std::ifstream in(labrador::path_from_utf8(p), std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	};
+	const std::string primary_before = read_all(path);
+	const std::string bak_before = read_all(bak_path);
+	REQUIRE_FALSE(primary_before.empty());
+	REQUIRE_FALSE(bak_before.empty());
+
+	world::SpireRunState bad = second;
+	bad.current_floor = bad.total_floors + 5;
+	CHECK_THROWS_AS(game::save_spire_run(bad), std::runtime_error);
+	bad = second;
+	bad.player_hp = bad.max_hp + 1;
+	CHECK_THROWS_AS(game::save_spire_run(bad), std::runtime_error);
+	bad = second;
+	bad.spire_gold = -1;
+	CHECK_THROWS_AS(game::save_spire_run(bad), std::runtime_error);
+
+	CHECK(read_all(path) == primary_before);
+	CHECK(read_all(bak_path) == bak_before);
+	game::clear_spire_run(temp_pack_id);
 }

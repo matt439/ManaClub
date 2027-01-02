@@ -5,6 +5,7 @@
 #include "world/club.h"
 #include "world/limited.h"
 #include "world/pack.h"
+#include "world/spire.h"
 #include "world/tournament.h"
 
 #include <string>
@@ -89,6 +90,19 @@ LimitedPostDuelOutcome apply_limited_post_duel(world::CampaignSave& save,
 											   const world::PackData& pack,
 											   world::LimitedRunState& run, int outcome,
 											   const world::DuelTelemetry& telemetry);
+
+struct SpirePostDuelOutcome
+{
+	bool updated = false;
+	bool run_finished = false;
+	bool run_won = false;
+	PostDuelToast primary_toast{};
+};
+
+SpirePostDuelOutcome
+apply_spire_post_duel(world::SpireRunState& run, const world::PackData& pack, bool won,
+					  int ending_player_hp, std::span<const world::SpireRelicDef> relics = {},
+					  std::span<const world::SpireEncounterDef> encounters = {});
 
 PostDuelToast
 format_post_duel_progression_toast(const world::PackData& pack,

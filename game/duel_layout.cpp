@@ -134,6 +134,19 @@ DuelLayoutRects compute_duel_layout_rects(float view_height, float safe_top, flo
 	r.cycle_mid_btn = m(labrador::RectangleF(64.0f, bot_btn_y, 68.0f, 38.0f));
 	r.ctrl_btn = m(labrador::RectangleF(138.0f, bot_btn_y, 48.0f, 38.0f));
 	r.pass_btn = m(labrador::RectangleF(190.0f, primary_y, 92.0f, 44.0f));
+
+	// Avatar-edge Loyalty Ally mini-chips (24x24 touch targets, mirrored when left_handed).
+	// Every bar row is saturated (up to 6 opp badges reach x=281, up to 6 player badges + dual
+	// total chip reach x=197, and the mana pool/UNDO fill the rest), so chips live in lanes that
+	// never collide with any land badge or total chip:
+	//  - opp: bottom of the avatar column (x 102..153, clear of badges starting at x=156),
+	//  - player: left end of the banner strip (below the land strip and player bar).
+	// Zero pixels are drawn when a side has no allies.
+	const float opp_ally_y = r.opp_bar.y + 33.0f;
+	r.opp_ally_rects[0] = m(labrador::RectangleF(102.0f, opp_ally_y, 24.0f, 24.0f));
+	r.opp_ally_rects[1] = m(labrador::RectangleF(129.0f, opp_ally_y, 24.0f, 24.0f));
+	r.player_ally_rects[0] = m(labrador::RectangleF(4.0f, ban_y, 24.0f, banner_h));
+	r.player_ally_rects[1] = m(labrador::RectangleF(31.0f, ban_y, 24.0f, banner_h));
 	return r;
 }
 

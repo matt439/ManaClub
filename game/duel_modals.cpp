@@ -28,6 +28,10 @@ namespace
 		case DuelModalKind::support:
 		case DuelModalKind::log:
 		case DuelModalKind::rules_help:
+		case DuelModalKind::cast_choice:
+		case DuelModalKind::alt_cost_picker:
+		case DuelModalKind::loyalty_picker:
+		case DuelModalKind::adventure_exile:
 			return true;
 		case DuelModalKind::none:
 		case DuelModalKind::menu:
@@ -57,6 +61,14 @@ namespace
 			return DuelModalKind::menu;
 		if (std::holds_alternative<InspectorModalData>(payload))
 			return DuelModalKind::inspector;
+		if (std::holds_alternative<CastChoiceModalData>(payload))
+			return DuelModalKind::cast_choice;
+		if (std::holds_alternative<AltCostPickerModalData>(payload))
+			return DuelModalKind::alt_cost_picker;
+		if (std::holds_alternative<LoyaltyPickerModalData>(payload))
+			return DuelModalKind::loyalty_picker;
+		if (std::holds_alternative<AdventureExileModalData>(payload))
+			return DuelModalKind::adventure_exile;
 		return DuelModalKind::none;
 	}
 
@@ -1593,6 +1605,215 @@ InspectorModalData& DuelModalHost::open_inspector(InspectorModalData data)
 	this->close_kind(DuelModalKind::inspector);
 	this->stack_.push_back(std::move(data));
 	return std::get<InspectorModalData>(this->stack_.back());
+}
+
+CastChoiceModalData& DuelModalHost::open_cast_choice(CastChoiceModalData data)
+{
+	data.cursor = data.left_enabled ? 0 : (data.right_enabled ? 1 : 2);
+	this->push_or_replace_utility(std::move(data));
+	return std::get<CastChoiceModalData>(this->stack_.back());
+}
+
+AltCostPickerModalData& DuelModalHost::open_alt_cost_picker(AltCostPickerModalData data)
+{
+	data.list.focus = PagedListFocus::row;
+	this->push_or_replace_utility(std::move(data));
+	return std::get<AltCostPickerModalData>(this->stack_.back());
+}
+
+LoyaltyPickerModalData& DuelModalHost::open_loyalty_picker(LoyaltyPickerModalData data)
+{
+	data.list.focus = PagedListFocus::row;
+	this->push_or_replace_utility(std::move(data));
+	return std::get<LoyaltyPickerModalData>(this->stack_.back());
+}
+
+AdventureExileModalData& DuelModalHost::open_adventure_exile(AdventureExileModalData data)
+{
+	data.list.focus = PagedListFocus::row;
+	this->push_or_replace_utility(std::move(data));
+	return std::get<AdventureExileModalData>(this->stack_.back());
+}
+
+labrador::RectangleF CastChoiceLayout::cursor_rect(int cursor) const noexcept
+{
+	switch (cursor)
+	{
+	case 0:
+		return this->left_btn;
+	case 1:
+		return this->right_btn;
+	case 3:
+		return this->peek_btn;
+	case 2:
+	default:
+		return this->cancel_btn;
+	}
+}
+
+CastChoiceLayout compute_cast_choice_layout(float view_height, float safe_top,
+											float safe_bottom) noexcept
+{
+	CastChoiceLayout out;
+	out.frame = centered_modal_rect(252.0f, 168.0f, view_height, safe_top, safe_bottom);
+	out.peek_btn = make_peek_btn(out.frame);
+	out.title_rect = labrador::RectangleF(out.frame.x + 8.0f, out.frame.y + 8.0f,
+										  out.peek_btn.x - out.frame.x - 12.0f, 20.0f);
+	out.subtitle_rect = labrador::RectangleF(out.frame.x + 8.0f, out.frame.y + 32.0f,
+											 out.frame.width - 16.0f, 16.0f);
+	const float btn_y = out.frame.y + 62.0f;
+	out.left_btn = labrador::RectangleF(out.frame.x + 12.0f, btn_y, 110.0f, 48.0f);
+	out.right_btn = labrador::RectangleF(out.frame.x + 130.0f, btn_y, 110.0f, 48.0f);
+	out.cancel_btn = labrador::RectangleF(out.frame.x + 66.0f, out.frame.y + 122.0f, 120.0f, 34.0f);
+	return out;
+}
+
+CastChoiceAction handle_cast_choice_tap(const CastChoiceLayout& layout, CastChoiceModalData& state,
+										const labrador::Vector2F& pos) noexcept
+{
+	if (contains(layout.peek_btn, pos))
+	{
+		state.cursor = 3;
+		return CastChoiceAction::peek;
+	}
+	if (contains(layout.cancel_btn, pos) || !contains(layout.frame, pos))
+	{
+		return CastChoiceAction::cancelled;
+	}
+	if (contains(layout.left_btn, pos) && state.left_enabled)
+	{
+		state.cursor = 0;
+		return CastChoiceAction::left;
+	}
+	if (contains(layout.right_btn, pos) && state.right_enabled)
+	{
+		state.cursor = 1;
+		return CastChoiceAction::right;
+	}
+	return CastChoiceAction::none;
+}
+
+CastChoiceAction handle_cast_choice_nav(CastChoiceModalData& state,
+										const UiInputSnapshot& ui) noexcept
+{
+	if (ui.is_pressed(UiNavAction::cancel) || ui.is_pressed(UiNavAction::alt_y))
+	{
+		return CastChoiceAction::cancelled;
+	}
+	if (ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right))
+	{
+		if (state.cursor == 0 || state.cursor == 1)
+		{
+			state.cursor = 1 - state.cursor;
+			return CastChoiceAction::cursor_moved;
+		}
+		if (state.cursor == 2)
+		{
+			state.cursor = 3;
+			return CastChoiceAction::cursor_moved;
+		}
+		state.cursor = 2;
+		return CastChoiceAction::cursor_moved;
+	}
+	if (ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down))
+	{
+		state.cursor = (state.cursor == 0 || state.cursor == 1) ? 2 : 0;
+		return CastChoiceAction::cursor_moved;
+	}
+	if (ui.is_pressed(UiNavAction::confirm))
+	{
+		if (state.cursor == 0 && state.left_enabled)
+			return CastChoiceAction::left;
+		if (state.cursor == 1 && state.right_enabled)
+			return CastChoiceAction::right;
+		if (state.cursor == 3)
+			return CastChoiceAction::peek;
+		if (state.cursor == 2)
+			return CastChoiceAction::cancelled;
+	}
+	return CastChoiceAction::none;
+}
+
+void draw_cast_choice_overlay(labrador::DrawList& list, const labrador::RenderResources& resources,
+							  labrador::FontHandle mono_font, labrador::FontHandle small_font,
+							  const PaletteColours& pal, const CastChoiceModalData& state,
+							  float view_height, float safe_top, float safe_bottom,
+							  float camera_scale, float pulse_time)
+{
+	const CastChoiceLayout cl = compute_cast_choice_layout(view_height, safe_top, safe_bottom);
+	list.draw_rect(labrador::RectangleF(0.0f, 0.0f, logical_width, view_height),
+				   labrador::Colour::black.premultiplied(0.74f));
+	draw_panel(list, cl.frame, pal.accent, pal.panel, 2.0f);
+	const std::string_view title = !state.title.empty() ? std::string_view(state.title)
+														: (state.kind == CastChoiceKind::kicker
+															   ? std::string_view("KICKER OPTION")
+															   : std::string_view("CHOOSE FACE"));
+	draw_choice_header_with_peek(list, resources, mono_font, small_font, pal, cl.title_rect,
+								 cl.peek_btn, title, camera_scale);
+	if (!state.subtitle.empty())
+	{
+		draw_centered_text(list, resources, small_font, cl.subtitle_rect,
+						   truncate_text(resources, small_font, state.subtitle,
+										 cl.subtitle_rect.width - 4.0f, camera_scale),
+						   pal.text_muted);
+	}
+	auto draw_choice_btn = [&](const labrador::RectangleF& rect, std::string_view lbl,
+							   std::string_view cost_lbl, bool enabled, bool active)
+	{
+		draw_button(list, resources, mono_font, rect, "", pal, enabled, active, active);
+		const float top_h = cost_lbl.empty() ? rect.height : (rect.height * 0.56f);
+		draw_centered_text(
+			list, resources, mono_font,
+			labrador::RectangleF(rect.x + 2.0f, rect.y + 2.0f, rect.width - 4.0f, top_h),
+			truncate_text(resources, mono_font, lbl, rect.width - 6.0f, camera_scale),
+			enabled ? (active ? contrasting_ink(pal.accent) : pal.text) : pal.text_muted);
+		if (!cost_lbl.empty())
+		{
+			draw_centered_text(
+				list, resources, small_font,
+				labrador::RectangleF(rect.x + 2.0f, rect.y + top_h, rect.width - 4.0f,
+									 rect.height - top_h - 2.0f),
+				truncate_text(resources, small_font, cost_lbl, rect.width - 6.0f, camera_scale),
+				enabled ? (active ? contrasting_ink(pal.accent) : pal.accent) : pal.text_muted);
+		}
+	};
+	draw_choice_btn(cl.left_btn, state.left_label, state.left_cost_label, state.left_enabled,
+					state.cursor == 0 && state.left_enabled);
+	draw_choice_btn(cl.right_btn, state.right_label, state.right_cost_label, state.right_enabled,
+					state.cursor == 1 && state.right_enabled);
+	draw_button(list, resources, small_font, cl.cancel_btn, "CANCEL", pal, true, false, false);
+	draw_focus_ring(list, cl.cursor_rect(state.cursor), pal, pulse_time);
+}
+
+bool toggle_alt_cost_selection(AltCostPickerModalData& data, int candidate_id)
+{
+	auto it = std::find(data.selected_ids.begin(), data.selected_ids.end(), candidate_id);
+	if (it != data.selected_ids.end())
+	{
+		data.selected_ids.erase(it);
+		return true;
+	}
+	if (std::find(data.candidate_ids.begin(), data.candidate_ids.end(), candidate_id) ==
+		data.candidate_ids.end())
+	{
+		return false;
+	}
+	if (data.max_count > 0 && static_cast<int>(data.selected_ids.size()) >= data.max_count)
+	{
+		return false;
+	}
+	data.selected_ids.push_back(candidate_id);
+	return true;
+}
+
+bool alt_cost_selection_ready(const AltCostPickerModalData& data) noexcept
+{
+	const int selected = static_cast<int>(data.selected_ids.size());
+	if (data.required_count > 0)
+	{
+		return selected == data.required_count;
+	}
+	return data.max_count <= 0 || selected <= data.max_count;
 }
 
 void DuelModalHost::sync_choice_overlay(ChoiceOverlayKind kind) noexcept

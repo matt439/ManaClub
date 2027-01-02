@@ -98,6 +98,7 @@ TEST_CASE("built-in demo pack covers all v1-v1.4 keywords and effects and finish
 			case rules::EffectKind::add_keyword_counter:
 			case rules::EffectKind::add_stun_counters:
 			case rules::EffectKind::add_charge_counters:
+			case rules::EffectKind::transform_permanent:
 			case rules::EffectKind::none:
 				break;
 			}
@@ -930,7 +931,7 @@ TEST_CASE("pack loader parses ward_cost, puzzles.json strictly, and discovers st
 TEST_CASE("All 46 demo decks complete headless veteran AI-vs-AI soak cleanly")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	REQUIRE(pack.decks.size() == 46);
+	REQUIRE(pack.decks.size() == 50);
 	const rules::CardCatalog catalog(pack.cards);
 
 	auto count_non_token_cards = [&catalog](const rules::MatchState& m) -> int
@@ -1136,7 +1137,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 
 	// 2) Verify all 32 demo puzzles (10 easy, 11 medium, 11 hard, incl. 3 survive puzzles) with
 	// progressive hints and par_actions.
-	REQUIRE(pack.puzzles.size() == 32);
+	REQUIRE(pack.puzzles.size() == 35);
 	int easy_count = 0;
 	int medium_count = 0;
 	int hard_count = 0;
@@ -1161,7 +1162,7 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		CHECK(p.par_actions >= 1);
 	}
 	CHECK(easy_count == 10);
-	CHECK(medium_count == 11);
+	CHECK(medium_count == 14);
 	CHECK(hard_count == 11);
 	CHECK(survive_count == 3);
 
@@ -2191,6 +2192,26 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 			}
 			REQUIRE(guard < 200);
 		}
+		else if (p.id == "pz_v5_kicker_convoke_lethal")
+		{
+			cast_and_resolve(m, "v5_kicker_bolt", {rules::TargetKind::player, 1}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
+		else if (p.id == "pz_v5_delve_escape_lethal")
+		{
+			cast_and_resolve(m, "v5_delve_archive", {}, {}, tier);
+			cast_and_resolve(m, "demo_cinder_bolt", {rules::TargetKind::player, 1}, {}, tier);
+		}
+		else if (p.id == "pz_v5_mdfc_adv_lethal")
+		{
+			const int duelist_id = find_perm_id(m, 0, "demo_sun_duelist");
+			cast_and_resolve(m, "v5_mdfc_grove", {rules::TargetKind::permanent, duelist_id}, {},
+							 tier);
+			cast_and_resolve(m, "v5_mdfc_spark", {rules::TargetKind::player, 1}, {}, tier);
+			attack_with_all(m, tier);
+			finish_combat_and_settle(m, tier);
+		}
 		else
 		{
 			FAIL("Unhandled puzzle id: " << p.id);
@@ -2220,14 +2241,14 @@ TEST_CASE("demo pack covers all v2.5, v3.0, M10, and v4.0 showcase mechanics and
 		++solved_count;
 	}
 
-	CHECK(solved_count == 32);
+	CHECK(solved_count == 35);
 }
 
 TEST_CASE("demo pack v4.0 showcase cards, clubs, props, secret challengers, and champion emblem")
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
-	CHECK(pack.cards.size() == 192);
-	CHECK(pack.decks.size() == 46);
+	CHECK(pack.cards.size() == 208);
+	CHECK(pack.decks.size() == 50);
 
 	bool has_enters_plus = false;
 	bool has_prevent_next = false;
@@ -2346,7 +2367,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 {
 	const world::PackData pack = game::load_pack_from_directory(MANACLUB_DEMO_PACK_DIR);
 	CHECK(pack.author == "ManaClub");
-	CHECK(pack.version == "2.0.0");
+	CHECK(pack.version == "3.0.0");
 	CHECK_FALSE(pack.description.empty());
 	CHECK(pack.icon == "badge_citadel");
 	CHECK(pack.crafting_shards.cost_common > pack.crafting_shards.refund_common);
@@ -2356,7 +2377,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 	CHECK(pack.limited_entry_fees.keeper_draft_fee == 200);
 	CHECK(pack.limited_entry_fees.keeper_sealed_fee == 250);
 
-	CHECK(pack.cards.size() == 192);
+	CHECK(pack.cards.size() == 208);
 	bool has_cost_modifier = false;
 	bool has_static_rule = false;
 	bool has_red_ward = false;
@@ -2458,7 +2479,7 @@ TEST_CASE("demo pack M10 showcase metadata, catalogs, cosmetics, cube, and cards
 
 	CHECK(pack.pack_achievements.size() == 5);
 	CHECK(pack.pack_bounties.size() == 5);
-	CHECK(pack.quests.size() == 5);
+	CHECK(pack.quests.size() == 7);
 	REQUIRE(pack.rival_arcs.size() == 1);
 	CHECK(pack.rival_arcs[0].stages.size() == 3);
 
@@ -2946,7 +2967,7 @@ TEST_CASE("demo booster coverage covers all 14 colorless cards and 10 dual lands
 			}
 		}
 	}
-	CHECK(colorless_count == 14);
+	CHECK(colorless_count == 15);
 	CHECK(dual_count == 10);
 	CHECK(basic_count == 5);
 
@@ -3488,7 +3509,7 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 		CHECK(json.find("\"purchased_shop_deals\"") != std::string::npos);
 
 		const world::CampaignSave rt = game::parse_campaign_save(json, "rt_deals.json");
-		CHECK(rt.schema_version == 9);
+		CHECK(rt.schema_version == world::current_save_schema_version);
 		CHECK(rt.purchased_shop_deals == save.purchased_shop_deals);
 
 		// Explicit v8 save JSON omitting optional purchased_shop_deals loads cleanly.
@@ -3578,7 +3599,7 @@ TEST_CASE("Wave 2B purchased_shop_deals persistence, foil_upgrade target_card_id
 
 		const world::CampaignSave loaded_legacy =
 			game::parse_campaign_save(legacy_v9, "legacy_v9_no_deals.json");
-		CHECK(loaded_legacy.schema_version == 9);
+		CHECK(loaded_legacy.schema_version == world::current_save_schema_version);
 		CHECK(loaded_legacy.purchased_shop_deals.empty());
 
 		// sanitize_save filters bogus entries and deduplicates valid ones.
@@ -4800,4 +4821,981 @@ TEST_CASE("load_pack_from_directory_diagnosed aggregates multiple card errors wi
 	}
 	CHECK(saw_bad_one);
 	CHECK(saw_bad_two);
+}
+
+TEST_CASE("pack loader v5 parses cards, moods, adaptive audio, locales, beats, spire, and "
+		  "branching quests")
+{
+	TempPackDir dir("v5_full_roundtrip");
+	dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v5",
+  "display_name": "Synthetic V5",
+  "currency_name": "Coins",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_v5"],
+  "audio": {
+    "club_bgm": "club_bgm",
+    "duel_bgm": "duel_bgm",
+    "spire_bgm": "spire_bgm",
+    "adaptive_layers": {
+      "duel_bgm": {
+        "tension_stem": "duel_tension_stem",
+        "low_life_stem": "duel_low_life_stem"
+      }
+    }
+  },
+  "locales": [
+    {
+      "code": "es",
+      "display_name": "Espanol",
+      "file": "locales/es.json",
+      "font_file": "fonts/es.ttf"
+    }
+  ]
+})");
+	dir.write_file("palette.json", R"({
+  "name": "Palette V5",
+  "max_colors": 16,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8",
+  "moods": [
+    {
+      "id": "twilight",
+      "name": "Twilight",
+      "strength": 0.6,
+      "quantize_levels": 8,
+      "dither_strength": 0.25,
+      "contrast": 1.15,
+      "saturation": 0.85,
+      "shadow_hex": "0b0e1c",
+      "mid_dark_hex": "243054",
+      "mid_light_hex": "6b7db3",
+      "highlight_hex": "e5e9f5",
+      "accent_preserve": 0.7
+    }
+  ]
+})");
+	dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_u", "name": "Island", "cost": "0", "type": "land", "produces": "U" },
+    { "id": "land_r", "name": "Mountain", "cost": "0", "type": "land", "produces": "R" },
+    {
+      "id": "delve_mage",
+      "name": "Delve Mage",
+      "cost": "4U",
+      "type": "creature",
+      "color": "U",
+      "power": 2,
+      "toughness": 3,
+      "has_delve": true,
+      "has_convoke": true,
+      "escape_cost": "2U",
+      "escape_exile_count": 3,
+      "kicker_cost": "1R",
+      "kicked_effects": [{ "kind": "deal_damage", "amount": 2, "target": "any" }],
+      "kicked_plus_counters": 1
+    },
+    {
+      "id": "ally_guide",
+      "name": "Guiding Ally",
+      "cost": "2U",
+      "type": "ally",
+      "color": "U",
+      "starting_loyalty": 3,
+      "loyalty_abilities": [
+        {
+          "label": "Insight",
+          "loyalty_delta": 1,
+          "effects": [{ "kind": "draw_cards", "amount": 1 }]
+        },
+        {
+          "label": "Banner",
+          "loyalty_delta": -4,
+          "creates_emblem": {
+            "id": "banner_emb",
+            "label": "Creatures get +1/+1",
+            "static_buffs": [{ "scope": "friendly_creatures", "power_delta": 1, "toughness_delta": 1 }],
+            "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "adv_scout",
+      "name": "Trail Scout",
+      "cost": "1R",
+      "type": "creature",
+      "color": "R",
+      "power": 2,
+      "toughness": 1,
+      "multi_face_kind": "adventure",
+      "back_face": {
+        "name": "Blaze Path",
+        "cost": "R",
+        "type": "sorcery",
+        "color": "R",
+        "effects": [{ "kind": "deal_damage", "amount": 1, "target": "any" }],
+        "rules_text": "Deal 1 damage."
+      }
+    },
+    {
+      "id": "dfc_flip",
+      "name": "Sleeping Spark",
+      "cost": "1R",
+      "type": "creature",
+      "color": "R",
+      "power": 1,
+      "toughness": 1,
+      "activated_abilities": [
+        { "label": "Flip", "mana_cost": "2R", "effects": [{ "kind": "transform_permanent" }] }
+      ],
+      "multi_face_kind": "transform_dfc",
+      "back_face": {
+        "name": "Waking Flame",
+        "type": "creature",
+        "subtypes": ["Elemental"],
+        "color": "R",
+        "power": 4,
+        "toughness": 3,
+        "ward_cost": 1,
+        "keywords": ["haste", "trample"],
+        "protection_colors": ["U"],
+        "replacements": [{ "kind": "enters_with_plus_counters", "amount": 1, "controller_only": true, "self_only": true }],
+        "rules_text": "Haste, trample",
+        "flavor_text": "Awake.",
+        "art": "v5_spark"
+      }
+    },
+    {
+      "id": "mdfc_shore",
+      "name": "Tidal Bolt",
+      "cost": "U",
+      "type": "instant",
+      "color": "U",
+      "effects": [{ "kind": "scry", "amount": 2 }],
+      "multi_face_kind": "modal_dfc",
+      "back_face": {
+        "name": "Hidden Cove",
+        "type": "land",
+        "produces": "U",
+        "produces_colors": ["U", "R"],
+        "enters_tapped": true
+      }
+    }
+  ]
+})");
+	dir.write_file("decks.json", R"({
+  "decks": [
+    {
+      "id": "starter_v5",
+      "name": "Starter V5",
+      "cards": [
+        { "card_id": "land_u", "count": 2 },
+        { "card_id": "delve_mage", "count": 1 },
+        { "card_id": "ally_guide", "count": 1 }
+      ]
+    }
+  ]
+})");
+	dir.write_file("clubs.json", R"({
+  "clubs": [
+    {
+      "id": "hall_v5",
+      "name": "Twilight Hall",
+      "badge_name": "Dusk Crest",
+      "mood_id": "twilight",
+      "npcs": [
+        {
+          "id": "npc_v5",
+          "name": "Mira",
+          "title": "Keeper",
+          "deck_id": "starter_v5",
+          "greeting": "Welcome.",
+          "reward_currency": 30
+        }
+      ]
+    }
+  ]
+})");
+	dir.write_file("quests.json", R"({
+  "quests": [
+    {
+      "id": "q_root",
+      "title": "Root Quest",
+      "club_id": "hall_v5",
+      "objective": { "metric": "spire_floor_reached", "min_value": 3 },
+      "choices": [
+        {
+          "id": "path_a",
+          "label": "Take Lantern",
+          "summary": "Boosts dusk path.",
+          "sets_story_flag": "took_lantern",
+          "next_quest_id": "q_branch",
+          "reward_currency": 40
+        }
+      ]
+    },
+    {
+      "id": "q_branch",
+      "title": "Branch Quest",
+      "club_id": "hall_v5",
+      "prerequisite_quest_id": "q_root",
+      "exclusive_group_id": "dusk_path",
+      "requires_story_flag": "took_lantern",
+      "objective": { "metric": "spire_clears", "min_value": 1 },
+      "reward_currency": 80
+    }
+  ]
+})");
+	dir.write_file("achievements.json", R"({
+  "achievements": [
+    {
+      "id": "ach_spire",
+      "name": "Spire Runner",
+      "predicate": { "metric": "spire_clears", "min_value": 1 }
+    }
+  ]
+})");
+	dir.write_file("bounties.json", R"({
+  "bounties": [
+    {
+      "id": "bnt_duel",
+      "kind": "win_duels",
+      "label": "Win 2 Duels",
+      "target_value": 2,
+      "reward_currency": 25,
+      "predicate": { "metric": "win_duel", "min_value": 2 }
+    }
+  ]
+})");
+	dir.write_file("beats.json", R"({
+  "beats": [
+    {
+      "id": "beat_intro",
+      "club_id": "hall_v5",
+      "priority": 5,
+      "repeatable": false,
+      "condition": {
+        "min_badges": 0,
+        "max_badges": 6,
+        "require_champion": false,
+        "min_spire_clears": 0,
+        "forbids_story_flag": "took_lantern"
+      },
+      "steps": [
+        {
+          "speaker_name": "Mira",
+          "speaker_npc_id": "npc_v5",
+          "line": "The lantern awaits.",
+          "mood_id": "twilight",
+          "choices": [
+            {
+              "id": "accept",
+              "label": "Accept",
+              "response_line": "Wise choice.",
+              "sets_story_flag": "beat_seen",
+              "reward_currency": 15,
+              "unlocks_quest_id": "q_root"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+})");
+	dir.write_file("spire.json", R"({
+  "relics": [
+    {
+      "id": "ember_idol",
+      "name": "Ember Idol",
+      "description": "Draw 1 extra card.",
+      "rarity": "rare",
+      "icon_key": "relic_ember",
+      "life_bonus": 4,
+      "starting_hand_bonus": 1,
+      "shop_price": 120,
+      "emblem": {
+        "id": "idol_emb",
+        "label": "Idol Glow",
+        "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }]
+      }
+    }
+  ],
+  "encounters": [
+    {
+      "id": "spire_boss",
+      "floor_min": 6,
+      "floor_max": 8,
+      "tier": "boss",
+      "name": "Dusk Warden",
+      "title": "Keeper of Ash",
+      "deck_id": "starter_v5",
+      "ai_tier": "master",
+      "ai_profile": { "base_difficulty": "master", "aggression": 0.7 },
+      "modifiers": ["fast_start"],
+      "enemy_emblems": [{ "id": "warden_emb", "label": "Warden Aura", "triggers": [{ "event": "at_upkeep", "effects": [{ "kind": "gain_life", "amount": 1 }] }] }],
+      "reward_currency": 90,
+      "mood_id": "twilight"
+    }
+  ]
+})");
+	dir.write_file("locales/es.json", R"({
+  "code": "es",
+  "display_name": "Espanol",
+  "ui_strings": { "title_play": "Jugar" },
+  "card_names": { "land_u": "Isla" },
+  "card_rules": { "mdfc_shore": "Adivina 2." },
+  "card_flavors": { "dfc_flip": "Despierta." },
+  "club_names": { "hall_v5": "Salon Crepusculo" },
+  "npc_names": { "npc_v5": "Mira ES" },
+  "npc_greetings": { "npc_v5": "Bienvenido." },
+  "quest_titles": { "q_root": "Mision Raiz" },
+  "quest_descriptions": { "q_root": "Alcanza piso 3." },
+  "beat_lines": { "beat_intro.0": "La linterna espera." }
+})");
+
+	const world::PackData pack = game::load_pack_from_directory(dir.path().string());
+
+	CHECK(pack.audio.spire_bgm == "spire_bgm");
+	REQUIRE(pack.audio.adaptive_layers.contains("duel_bgm"));
+	CHECK(pack.audio.adaptive_layers.at("duel_bgm").tension_stem == "duel_tension_stem");
+	CHECK(pack.audio.adaptive_layers.at("duel_bgm").low_life_stem == "duel_low_life_stem");
+
+	const world::MoodThemeDef* mood = world::find_mood(pack, "twilight");
+	REQUIRE(mood != nullptr);
+	CHECK(mood->name == "Twilight");
+	CHECK(mood->quantize_levels == 8);
+	CHECK(mood->shadow_hex == "0b0e1c");
+	CHECK(mood->accent_preserve == doctest::Approx(0.7f));
+
+	const world::ClubDef* club = world::find_club(pack, "hall_v5");
+	REQUIRE(club != nullptr);
+	CHECK(club->mood_id == "twilight");
+
+	const rules::CardDef* delve = world::find_card(pack, "delve_mage");
+	REQUIRE(delve != nullptr);
+	CHECK(delve->has_delve);
+	CHECK(delve->has_convoke);
+	REQUIRE(delve->escape_cost.has_value());
+	CHECK(delve->escape_exile_count == 3);
+	REQUIRE(delve->kicker_cost.has_value());
+	REQUIRE(delve->kicked_effects.size() == 1);
+	CHECK(delve->kicked_plus_counters == 1);
+
+	const rules::CardDef* ally = world::find_card(pack, "ally_guide");
+	REQUIRE(ally != nullptr);
+	CHECK(ally->type == rules::CardType::ally);
+	CHECK(ally->starting_loyalty == 3);
+	REQUIRE(ally->loyalty_abilities.size() == 2);
+	REQUIRE(ally->loyalty_abilities[1].creates_emblem.has_value());
+	CHECK(ally->loyalty_abilities[1].creates_emblem->id == "banner_emb");
+	CHECK(ally->loyalty_abilities[1].creates_emblem->static_buffs.size() == 1);
+	CHECK(ally->loyalty_abilities[1].creates_emblem->triggers.size() == 1);
+
+	const rules::CardDef* adv = world::find_card(pack, "adv_scout");
+	REQUIRE(adv != nullptr);
+	CHECK(adv->multi_face_kind == rules::MultiFaceKind::adventure);
+	REQUIRE(adv->back_face.has_value());
+	CHECK(adv->back_face->name == "Blaze Path");
+	CHECK(adv->back_face->type == rules::CardType::sorcery);
+
+	const rules::CardDef* dfc = world::find_card(pack, "dfc_flip");
+	REQUIRE(dfc != nullptr);
+	CHECK(dfc->multi_face_kind == rules::MultiFaceKind::transform_dfc);
+	REQUIRE(dfc->activated_abilities.size() == 1);
+	CHECK(dfc->activated_abilities[0].effects[0].kind == rules::EffectKind::transform_permanent);
+	REQUIRE(dfc->back_face.has_value());
+	CHECK(dfc->back_face->ward_cost == 1);
+	CHECK(dfc->back_face->keywords.has(rules::Keyword::haste));
+	CHECK(dfc->back_face->protection_colors.has(rules::ManaColor::blue));
+	CHECK(dfc->back_face->replacements.size() == 1);
+
+	const rules::CardDef* mdfc = world::find_card(pack, "mdfc_shore");
+	REQUIRE(mdfc != nullptr);
+	CHECK(mdfc->multi_face_kind == rules::MultiFaceKind::modal_dfc);
+	REQUIRE(mdfc->back_face.has_value());
+	CHECK(mdfc->back_face->type == rules::CardType::land);
+	CHECK(mdfc->back_face->enters_tapped);
+	CHECK(mdfc->back_face->produces_colors.size() == 2);
+
+	const world::QuestDef* q_root = world::find_quest(pack, "q_root");
+	const world::QuestDef* q_branch = world::find_quest(pack, "q_branch");
+	REQUIRE(q_root != nullptr);
+	REQUIRE(q_branch != nullptr);
+	REQUIRE(q_root->choices.size() == 1);
+	CHECK(q_root->choices[0].sets_story_flag == "took_lantern");
+	CHECK(q_root->choices[0].next_quest_id == "q_branch");
+	CHECK(q_branch->prerequisite_quest_id == "q_root");
+	CHECK(q_branch->exclusive_group_id == "dusk_path");
+	CHECK(q_branch->requires_story_flag == "took_lantern");
+	CHECK(q_branch->objective.metric == world::PredicateMetric::spire_clears);
+
+	REQUIRE(pack.pack_achievements.size() == 1);
+	REQUIRE(pack.pack_achievements[0].predicate.has_value());
+	CHECK(pack.pack_achievements[0].predicate->metric == world::PredicateMetric::spire_clears);
+	REQUIRE(pack.pack_bounties.size() == 1);
+	REQUIRE(pack.pack_bounties[0].predicate.has_value());
+	CHECK(pack.pack_bounties[0].predicate->metric == world::PredicateMetric::win_duel);
+
+	REQUIRE(pack.beat_sheets.size() == 1);
+	CHECK(pack.beat_sheets[0].id == "beat_intro");
+	REQUIRE(pack.beat_sheets[0].steps.size() == 1);
+	CHECK(pack.beat_sheets[0].steps[0].mood_id == "twilight");
+	REQUIRE(pack.beat_sheets[0].steps[0].choices.size() == 1);
+	CHECK(pack.beat_sheets[0].steps[0].choices[0].unlocks_quest_id == "q_root");
+
+	REQUIRE(pack.spire_relics.size() == 1);
+	CHECK(pack.spire_relics[0].life_bonus == 4);
+	CHECK(pack.spire_relics[0].starting_hand_bonus == 1);
+	CHECK(pack.spire_relics[0].emblem.id == "idol_emb");
+	REQUIRE(pack.spire_encounters.size() == 1);
+	CHECK(pack.spire_encounters[0].tier == "boss");
+	CHECK(pack.spire_encounters[0].ai_profile.has_value());
+	CHECK(pack.spire_encounters[0].modifiers.has(rules::ModifierFlag::fast_start));
+	CHECK(pack.spire_encounters[0].enemy_emblems.size() == 1);
+
+	REQUIRE(pack.locale_entries.size() == 1);
+	REQUIRE(pack.locales.contains("es"));
+	const world::LocaleTable& es = pack.locales.at("es");
+	CHECK(es.font_file == "fonts/es.ttf");
+	CHECK(es.ui_strings.at("title_play") == "Jugar");
+	CHECK(es.card_names.at("land_u") == "Isla");
+	CHECK(es.beat_lines.at("beat_intro.0") == "La linterna espera.");
+
+	// codec::write_emblem_def / codec::read_emblem_def roundtrip
+	labrador::JsonWriter w(false);
+	game::codec::write_emblem_def(w, pack.spire_relics[0].emblem);
+	const labrador::JsonDocument emb_doc = labrador::parse_json(w.finish(), "emblem_roundtrip");
+	const rules::EmblemDef emb_rt = game::codec::read_emblem_def(emb_doc.root());
+	CHECK(emb_rt == pack.spire_relics[0].emblem);
+}
+
+TEST_CASE("pack loader v5 rejects unknown keys, locale traversal, and aggregates multi-errors")
+{
+	auto has_error_diag = [](const std::vector<world::PackDiagnostic>& diags,
+							 std::string_view file_substr, std::string_view msg_substr) -> bool
+	{
+		for (const world::PackDiagnostic& diag : diags)
+		{
+			if (diag.severity == world::PackDiagnosticSeverity::error &&
+				diag.file.find(file_substr) != std::string::npos &&
+				diag.message.find(msg_substr) != std::string::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	auto expect_load_error_contains = [](const TempPackDir& dir, std::string_view needle)
+	{
+		bool threw = false;
+		try
+		{
+			static_cast<void>(game::load_pack_from_directory(dir.path().string()));
+		}
+		catch (const std::exception& err)
+		{
+			threw = true;
+			CHECK(std::string_view(err.what()).find(needle) != std::string_view::npos);
+		}
+		CHECK(threw);
+	};
+
+	SUBCASE("locale file traversal and absolute paths rejected")
+	{
+		const std::array<std::string_view, 5> bad_paths = {
+			"../outside.json", "locales/../../outside.json", "/etc/passwd", "locales\\\\es.json",
+			"C:es.json",
+		};
+		for (const std::string_view bad : bad_paths)
+		{
+			CAPTURE(bad);
+			TempPackDir dir("v5_loc_trav");
+			write_base_v1_pack(dir);
+			dir.write_file("pack.json", std::string(R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "locales": [{ "code": "es", "display_name": "ES", "file": ")") +
+											std::string(bad) + R"(" }]
+})");
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			const bool saw_err = has_error_diag(res.diagnostics, "es.json", "relative") ||
+								 has_error_diag(res.diagnostics, "outside.json", "relative") ||
+								 has_error_diag(res.diagnostics, "passwd", "relative");
+			CHECK(saw_err);
+		}
+	}
+
+	SUBCASE("multi-error diagnostics aggregate across moods, beats, spire, and cards")
+	{
+		TempPackDir dir("v5_multi_diag");
+		write_base_v1_pack(dir);
+		dir.write_file("palette.json", R"({
+  "name": "P",
+  "max_colors": 16,
+  "bg_hex": "101018",
+  "panel_hex": "202030",
+  "border_hex": "404060",
+  "accent_hex": "d0a040",
+  "text_hex": "f0f0f8",
+  "moods": [{ "id": "bad_mood", "name": "Bad", "unknown_mood_key": 1 }]
+})");
+		dir.write_file("cards.json", R"({
+  "cards": [
+    { "id": "land_w", "name": "Test Plains", "cost": "0", "type": "land", "produces": "W" },
+    { "id": "bad_back", "name": "Bad Back", "cost": "1W", "type": "creature", "multi_face_kind": "transform_dfc", "back_face": { "name": "X", "bogus_face_key": true } },
+    { "id": "bad_esc", "name": "Bad Esc", "cost": "1W", "type": "creature", "escape_cost": "1W", "escape_exile_count": -1 }
+  ]
+})");
+		dir.write_file("beats.json", R"({
+  "beats": [{ "id": "bad_beat", "unknown_beat_key": true }]
+})");
+		dir.write_file("spire.json", R"({
+  "relics": [{ "id": "bad_relic", "name": "Bad", "unknown_relic_key": true }],
+  "encounters": [{ "id": "bad_enc", "name": "Bad", "unknown_enc_key": true }]
+})");
+
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(has_error_diag(res.diagnostics, "palette.json", "unknown_mood_key"));
+		CHECK(has_error_diag(res.diagnostics, "cards.json", "bogus_face_key"));
+		CHECK(has_error_diag(res.diagnostics, "cards.json", "escape_exile_count"));
+		CHECK(has_error_diag(res.diagnostics, "beats.json", "unknown_beat_key"));
+		CHECK(has_error_diag(res.diagnostics, "spire.json", "unknown_relic_key"));
+		CHECK(has_error_diag(res.diagnostics, "spire.json", "unknown_enc_key"));
+	}
+
+	SUBCASE("codec rejects unknown keys in adaptive_layers and empty locale keys")
+	{
+		TempPackDir dir("v5_bad_adaptive");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"],
+  "audio": { "adaptive_layers": { "duel_bgm": { "bogus_stem": "x" } } }
+})");
+		expect_load_error_contains(dir, "bogus_stem");
+
+		const labrador::JsonDocument empty_key_doc =
+			labrador::parse_json(R"({"ui_strings":{"":"bad"}})", "empty_key_test");
+		CHECK_THROWS_AS(game::codec::read_string_string_map(empty_key_doc.root(), "ui_strings"),
+						std::runtime_error);
+	}
+}
+
+// -----------------------------------------------------------------------------
+// fs-hardening / loader regression tests
+// -----------------------------------------------------------------------------
+
+namespace
+{
+std::string read_whole_file(const std::filesystem::path& path)
+{
+	std::ifstream in(path, std::ios::binary);
+	return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::string join_error_messages(const std::vector<world::PackDiagnostic>& diags)
+{
+	std::string joined;
+	for (const world::PackDiagnostic& diag : diags)
+	{
+		if (diag.severity == world::PackDiagnosticSeverity::error)
+		{
+			joined += diag.file + ": " + diag.message + "\n";
+		}
+	}
+	return joined;
+}
+
+std::string synth_manifest_with(std::string_view extra_fields)
+{
+	return std::string(R"({
+  "schema_version": 1,
+  "id": "synth_v1",
+  "display_name": "Synthetic V1",
+  "currency_name": "Tokens",
+  "min_deck_size": 4,
+  "max_copies_per_card": 4,
+  "starter_decks": ["starter_one"])") +
+		   std::string(extra_fields) + "\n}";
+}
+
+bool try_make_symlink(const std::filesystem::path& target, const std::filesystem::path& link,
+					  bool directory)
+{
+	std::error_code ec;
+	if (directory)
+	{
+		std::filesystem::create_directory_symlink(target, link, ec);
+	}
+	else
+	{
+		std::filesystem::create_symlink(target, link, ec);
+	}
+	if (ec)
+	{
+		MESSAGE("[SKIP-ENV] Symlink creation unavailable on this host: ", ec.message());
+		return false;
+	}
+	return true;
+}
+} // namespace
+
+TEST_CASE("TempPackDir gives every instance a unique process-scoped directory")
+{
+	TempPackDir first("uniq");
+	TempPackDir second("uniq");
+	CHECK(first.path() != second.path());
+	CHECK(std::filesystem::is_directory(first.path()));
+	CHECK(std::filesystem::is_directory(second.path()));
+#if defined(_WIN32)
+	const long pid = static_cast<long>(_getpid());
+#else
+	const long pid = static_cast<long>(::getpid());
+#endif
+	CHECK(first.path().filename().string().find(std::to_string(pid)) != std::string::npos);
+}
+
+TEST_CASE("is_path_contained and resolve_canonical_like fail closed")
+{
+	namespace fsh = game::fs_hardening;
+	TempPackDir dir("contain");
+	const std::filesystem::path root = dir.path() / "root";
+	std::filesystem::create_directories(root / "sub");
+	dir.write_file("root/sub/file.txt", "x");
+	dir.write_file("root_evil/file.txt", "x");
+
+	CHECK(fsh::resolve_canonical_like(std::filesystem::path()).empty());
+	CHECK_FALSE(fsh::resolve_canonical_like(root).empty());
+	CHECK_FALSE(fsh::is_path_contained(std::filesystem::path(), root / "sub"));
+	CHECK_FALSE(fsh::is_path_contained(root, std::filesystem::path()));
+	CHECK_FALSE(fsh::is_path_contained(std::filesystem::path(), std::filesystem::path()));
+
+	CHECK(fsh::is_path_contained(root, root / "sub" / "file.txt"));
+	CHECK(fsh::is_path_contained(root, root / "sub" / "not_yet_created.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root));
+	CHECK_FALSE(fsh::is_path_contained(root, dir.path() / "root_evil" / "file.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root / ".." / "root_evil" / "file.txt"));
+	CHECK_FALSE(fsh::is_path_contained(root, root / "sub" / ".." / ".." / "outside.txt"));
+
+	const std::filesystem::path link = root / "escape_link";
+	if (try_make_symlink(dir.path() / "root_evil", link, true))
+	{
+		CHECK_FALSE(fsh::is_path_contained(root, link / "file.txt"));
+	}
+}
+
+TEST_CASE("quarantine_corrupt_file copies atomically and never follows planted symlinks")
+{
+	namespace fsh = game::fs_hardening;
+	const auto quarantine = [](const std::filesystem::path& file, std::size_t max_bytes)
+	{ return fsh::quarantine_corrupt_file(labrador::path_to_utf8(file), max_bytes); };
+
+	SUBCASE("copy keeps the source and replaces an earlier quarantine file")
+	{
+		TempPackDir dir("quar_copy");
+		dir.write_file("save.json", "corrupt-bytes");
+		dir.write_file("save.json.corrupt", "older");
+		const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+		CHECK(res.quarantined);
+		CHECK(res.error.empty());
+		CHECK(read_whole_file(dir.path() / "save.json") == "corrupt-bytes");
+		CHECK(read_whole_file(dir.path() / "save.json.corrupt") == "corrupt-bytes");
+		for (const auto& entry : std::filesystem::directory_iterator(dir.path()))
+		{
+			CHECK(entry.path().filename().string().find(".tmp.") == std::string::npos);
+		}
+	}
+
+	SUBCASE("oversized files are moved instead of copied")
+	{
+		TempPackDir dir("quar_move");
+		dir.write_file("save.json", std::string(64u, 'x'));
+		const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 8u);
+		CHECK(res.quarantined);
+		CHECK_FALSE(std::filesystem::exists(dir.path() / "save.json"));
+		CHECK(read_whole_file(dir.path() / "save.json.corrupt").size() == 64u);
+	}
+
+	SUBCASE("missing source is a quiet no-op")
+	{
+		TempPackDir dir("quar_missing");
+		const fsh::QuarantineResult res = quarantine(dir.path() / "absent.json", 1024u);
+		CHECK_FALSE(res.quarantined);
+		CHECK(res.error.empty());
+	}
+
+	SUBCASE("symlinked quarantine destination is refused and its target untouched")
+	{
+		TempPackDir dir("quar_dst_link");
+		dir.write_file("victim.txt", "precious");
+		dir.write_file("save.json", "corrupt-bytes");
+		if (try_make_symlink(dir.path() / "victim.txt", dir.path() / "save.json.corrupt", false))
+		{
+			const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+			CHECK_FALSE(res.quarantined);
+			CHECK_FALSE(res.error.empty());
+			CHECK(read_whole_file(dir.path() / "victim.txt") == "precious");
+		}
+	}
+
+	SUBCASE("symlinked source is refused")
+	{
+		TempPackDir dir("quar_src_link");
+		dir.write_file("victim.txt", "precious");
+		if (try_make_symlink(dir.path() / "victim.txt", dir.path() / "save.json", false))
+		{
+			const fsh::QuarantineResult res = quarantine(dir.path() / "save.json", 1024u);
+			CHECK_FALSE(res.quarantined);
+			CHECK_FALSE(res.error.empty());
+			CHECK(read_whole_file(dir.path() / "victim.txt") == "precious");
+			CHECK_FALSE(std::filesystem::exists(dir.path() / "save.json.corrupt"));
+		}
+	}
+}
+
+TEST_CASE("json codec rejects embedded NULs and treats EffectKind::none consistently")
+{
+	SUBCASE("emblem id and static buff subtype reject NUL bytes")
+	{
+		const auto expect_rejected = [](std::string_view json, auto read_fn)
+		{
+			bool parsed = false;
+			try
+			{
+				const labrador::JsonDocument doc = labrador::parse_json(json, "nul_test");
+				parsed = true;
+				read_fn(doc.root());
+				FAIL("embedded NUL was accepted: " << json);
+			}
+			catch (const std::exception& err)
+			{
+				if (parsed)
+				{
+					const std::string_view msg = err.what();
+					CAPTURE(msg);
+					CHECK(msg.find("NUL") != std::string_view::npos);
+				}
+			}
+		};
+		expect_rejected(R"({"id":"em\u0000blem","label":"L"})", [](const labrador::JsonValue& node)
+						{ static_cast<void>(game::codec::read_emblem_def(node)); });
+		expect_rejected(R"({"scope":"friendly_creatures","subtype":"elf\u0000x"})",
+						[](const labrador::JsonValue& node)
+						{ static_cast<void>(game::codec::read_static_buff_def(node)); });
+		const labrador::JsonDocument ok =
+			labrador::parse_json(R"({"id":"emblem_ok","label":"L"})", "nul_ok");
+		CHECK(game::codec::read_emblem_def(ok.root()).id == "emblem_ok");
+	}
+
+	SUBCASE("compile-time field codec checks reject bad keys, non-integral schema_version, and "
+			"missing directions")
+	{
+		struct CustomOnly
+		{
+			int x = 0;
+		};
+		struct Sample
+		{
+			int schema_version = 1;
+			std::string bad_version;
+			CustomOnly custom;
+			std::map<std::string, int> map_field;
+		};
+		constexpr auto dummy_read_map = [](const labrador::JsonValue&, const char*,
+										   std::map<std::string, int>&, int) {};
+		constexpr auto dummy_read_custom = [](const labrador::JsonValue&, const char*, CustomOnly&,
+											  int) {};
+		constexpr auto dummy_write_custom = [](labrador::JsonWriter&, std::string_view,
+											   const CustomOnly&) {};
+		static_assert(game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"schema_version"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::bad_version, 1>{"schema_version"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"bad key"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{"bad\"key"}));
+		static_assert(!game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::schema_version, 1>{""}));
+		// Half-custom allowed when the other direction has a default codec.
+		static_assert(
+			game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::map_field, 1>{
+				"map_field", game::codec::FieldPresence::required, nullptr, dummy_read_map}));
+		// Half-custom rejected when the value type has no default codec.
+		static_assert(
+			!game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::custom, 1>{
+				"custom", game::codec::FieldPresence::required, nullptr, dummy_read_custom}));
+		static_assert(
+			!game::codec::is_field_codec_valid(game::codec::Field<Sample, &Sample::custom, 1>{
+				"custom", game::codec::FieldPresence::required, dummy_write_custom, nullptr}));
+		static_assert(game::codec::is_field_codec_valid(
+			game::codec::Field<Sample, &Sample::custom, 1>{"custom",
+														   game::codec::FieldPresence::required,
+														   dummy_write_custom, dummy_read_custom}));
+		CHECK(true);
+	}
+
+	SUBCASE("kind none is dropped in both `effect` and `effects` forms")
+	{
+		const labrador::JsonDocument single = labrador::parse_json(
+			R"({"event":"at_upkeep","effect":{"kind":"none"}})", "trigger_single");
+		CHECK(game::codec::read_trigger_def(single.root()).effects.empty());
+		const labrador::JsonDocument many = labrador::parse_json(
+			R"({"event":"at_upkeep","effects":[{"kind":"none"},{"kind":"gain_life","amount":1}]})",
+			"trigger_many");
+		const rules::TriggerDef trigger = game::codec::read_trigger_def(many.root());
+		REQUIRE(trigger.effects.size() == 1u);
+		CHECK(trigger.effects.front().kind == rules::EffectKind::gain_life);
+	}
+}
+
+TEST_CASE("pack.json sections are isolated so one bad section keeps pack.id")
+{
+	SUBCASE("malformed optional section is diagnosed without wiping pack.id")
+	{
+		TempPackDir dir("iso_optional");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(,
+  "shop_deals": { "bogus_key": 1 },
+  "locales": "not-an-array")"));
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id == "synth_v1");
+		CHECK(res.pack.display_name == "Synthetic V1");
+		const std::string errors = join_error_messages(res.diagnostics);
+		CHECK(errors.find("bogus_key") != std::string::npos);
+		CHECK(errors.find("locales") != std::string::npos);
+		CHECK_THROWS_AS(game::load_pack_from_directory_unvalidated(dir.path().string()),
+						std::runtime_error);
+	}
+
+	SUBCASE("unknown top-level key is reported but the manifest still loads")
+	{
+		TempPackDir dir("iso_unknown");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(, "surprise": true)"));
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id == "synth_v1");
+		CHECK(join_error_messages(res.diagnostics).find("surprise") != std::string::npos);
+	}
+
+	SUBCASE("an invalid id is still discarded")
+	{
+		TempPackDir dir("iso_bad_id");
+		write_base_v1_pack(dir);
+		std::string manifest = synth_manifest_with("");
+		manifest.replace(manifest.find("synth_v1"), 8u, "Bad Id!");
+		dir.write_file("pack.json", manifest);
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(res.pack.id.empty());
+		CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+	}
+}
+
+TEST_CASE("locale font_file and locale path containment are validated")
+{
+	const auto write_locale_pack = [](const TempPackDir& dir, std::string_view locale_fields)
+	{
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(std::string(R"(,
+  "locales": [{ "code": "es", "display_name": "ES", "file": "locales/es.json")") +
+														std::string(locale_fields) + "}]"));
+		dir.write_file("locales/es.json", R"({ "code": "es", "display_name": "ES",
+  "ui_strings": { "title_play": "Jugar" } })");
+	};
+
+	SUBCASE("clean ttf path is accepted")
+	{
+		TempPackDir dir("font_ok");
+		write_locale_pack(dir, R"(, "font_file": "fonts/es.TTF")");
+		dir.write_file("fonts/es.TTF", "not-a-real-font");
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(join_error_messages(res.diagnostics).empty());
+		REQUIRE(res.pack.locale_entries.size() == 1u);
+		CHECK(res.pack.locale_entries.front().font_file == "fonts/es.TTF");
+	}
+
+	SUBCASE("traversal, absolute, backslash, drive and bad-extension paths are rejected")
+	{
+		const std::array<std::string_view, 8> bad_fonts = {
+			"../outside.ttf", "fonts/../../outside.ttf",
+			"/etc/font.ttf",  "fonts\\\\es.ttf",
+			"C:font.ttf",	  "fonts/es.png",
+			"fonts/es",		  "fonts/.ttf",
+		};
+		for (const std::string_view bad : bad_fonts)
+		{
+			CAPTURE(bad);
+			TempPackDir dir("font_bad");
+			write_locale_pack(dir, std::string(R"(, "font_file": ")") + std::string(bad) + "\"");
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK(join_error_messages(res.diagnostics).find("font_file") != std::string::npos);
+		}
+	}
+
+	SUBCASE("locale table font_file override is validated too")
+	{
+		TempPackDir dir("font_table");
+		write_locale_pack(dir, "");
+		dir.write_file("locales/es.json", R"({ "code": "es", "display_name": "ES",
+  "font_file": "../escape.ttf", "ui_strings": { "title_play": "Jugar" } })");
+		const game::PackLoadResult res =
+			game::load_pack_from_directory_diagnosed(dir.path().string());
+		CHECK(join_error_messages(res.diagnostics).find("font_file") != std::string::npos);
+		CHECK_FALSE(res.pack.locales.contains("es"));
+	}
+
+	SUBCASE("symlinked font file is rejected")
+	{
+		TempPackDir dir("font_symlink");
+		write_locale_pack(dir, R"(, "font_file": "fonts/es.ttf")");
+		dir.write_file("outside/real.ttf", "x");
+		std::filesystem::create_directories(dir.path() / "fonts");
+		if (try_make_symlink(dir.path() / "outside" / "real.ttf", dir.path() / "fonts" / "es.ttf",
+							 false))
+		{
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+			CHECK_FALSE(res.pack.locales.contains("es"));
+		}
+	}
+
+	SUBCASE("intermediate directory symlink on a locale file path is rejected")
+	{
+		TempPackDir dir("loc_dir_link");
+		write_base_v1_pack(dir);
+		dir.write_file("pack.json", synth_manifest_with(R"(,
+  "locales": [{ "code": "es", "display_name": "ES", "file": "linked/sub/es.json" }])"));
+		dir.write_file("real/sub/es.json", R"({ "code": "es", "display_name": "ES" })");
+		if (try_make_symlink(dir.path() / "real", dir.path() / "linked", true))
+		{
+			const game::PackLoadResult res =
+				game::load_pack_from_directory_diagnosed(dir.path().string());
+			CHECK_FALSE(join_error_messages(res.diagnostics).empty());
+			CHECK_FALSE(res.pack.locales.contains("es"));
+		}
+	}
 }

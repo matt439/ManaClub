@@ -341,6 +341,10 @@ namespace
 				fail(field + ".target", "'buff_until_eot' cannot use target 'any'.");
 			}
 			break;
+		case rules::EffectKind::transform_permanent:
+			fail(field + ".kind", "'transform_permanent' is not allowed in emblem triggers "
+								  "(an emblem has no source permanent to transform).");
+			break;
 		case rules::EffectKind::none:
 			break;
 		}
@@ -993,6 +997,12 @@ void validate_puzzle(const PuzzleDef& puzzle, const std::vector<rules::CardDef>&
 	{
 		throw std::runtime_error("Puzzle '" + puzzle.id + "' field 'starting_phase' cannot be '" +
 								 std::string(rules::to_string(puzzle.starting_phase)) + "'.");
+	}
+	if (puzzle.starting_phase == rules::Phase::combat_attackers && !puzzle.starting_stack.empty())
+	{
+		throw std::runtime_error("Puzzle '" + puzzle.id +
+								 "' field 'starting_stack' must be empty when 'starting_phase' is "
+								 "'combat_attackers'.");
 	}
 	if (puzzle.starting_active_player.has_value() && *puzzle.starting_active_player != 0 &&
 		*puzzle.starting_active_player != 1)

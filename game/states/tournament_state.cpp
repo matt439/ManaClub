@@ -275,6 +275,9 @@ namespace
 		case rules::CardType::enchantment:
 			line = card.is_aura ? "Aura" : (rules::is_saga(card) ? "Saga" : "Enchant");
 			break;
+		case rules::CardType::ally:
+			line = "Ally";
+			break;
 		}
 		if (!card.subtypes.empty())
 		{

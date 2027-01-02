@@ -331,6 +331,18 @@ auto parse_enum_element(const labrador::JsonValue& elem, const char* field_name,
 	}
 }
 
+// JSON strings may carry escaped NUL characters; free-form identifiers that later feed
+// C-string APIs or map keys must not.
+inline void require_no_embedded_nul(const labrador::JsonValue& node, std::string_view key_name,
+									std::string_view value)
+{
+	if (value.find('\0') != std::string_view::npos)
+	{
+		throw std::runtime_error(node.where() + " field '" + std::string(key_name) +
+								 "': value must not contain embedded NUL bytes.");
+	}
+}
+
 inline std::uint32_t read_uint32(const labrador::JsonValue& node, const char* key_name)
 {
 	const std::uint64_t val = node.uinteger64(key_name);
@@ -610,6 +622,330 @@ inline std::vector<rules::ReplacementDef> read_replacement_defs(const labrador::
 	return reps;
 }
 
+inline void write_spell_effect(labrador::JsonWriter& writer, const rules::SpellEffect& effect)
+{
+	writer.begin_object();
+	writer.key("kind");
+	writer.string(rules::to_string(effect.kind));
+	if (effect.amount != 0)
+	{
+		writer.key("amount");
+		writer.integer(static_cast<std::int64_t>(effect.amount));
+	}
+	if (effect.power_delta != 0)
+	{
+		writer.key("power_delta");
+		writer.integer(static_cast<std::int64_t>(effect.power_delta));
+	}
+	if (effect.toughness_delta != 0)
+	{
+		writer.key("toughness_delta");
+		writer.integer(static_cast<std::int64_t>(effect.toughness_delta));
+	}
+	if (effect.target != rules::EffectTarget::default_target)
+	{
+		writer.key("target");
+		writer.string(rules::to_string(effect.target));
+	}
+	if (!effect.token_card_id.empty())
+	{
+		writer.key("token_id");
+		writer.string(effect.token_card_id);
+	}
+	if (effect.mana_color.has_value())
+	{
+		writer.key("mana_color");
+		writer.string(mana_color_string(*effect.mana_color));
+	}
+	if (effect.use_x)
+	{
+		writer.key("use_x");
+		writer.boolean(true);
+	}
+	if (effect.enters_tapped)
+	{
+		writer.key("enters_tapped");
+		writer.boolean(true);
+	}
+	if (effect.haste)
+	{
+		writer.key("haste");
+		writer.boolean(true);
+	}
+	if (effect.sacrifice_at_end_step)
+	{
+		writer.key("sacrifice_at_end_step");
+		writer.boolean(true);
+	}
+	if (!effect.grants_keywords.empty())
+	{
+		write_keyword_array(writer, "grants_keywords", effect.grants_keywords);
+	}
+	writer.end_object();
+}
+
+inline rules::SpellEffect read_spell_effect(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 12> allowed = {
+		"kind",
+		"amount",
+		"power_delta",
+		"toughness_delta",
+		"target",
+		"token_id",
+		"mana_color",
+		"use_x",
+		"enters_tapped",
+		"haste",
+		"sacrifice_at_end_step",
+		"grants_keywords",
+	};
+	node.reject_unknown_keys(allowed);
+
+	rules::SpellEffect effect;
+	effect.kind = parse_enum_field(node, "kind", rules::parse_effect_kind);
+	effect.amount = node.integer_or("amount", 0);
+	effect.power_delta = node.integer_or("power_delta", 0);
+	effect.toughness_delta = node.integer_or("toughness_delta", 0);
+	effect.use_x = node.boolean_or("use_x", false);
+	effect.enters_tapped = node.boolean_or("enters_tapped", false);
+	effect.haste = node.boolean_or("haste", false);
+	effect.sacrifice_at_end_step = node.boolean_or("sacrifice_at_end_step", false);
+	if (node.has("grants_keywords"))
+	{
+		effect.grants_keywords =
+			read_keyword_array(node.array("grants_keywords"), "grants_keywords");
+	}
+	if (node.has("target"))
+	{
+		effect.target = parse_enum_field(node, "target", rules::parse_effect_target);
+	}
+	if (node.has("token_id"))
+	{
+		effect.token_card_id = node.identifier("token_id");
+	}
+	if (node.has("mana_color"))
+	{
+		effect.mana_color = parse_enum_field(node, "mana_color", rules::parse_mana_color);
+	}
+	return effect;
+}
+
+inline void write_static_buff_def(labrador::JsonWriter& writer, const rules::StaticBuffDef& buff)
+{
+	writer.begin_object();
+	writer.key("scope");
+	writer.string(rules::to_string(buff.scope));
+	writer.key("subtype");
+	writer.string(buff.subtype);
+	writer.key("power_delta");
+	writer.integer(static_cast<std::int64_t>(buff.power_delta));
+	writer.key("toughness_delta");
+	writer.integer(static_cast<std::int64_t>(buff.toughness_delta));
+	write_keyword_array(writer, "keywords", buff.keywords);
+	writer.key("ward_delta");
+	writer.integer(static_cast<std::int64_t>(buff.ward_delta));
+	if (!buff.protection_colors.empty())
+	{
+		write_mana_color_flags(writer, "protection_colors", buff.protection_colors);
+	}
+	writer.end_object();
+}
+
+inline rules::StaticBuffDef read_static_buff_def(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 7> allowed = {
+		"scope",	"subtype",	  "power_delta",	   "toughness_delta",
+		"keywords", "ward_delta", "protection_colors",
+	};
+	node.reject_unknown_keys(allowed);
+
+	rules::StaticBuffDef buff;
+	if (node.has("scope"))
+	{
+		buff.scope = parse_enum_field(node, "scope", rules::parse_static_buff_scope);
+	}
+	buff.subtype = node.string_or("subtype", "");
+	require_no_embedded_nul(node, "subtype", buff.subtype);
+	buff.power_delta = node.integer_or("power_delta", 0);
+	buff.toughness_delta = node.integer_or("toughness_delta", 0);
+	buff.ward_delta = node.integer_or("ward_delta", 0);
+	if (node.has("keywords"))
+	{
+		buff.keywords = read_keyword_array(node.array("keywords"), "keywords");
+	}
+	if (node.has("protection_colors"))
+	{
+		buff.protection_colors =
+			read_mana_color_flags(node.array("protection_colors"), "protection_colors");
+	}
+	return buff;
+}
+
+inline void write_trigger_def(labrador::JsonWriter& writer, const rules::TriggerDef& trigger)
+{
+	writer.begin_object();
+	writer.key("event");
+	writer.string(rules::to_string(trigger.event));
+	writer.key("effects");
+	writer.begin_array();
+	for (const rules::SpellEffect& eff : trigger.effects)
+	{
+		write_spell_effect(writer, eff);
+	}
+	writer.end_array();
+	writer.end_object();
+}
+
+inline rules::TriggerDef read_trigger_def(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 3> allowed = {
+		"event",
+		"effect",
+		"effects",
+	};
+	node.reject_unknown_keys(allowed);
+
+	rules::TriggerDef trigger;
+	trigger.event = parse_enum_field(node, "event", rules::parse_trigger_event);
+	if (node.has("effect") && node.has("effects"))
+	{
+		throw std::runtime_error(node.where() + ": cannot specify both 'effect' and 'effects'.");
+	}
+	if (node.has("effect"))
+	{
+		rules::SpellEffect eff = read_spell_effect(node.object("effect"));
+		// EffectKind::none is a no-op placeholder; drop it in both the singular and the array
+		// form so `effect: {kind: none}` and `effects: [{kind: none}]` load identically.
+		if (eff.kind != rules::EffectKind::none)
+		{
+			trigger.effects.push_back(std::move(eff));
+		}
+	}
+	if (node.has("effects"))
+	{
+		const labrador::JsonValue effs = node.array("effects");
+		require_element_limit(effs, effs.size(), k_max_array_items, "effects");
+		trigger.effects.reserve(effs.size());
+		for (std::size_t i = 0; i < effs.size(); ++i)
+		{
+			rules::SpellEffect eff = read_spell_effect(effs.at(i));
+			if (eff.kind != rules::EffectKind::none)
+			{
+				trigger.effects.push_back(std::move(eff));
+			}
+		}
+	}
+	return trigger;
+}
+
+inline void write_emblem_def(labrador::JsonWriter& writer, const rules::EmblemDef& emb)
+{
+	writer.begin_object();
+	writer.key("id");
+	writer.string(emb.id);
+	writer.key("label");
+	writer.string(emb.label);
+	if (!emb.static_buffs.empty())
+	{
+		writer.key("static_buffs");
+		writer.begin_array();
+		for (const rules::StaticBuffDef& buff : emb.static_buffs)
+		{
+			write_static_buff_def(writer, buff);
+		}
+		writer.end_array();
+	}
+	if (!emb.triggers.empty())
+	{
+		writer.key("triggers");
+		writer.begin_array();
+		for (const rules::TriggerDef& trig : emb.triggers)
+		{
+			write_trigger_def(writer, trig);
+		}
+		writer.end_array();
+	}
+	writer.end_object();
+}
+
+inline rules::EmblemDef read_emblem_def(const labrador::JsonValue& node)
+{
+	constexpr std::array<std::string_view, 4> allowed = {
+		"id",
+		"label",
+		"static_buffs",
+		"triggers",
+	};
+	node.reject_unknown_keys(allowed);
+
+	rules::EmblemDef emb;
+	emb.id = node.string_or("id", "");
+	require_no_embedded_nul(node, "id", emb.id);
+	emb.label = node.string_or("label", "");
+	if (node.has("static_buffs"))
+	{
+		const labrador::JsonValue buffs = node.array("static_buffs");
+		require_element_limit(buffs, buffs.size(), 64u, "static_buffs");
+		emb.static_buffs.reserve(buffs.size());
+		for (std::size_t i = 0; i < buffs.size(); ++i)
+		{
+			emb.static_buffs.push_back(read_static_buff_def(buffs.at(i)));
+		}
+	}
+	if (node.has("triggers"))
+	{
+		const labrador::JsonValue triggers = node.array("triggers");
+		require_element_limit(triggers, triggers.size(), 64u, "triggers");
+		emb.triggers.reserve(triggers.size());
+		for (std::size_t i = 0; i < triggers.size(); ++i)
+		{
+			emb.triggers.push_back(read_trigger_def(triggers.at(i)));
+		}
+	}
+	return emb;
+}
+
+inline void write_string_string_map(labrador::JsonWriter& writer, std::string_view key_name,
+									const std::map<std::string, std::string>& items)
+{
+	writer.key(key_name);
+	writer.begin_object();
+	for (const auto& [k, v] : items)
+	{
+		writer.key(k);
+		writer.string(v);
+	}
+	writer.end_object();
+}
+
+inline std::map<std::string, std::string>
+read_string_string_map(const labrador::JsonValue& node, const char* key_name,
+					   std::size_t limit = k_max_map_entries)
+{
+	const labrador::JsonValue obj = node.object(key_name);
+	const std::vector<std::string> keys = obj.keys();
+	require_element_limit(obj, keys.size(), limit, key_name);
+	std::map<std::string, std::string> result;
+	for (const std::string& k : keys)
+	{
+		if (k.empty() || k.find('\0') != std::string::npos)
+		{
+			throw std::runtime_error(obj.where() + ": " + std::string(key_name) +
+									 " key must be non-empty without NUL bytes.");
+		}
+		const std::pair<std::map<std::string, std::string>::iterator, bool> inserted =
+			result.try_emplace(k, "");
+		if (!inserted.second)
+		{
+			throw std::runtime_error(obj.where() + ": " + std::string(key_name) +
+									 " contains duplicate key '" + k + "'.");
+		}
+		inserted.first->second = obj.string(k.c_str());
+	}
+	return result;
+}
+
 inline void write_string_int_map(labrador::JsonWriter& writer, std::string_view key_name,
 								 const std::map<std::string, int>& items)
 {
@@ -804,6 +1140,23 @@ constexpr bool has_no_duplicate_keys(const std::array<std::string_view, N>& keys
 	return true;
 }
 
+// Field keys become JSON object keys verbatim: require non-empty printable ASCII without
+// quotes or backslashes so a typo can never produce ambiguous or escaped output.
+constexpr bool is_valid_field_key(std::string_view key) noexcept
+{
+	if (key.empty())
+	{
+		return false;
+	}
+	for (const char ch : key)
+	{
+		if (ch <= ' ' || ch >= 0x7f || ch == '"' || ch == '\\')
+		{
+			return false;
+		}
+	}
+	return true;
+}
 template <typename FieldT> constexpr bool is_field_codec_valid(const FieldT& field) noexcept
 {
 	using ValueT = typename FieldT::ValueType;
@@ -811,6 +1164,20 @@ template <typename FieldT> constexpr bool is_field_codec_valid(const FieldT& fie
 	{
 		return false;
 	}
+	if (!is_valid_field_key(std::string_view(field.key)))
+	{
+		return false;
+	}
+	// The version override in write_field() emits an integer, so a schema_version field of
+	// any other type would write a value the default reader cannot read back.
+	if (std::string_view(field.key) == "schema_version" &&
+		!(std::is_integral_v<ValueT> && !std::is_same_v<ValueT, bool>))
+	{
+		return false;
+	}
+	// Half-custom codecs (a custom hook for one direction only) are permitted, but the other
+	// direction must then be covered by a default codec for the value type; each direction
+	// is checked independently so a missing hook can never fall through to a runtime throw.
 	const bool can_write = HasDefaultJsonCodec<ValueT>::value || (field.custom_write != nullptr);
 	const bool can_read = HasDefaultJsonCodec<ValueT>::value || (field.custom_read != nullptr);
 	return can_write && can_read;

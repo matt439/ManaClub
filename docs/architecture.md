@@ -5,14 +5,15 @@
 ```mermaid
 flowchart TD
     engine["LabradorEngine + LabradorMath<br/>(external/labrador)"]
-    rules["ManaClubRules<br/>(rules/ + rules/internal/ — zero engine deps)"]
-    world["ManaClubWorld<br/>(world/ — zero engine deps)"]
-    loader["ManaClubPackLoader<br/>(json_codec, hardened_fs, split pack_loader_*, save_io v9, resume_io v4)"]
+    rules["ManaClubRules<br/>(rules/ + rules/internal/ — zero engine deps;<br/>MTG v5, ai_ismcts, coach)"]
+    world["ManaClubWorld<br/>(world/ — zero engine deps;<br/>limited, narrative, spire, localization)"]
+    loader["ManaClubPackLoader<br/>(json_codec, hardened_fs, split pack_loader_*,<br/>save_io v10, resume_io v5, replay_io v1, spire_io v1)"]
     validator["ManaClubPackValidator CLI<br/>(tools/pack_validator.cpp — --init/--watch/suggestions)"]
     balance["ManaClubBalanceTool CLI<br/>(tools/balance_sim.cpp)"]
-    core["ManaClubCore<br/>(SessionModel, desktop_prefs, diagnostics_log, zip_import, audio,<br/>card_filter_sheet, assets, theme, ui_input, card_renderer, overworld, vfx, duel_*)"]
-    states["ManaClubStates<br/>(18 CTest-linkable portrait UI states)"]
-    app["ManaClub executable<br/>(game/ — 288x512..288x640 shell + platform_transfer +<br/>post_fx + golden_capture)"]
+    studio["ManaClubStudioCore.wasm<br/>(tools/studio_core.* — isolated /studio/ Web Worker)"]
+    core["ManaClubCore<br/>(SessionModel, desktop_prefs, diagnostics_log, zip_import, audio,<br/>glyph_atlas, card_filter_sheet, assets, theme/UiThemeContext, ui_input,<br/>card_renderer, overworld, vfx, duel_*)"]
+    states["ManaClubStates<br/>(20 CTest-linkable portrait UI states incl. ReplayState & SpireState)"]
+    app["ManaClub executable<br/>(game/ — 288x512..288x640 shell + platform_transfer +<br/>post_fx [Palette-LUT mood] + golden_capture)"]
     packs["Content packs<br/>(content/packs/demo + multi-root external dirs)"]
 
     world --> rules
@@ -24,6 +25,9 @@ flowchart TD
     balance --> loader
     balance --> world
     balance --> rules
+    studio --> loader
+    studio --> world
+    studio --> rules
     core --> loader
     core --> world
     core --> rules
@@ -46,16 +50,27 @@ flowchart TD
   across focused units (`mana`, `card`, `catalog`, `match_setup`,
   `match_queries`, `match_mana`, `match_targeting`, `match_effects`,
   `match_stack`, `match_combat_sba`, `match_commands`, `ai_eval`, `ai_combat`,
-  `ai_targeting`, `ai_decision`) with private headers under `rules/internal/`.
-  Includes v4.0 mechanics (centralized replacement/damage/zone-transition
-  pipelines, protection color masks with `card_color_flags()` renamed from
-  `card_color_mask` to avoid ADL collision with `world/limited.cpp`, `-1/-1`,
-  shield, stun, charge, and keyword counters, `when_cast_self` /
-  `when_cast_creature` / `when_leaves_battlefield` triggers with prowess routed
-  through `enqueue_triggers`, combinable `ModifierFlags`, asymmetric
+  `ai_targeting`, `ai_decision`, `ai_ismcts`, `coach`) with private headers
+  under `rules/internal/`.
+  Includes v4.0 and **v5.0** mechanics (Delve, Escape, Convoke, Kicker,
+  Loyalty Allies via `CardType::ally`, `default_max_ally_slots = 2`,
+  `LoyaltyAbilityDef` with optional `EmblemDef` ultimates, `AttackerTarget`,
+  single-ID Multi-Face cards via `MultiFaceKind::{none, adventure,
+  transform_dfc, modal_dfc}` + `CardFaceDef` + `EffectKind::transform_permanent`
+  + `PlayerState::adventure_exile`, and `CommandKind::{cast_escape,
+  cast_adventure_exile, activate_loyalty_ability}`), fair
+  `PlayerMatchView`-scoped determinized Top-K beam ISMCTS
+  (`rules/ai_ismcts.*`: `sample_determinization()`, `record_beam_candidate()`,
+  `step_ismcts_beam()`), and zero-LLM post-duel blunder analysis
+  (`rules/coach.*`: `BlunderMoment`, `analyze_match_blunders()` with
+  `"MISSED LETHAL"`, `"COMBAT BLUNDER"`, `"BETTER PLAY"`, `"MANA EFFICIENCY"`
+  categories). Also includes v4.0 centralized replacement/damage/zone-transition
+  pipelines, protection color masks (`card_color_flags()`), `-1/-1`, shield,
+  stun, charge, and keyword counters, `when_cast_self` / `when_cast_creature` /
+  `when_leaves_battlefield` triggers, combinable `ModifierFlags`, asymmetric
   `MatchRuleOverrides` / `EmblemDef`, `SandboxConfig` / `create_sandbox_match()`
   with passive Goldfish Seat 1 AI mode, and extended `PuzzleSpec` /
-  `create_puzzle_match(spec, catalog)`). `MatchState` is partitioned into
+  `create_puzzle_match(spec, catalog)`. `MatchState` is partitioned into
   `MatchRulesConfig config`, `MatchStats stats`, and a mutually exclusive
   `std::optional<PendingChoice>` (`std::variant<PendingScry, PendingDiscard,
   PendingSacrifice, PendingLandFetch, PendingTriggerTarget>` with typed
@@ -96,31 +111,37 @@ flowchart TD
   deck metadata, room layout/BFS validation, `MC1:` and `MC2:` deck share codes,
   `effective_npc_ai_profile()`, `AiTellLine`, `quest_only` cosmetics (with
   duplicate quest-cosmetic Coin/shard refunds), Damerau-Levenshtein
-  `closest_match()` / `PackDiagnostic::suggestion`, `lint_pack()`, and
-  `validate_pack()`. Links only `ManaClubRules`.
+  `closest_match()` / `PackDiagnostic::suggestion`, `lint_pack()`,
+  `validate_pack()`, signal-reading / lane-cutting 4-seat Draft bots
+  (`DraftSeatMemory` in `world/limited.*`), Clubhouse Beat Sheets & branching
+  quests (`world/narrative.*`: `BeatSheetDef`, `BeatConditionDef`,
+  `BeatStepDef`, `BeatChoiceDef`, `QuestChoiceDef`), **Relic Spire** roguelite
+  model (`world/spire.*`: `SpireNodeKind`, `SpireRelicDef`, `SpireEncounterDef`,
+  `SpireNodeDef`, `SpireRunState`), and pack localization tables
+  (`world/localization.*`: `LocaleManifestEntry`, `LocaleTable`,
+  `localize_*()`, `collect_locale_strings()`). Links only `ManaClubRules`.
 - **`ManaClubPackLoader`** (`game/json_codec.h`, `game/hardened_fs.*`, split
   `pack_loader.cpp` + `pack_loader_{cards,world,campaign}.cpp`, `save_io.*`,
   `resume_io.cpp`, `resume_io_match.cpp`, `resume_io_context.cpp`,
-  `resume_io_internal.h`) — uses a declarative C++20
-  `Field<Struct, MemberPtr, MinVersion>` codec with compile-time type checks and
-  v4.0 helpers (`is_valid_modifier_flags`, `read/write_mana_color_flags`,
-  `read/write_modifier_flags`, `read/write_replacement_def(s)`, `ai_profile` /
-  `master_ai_profile` / `ai_tells`, `quest_only`, shared
-  `to_string_target_kind`/`parse_target_kind`, default block version `4`),
-  bounded JSON (`<= 4 MiB` packs / `<= 1 MiB` saves and resumes, depth `<= 32`,
-  `reject_unknown_keys`), aggregated multi-error `world::PackDiagnostic`
+  `resume_io_internal.h`, `replay_io.*`, `spire_io.*`) — uses a declarative
+  C++20 `Field<Struct, MemberPtr, MinVersion>` codec with compile-time type
+  checks and v4.0/v5.0 helpers, bounded JSON (`<= 4 MiB` packs / `<= 1 MiB`
+  saves and resumes / `<= 512 KiB` replays / `<= 256 KiB` spire runs, depth
+  `<= 32`, `reject_unknown_keys`), aggregated multi-error `world::PackDiagnostic`
   reporting, ASCII slug validation, `hardened_fs` path containment + symlink
   rejection, multi-root `discover_staged_packs()` with UTF-8-safe non-ASCII
-  path handling and quarantine, persisted `active_pack.json`, **Save schema v9**
-  (`v1–v8 -> v9` migration + `.bak` recovery), and **Resume schema v4**
-  (additive `v2/v3 -> v4` migration persisting `duel_context.is_title_defense`
-  [optional, default `false`, campaign only], `duel_context.ai_profile`,
-  `cup_modifiers`, `combat.prevent_combat_damage`, `Permanent` v4.0
-  counters/`replacements`, `MatchRulesConfig::{modifiers, overrides,
-  goldfish_mode}`, and `TournamentBracket` v4 fields; breaking `v1` safely
-  discarded). Loads optional `boosters.json`, `puzzles.json`,
-  `achievements.json`, `bounties.json`, `quests.json`, `rivals.json`, and
-  `tutorial.json` (plus `cosmetics[].target_card_id` / `quest_only`).
+  path handling and quarantine, persisted `active_pack.json`, **Save schema
+  v10** (`v1–v9 -> v10` migration + `.bak` recovery, 88 fields), **Resume
+  schema v5** (additive `v2/v3/v4 -> v5` migration persisting v5 `MatchState`
+  fields + `LimitedRunState::seat_memories` [`DraftSeatMemory`]), sidecar
+  **`ReplayEnvelope v1`** (`<save_dir>/replays/<pack_id>/<replay_id>.json`,
+  rolling 10 cap, `<= 512 KiB`), and sidecar **`SpireRunState v1`**
+  (`<save_dir>/spire_run_<pack_id>.json` + `.bak`, `<= 256 KiB`). Loads
+  optional `boosters.json`, `puzzles.json`, `achievements.json`,
+  `bounties.json`, `quests.json`, `rivals.json`, `tutorial.json`, `beats.json`,
+  `spire.json`, and `locales/*.json` (plus `palette.moods`,
+  `audio.spire_bgm`, `audio.adaptive_layers`, and `cosmetics[].target_card_id` /
+  `quest_only`).
 - **`ManaClubPackValidator`** (`tools/pack_validator.cpp`) — standalone CLI
   (`--pack`, `--all-in`, `--strict`, `--json`, `--init [--id] [--name]`,
   `--watch [--interval-ms]`) enforcing schema, slugs, `lint_pack()` with
@@ -135,6 +156,15 @@ flowchart TD
   JSON export (`--out`), strict baseline diffing (`--baseline`), self-contained
   HTML reports (`--html`), and CI gate flags returning exit code `2` on
   violation or unsolved puzzles.
+- **`ManaClubStudioCore`** (`tools/studio_core.{h,cpp}`) — standalone headless
+  WebAssembly module (`ManaClubStudioCore.wasm`, staged separately under
+  `/studio/` by `ManaClub_stage_studio`, native unit tests via
+  `ManaClubStudioCoreTests`) exporting C APIs (`studio_validate_pack_json`,
+  `studio_solve_puzzles_json`, `studio_run_quick_balance_json`,
+  `studio_scaffold_starter_pack_json`, `studio_free_string`) for the isolated
+  zero-backend **Browser Pack Studio** (`game/web/studio/{index.html,studio.css,studio.js,studio_worker.js,studio_zip.js}`).
+  Excluded from player PWA `ManaClub.data`, `sw.js` precache, and root
+  `BUILD.json` Brotli budgets.
 - **`ManaClubCore`** packages headless-testable game helpers:
   - `session_model` (`SessionModel`) — multi-root pack discovery/refresh/reload,
     optional persisted `active_pack.json`, active pack/save/resume loading,
@@ -163,19 +193,30 @@ flowchart TD
     / `lint_pack()`, `"demo"`/built-in collision rejection, and atomic
     dot-prefixed staging commits (`validate_and_commit_staged_pack()`,
     `import_pack_zip_bytes()`, `import_pack_zip_file()`).
-  - `audio_manager` (`AudioManager`) — 6 global + per-club/NPC/rival BGM
-    overrides, 30 procedural retro SFX with PolyBLEP/PolyBLAMP bandlimited
-    oscillators, tilted noise, combo pitch escalation (`reset_sfx_combo()`),
-    `SfxId::counter_shatter`, fanfare ducking envelope, split
-    `sfx_muted`/`music_muted`, transient `set_focus_muted(bool)`, and
+  - `audio_manager` (`AudioManager`) — 7 global tracks (`BgmTrack::{none, club,
+    duel, boss, cup, puzzle, victory, spire}`) + per-club/NPC/rival BGM
+    overrides, **Adaptive Multi-Layer BGM** (`AdaptiveStemPair` tension/low-life
+    stems bound via `bind_adaptive_stems()`, smoothed lockstep slew via
+    `set_adaptive_intensity()`), 30 procedural retro SFX with PolyBLEP/PolyBLAMP
+    bandlimited oscillators, tilted noise, combo pitch escalation
+    (`reset_sfx_combo()`), `SfxId::counter_shatter`, fanfare ducking envelope,
+    split `sfx_muted`/`music_muted`, transient `set_focus_muted(bool)`, and
     equal-power sin/cos crossfades with fade-in from `BgmTrack::none`.
+  - `glyph_atlas` (`DynamicGlyphAtlas`) — runtime Unicode/CJK glyph atlas
+    augmenting the 102-glyph base font (zero Labrador edits, up to
+    `max_dynamic_glyphs = 2048` glyphs / `2048x2048` max atlas side), collecting
+    pack/locale codepoints via `collect_pack_codepoints()`.
   - `pack_assets` (`PackAssets`) — sorted flat `CachedFrame` and `MusicHandle`
     caches, slug validation, optional `card_back` / `card_frames` sheets,
-    per-club/NPC/rival BGM lookups, and tracked resource release.
-  - `ui_theme` / `card_renderer` — 102 supported Unicode glyphs baked from
+    per-club/NPC/rival BGM lookups, adaptive stem lookups, and tracked resource
+    release.
+  - `ui_theme` / `card_renderer` — 102 base Unicode glyphs baked from
     `ui_mono.ttf` (KaTeX_Typewriter: ASCII `[32,126]`, `[160]`, `[168]`,
     `[176]`, `[184]`, `[305]`, and curly quotes `‘’`) across all 9
-    `content/fonts/*.json` manifests, paired with ASCII punctuation fallback
+    `content/fonts/*.json` manifests (augmented dynamically by
+    `DynamicGlyphAtlas` for `locales/*.json`), `UiThemeContext` /
+    `ScopedUiThemeContext` scoped theme and locale lookup context, paired with
+    ASCII punctuation fallback
     via `normalize_ui_punctuation()` in `game/ui_theme.cpp`, UTF-8 helpers
     (`wrap_utf8_text()`, `trim_utf8()`,
     `pop_utf8_code_point()`, `upper_utf8_code_point()`), `draw_button()` auto-fit
@@ -213,13 +254,18 @@ flowchart TD
     via `build_all_academy_lessons()` / `create_academy_lesson_match()`, plus
     `tutorial_hint_for_pack()` reading declarative `pack.tutorial.hints` with
     built-in fallback), `ui_input`.
-- **`ManaClubStates`** is the CTest-linkable static library containing all 18
-  portrait UI states (including `DuelState` with `AiProfile` / rate-limited
+- **`ManaClubStates`** is the CTest-linkable static library containing all **20
+  portrait UI states** (including `ReplayState` for sidecar match playback /
+  zero-LLM Blunder Coach / "What-If?" Skirmish branching, `SpireState` for
+  Relic Spire roguelite runs, and `DuelState` with `AiProfile` / rate-limited
   honest tell pill beside `opp_portrait_rect`, hitstop & `CardSlam`, exact
   `last_played_hand_anchor_` & `DuelLandBadge::rect` VFX anchors, and
   `SfxId::counter_shatter`).
 - **`ManaClub`** is the thin Labrador application shell (`PostFxController` +
-  `handheld_lcd.hlsl` fed float `effective_scale`, `golden_capture`
+  single-pass `game/shaders/handheld_lcd.hlsl` combining Handheld LCD &
+  256-color **Palette-LUT Mood grading** via `MoodParams`,
+  `builtin_mood_presets()`, and `resolve_mood_params()`, fed float
+  `effective_scale`, `golden_capture`
   (`game/golden_capture.*`, offscreen `Renderer::read_back_buffer()`
   regression/update state driving `ManaClubGoldenTests` against **15 checked-in
   frames** in `tests/golden/manifest.json`, including 2x-scale
@@ -257,10 +303,12 @@ flowchart TD
 
 Both native and WebAssembly builds read `${CMAKE_BINARY_DIR}/staged_content`,
 generated incrementally by `cmake/stage_content.cmake` with `.stage.stamp`.
-On Emscripten, `game/CMakeLists.txt` additionally slims non-hub mode BGMs
-(`duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`,
-`victory_bgm.ogg`) out of `ManaClub.data` into `${CMAKE_BINARY_DIR}/staged_web_preload`
-and emits them as flat `EXTRA_FILES` warmed asynchronously by `sw.js`.
+On Emscripten, `game/CMakeLists.txt` additionally slims non-hub mode BGMs &
+adaptive stems (`duel_bgm.ogg`, `boss_bgm.ogg`, `cup_bgm.ogg`, `puzzle_bgm.ogg`,
+`victory_bgm.ogg`, `spire_bgm.ogg`, `duel_tension_stem.ogg`,
+`duel_low_life_stem.ogg`) out of `ManaClub.data` into
+`${CMAKE_BINARY_DIR}/staged_web_preload` and emits them as flat `EXTRA_FILES`
+warmed asynchronously by `sw.js`.
 `MANACLUB_BUNDLE_ONLY_ACTIVE` defaults to `ON` on Emscripten and is enforced
 `ON` for Emscripten Release builds.
 
@@ -282,7 +330,7 @@ to **`288x640`** on tall mobile screens with `TextureFilter::point`,
 scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
 (min `288x512`, `1x`/`2x`/`3x` presets).
 
-### Club / meta screens (18 states total)
+### Club / meta screens (20 states total)
 
 - **`TitleState` & `PackSelectState`:** `TitleState` opens `PackSelectState`
   even with 1 pack, displays duel/cup/limited context on `resume_btn`, honors
@@ -365,6 +413,16 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `LEFT-HANDED`, `REDUCE MOTION`, `RUMBLE`, `CASUAL ASSIST`, `AUTO-RESUME`) with
   live preview strip, pack refresh/reload/select controls, save backup
   export/import, and `EXPORT DIAGNOSTICS`.
+- **`ReplayState` (M13):** lists saved sidecar replays
+  (`replays/<pack_id>/`, rolling 10 cap) with Load/Delete confirmation; viewer
+  mode scrubs deterministically over cached checkpoints (`checkpoint_interval =
+  16`), toggles playback, lazily runs `rules::analyze_match_blunders()` in the
+  zero-LLM Blunder Coach drawer, and launches a **"What-If?"** Skirmish branch
+  from any command index via `WhatIfLaunchCallback`.
+- **`SpireState` (M13):** repeatable multi-floor **Relic Spire** roguelite
+  (`spire.json`: `battle`, `elite`, `rest_camp`, `relic_shrine`, `card_draft`,
+  `merchant`, `boss` nodes) composing `EmblemDef` relics + `MatchRuleOverrides`,
+  persisting active runs to `spire_run_<pack_id>.json` (+ `.bak`).
 - Plus `DuelState` (below).
 
 ### Duel mode (`DuelState`)
@@ -439,35 +497,43 @@ scale-matched HiDPI TrueType fonts (`1x`–`4x`). Desktop opens at `576x1024`
   `when_land_enters`, `when_other_creature_enters`), `SandboxConfig`
   (incl. Goldfish AI), and Survival puzzles (`PuzzleGoal::survive` +
   `starting_stack` + `starting_active_player`).
+- **v5.0 (M13):** Delve (`has_delve`), Escape (`escape_cost`,
+  `escape_exile_count`, `CommandKind::cast_escape`), Convoke (`has_convoke`),
+  Kicker (`kicker_cost`, `kicked_effects`, `kicked_plus_counters`), Loyalty
+  Allies (`CardType::ally`, `starting_loyalty`, `loyalty_abilities` with
+  optional `creates_emblem`, `default_max_ally_slots = 2`,
+  `CombatState::attacker_ally_targets`, `CommandKind::activate_loyalty_ability`),
+  and single-ID Multi-Face cards (`MultiFaceKind::{adventure, transform_dfc,
+  modal_dfc}`, `CardFaceDef`, `EffectKind::transform_permanent`,
+  `PlayerState::adventure_exile`, `CommandKind::cast_adventure_exile`).
 
 ## 5. Persistence, transfer, packaging & web shell
 
-- **Save schema v9 (`world::CampaignSave`, `game/save_io.*`):** migrates
-  `v1–v8 -> v9` cleanly with `.bak` recovery. Retains all v8 fields
-  (`crafting_shards`, `shop_rotation_seed`, `purchased_shop_deals`, quests,
-  cosmetics, foils, rival progress, puzzle best actions, split audio mutes,
-  accessibility toggles, `casual_assist`, `auto_resume_on_launch`, 12-slot
-  `CustomDeck` with 15-card `sideboard`) and adds 10 v9 fields:
-  `master_league_tier`, `title_defenses`, `ng_plus_badge_club_ids`,
-  `completed_lesson_ids`, `completed_daily_seed`, `completed_weekly_seed`,
-  `daily_cup_best_score`, `swiss_leagues_won`, `unlocked_secret_npc_ids`, and
-  `trader_last_swap_seed`, plus 4 optional additive per-seed Daily/Weekly Cup
-  paid-round fields (omitted at default `0`): `daily_paid_seed`,
-  `daily_paid_rounds_mask`, `weekly_paid_seed`, and
-  `weekly_paid_rounds_mask`.
-- **Resume schema v4 (`game/resume_io*.cpp`, `resume_<pack_id>.json`):**
-  additive `v2/v3 -> v4` migration (breaking `v1` discarded safely) persisting
-  optional `duel_context.is_title_defense` (omitted when `false`; valid only
-  when `kind == campaign`), compact JSON serialization with `command_log`
-  trimming (latest `512` entries / `256 KiB` write budget; cleared on save if
-  `> 4096` entries or snapshot `> 1 MiB`), uncommitted `pending_attackers` /
-  `pending_blocks`, `cup_modifiers`
-  (preserving legacy `cup_modifier`), `combat.prevent_combat_damage`,
-  `Permanent` v4.0 counters/`replacements`, `MatchRulesConfig::{modifiers,
-  overrides, goldfish_mode}` (with `StaticBuffDef`/`TriggerDef`/`EmblemDef`),
-  and `TournamentBracket` v4 fields (`format`, `total_rounds`, `entrants`,
-  `bracket_matches`, `challenge_seed`, `locked_modifiers`, `loaner_deck_id`,
-  `challenge_score`).
+- **Save schema v10 (`world::CampaignSave`, `game/save_io.*`):** migrates
+  `v1–v9 -> v10` cleanly with `.bak` recovery (88 fields). Retains all v9
+  fields (`master_league_tier`, `title_defenses`, `ng_plus_badge_club_ids`,
+  `completed_lesson_ids`, Daily/Weekly Cup & Swiss stats, secret NPCs,
+  `trader_last_swap_seed`, optional paid-round masks) and adds 9 optional v10
+  fields: `story_flags`, `seen_beat_ids`, `quest_branch_choices`,
+  `spire_runs_completed`, `spire_highest_floor`, `spire_clears`,
+  `active_locale`, `active_mood_id`, and `adaptive_bgm_enabled`.
+- **Resume schema v5 (`game/resume_io*.cpp`, `resume_<pack_id>.json`):**
+  additive `v2/v3/v4 -> v5` migration (breaking `v1` discarded safely)
+  persisting all v4 context/match fields plus v5 `MatchState` state
+  (`StackItem::{was_kicked, from_escape, cast_back_face, is_loyalty_ability,
+  source_transformed}`, pending-choice `deferred_spell_cast_back_face`,
+  `CombatState::attacker_ally_targets`, `Permanent::{loyalty_counters,
+  loyalty_activated_this_turn, transformed}`, `CastOptions::cast_back_face`,
+  `MatchCommand::attacker_ally_targets`, `PlayerState::adventure_exile`) and
+  `LimitedRunState::seat_memories` (`DraftSeatMemory`: `signal_weights`,
+  `picked_weights`, `primary_color`, `secondary_color`, `picks_made`).
+- **Sidecar Replay Envelope v1 (`game/replay_io.*`,
+  `replays/<pack_id>/<replay_id>.json`):** isolated from `save_` and
+  `resume_`; `<= 512 KiB`, nesting depth `<= 32`, rolling cap of
+  `max_saved_replays_per_pack = 10` per pack (sorted newest-first).
+- **Sidecar Relic Spire run (`game/spire_io.*`,
+  `spire_run_<pack_id>.json` + `.bak`):** isolated atomic roguelite run save
+  (`current_spire_run_schema_version = 1`, `<= 256 KiB`, depth `<= 32`).
 - **Desktop preferences (`game/desktop_prefs.*`, `prefs.json`):** `json_codec.h`
   `DesktopPrefsSchema` with verified `.bak` backup/recovery storing
   `client_width`, `client_height`, `fullscreen`, `vsync`, and `scaling_mode` in

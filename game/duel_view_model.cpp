@@ -261,6 +261,8 @@ namespace
 			return "Stun +" + std::to_string(std::max(1, effect.amount));
 		case rules::EffectKind::add_charge_counters:
 			return "Charge +" + std::to_string(std::max(1, effect.amount));
+		case rules::EffectKind::transform_permanent:
+			return "Transform";
 		case rules::EffectKind::none:
 			return "";
 		}
@@ -607,8 +609,15 @@ namespace
 			{
 				continue;
 			}
-			const rules::CardDef* def = catalog.find(perm.card_id);
-			if (def == nullptr || def->type != rules::CardType::creature)
+			const rules::CardDef* base_def = catalog.find(perm.card_id);
+			if (base_def == nullptr)
+			{
+				continue;
+			}
+			const rules::CardType eff_type = (perm.transformed && base_def->back_face.has_value())
+												 ? base_def->back_face->type
+												 : base_def->type;
+			if (eff_type != rules::CardType::creature)
 			{
 				continue;
 			}
@@ -823,13 +832,14 @@ namespace
 		{
 			return out;
 		}
-		const rules::CardDef* def = catalog.find(perm->card_id);
-		if (def == nullptr)
+		if (catalog.find(perm->card_id) == nullptr)
 		{
 			return out;
 		}
-		out.reserve(def->activated_abilities.size());
-		for (std::size_t i = 0; i < def->activated_abilities.size(); ++i)
+		// Transformed DFCs expose their back-face abilities.
+		const rules::CardDef def = rules::effective_card_def(*perm, catalog);
+		out.reserve(def.activated_abilities.size());
+		for (std::size_t i = 0; i < def.activated_abilities.size(); ++i)
 		{
 			if (rules::can_activate_ability(match, catalog, human_seat, perm_id, i))
 			{
@@ -841,7 +851,7 @@ namespace
 
 	bool has_activatable_ability_for(const rules::MatchState& match,
 									 const rules::CardCatalog& catalog, int human_seat,
-									 bool spectator_mode, int perm_id) noexcept
+									 bool spectator_mode, int perm_id)
 	{
 		if (spectator_mode)
 		{
@@ -852,12 +862,12 @@ namespace
 		{
 			return false;
 		}
-		const rules::CardDef* def = catalog.find(perm->card_id);
-		if (def == nullptr)
+		if (catalog.find(perm->card_id) == nullptr)
 		{
 			return false;
 		}
-		for (std::size_t i = 0; i < def->activated_abilities.size(); ++i)
+		const rules::CardDef def = rules::effective_card_def(*perm, catalog);
+		for (std::size_t i = 0; i < def.activated_abilities.size(); ++i)
 		{
 			if (rules::can_activate_ability(match, catalog, human_seat, perm_id, i))
 			{
@@ -1289,6 +1299,7 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 	hash_bool(h, input.academy_preset != nullptr);
 	hash_int(h, match.config.max_creature_slots);
 	hash_int(h, match.config.max_support_slots);
+	hash_int(h, match.config.max_ally_slots);
 
 	for (int p = 0; p < 2; ++p)
 	{
@@ -1320,9 +1331,15 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		if (!ps.graveyard.empty())
 			hash_string(h, ps.graveyard.back());
 		hash_u64(h, static_cast<std::uint64_t>(ps.exile.size()));
+		hash_u64(h, static_cast<std::uint64_t>(ps.adventure_exile.size()));
+		if (!ps.adventure_exile.empty())
+			hash_string(h, ps.adventure_exile.back());
 		hash_bool(h, ps.mulligan_kept);
 		hash_int(h, ps.bottom_cards_needed);
 		hash_int(h, ps.mulligans_taken);
+		hash_bool(h, ps.lost_by_empty_draw);
+		for (const std::string& cid : ps.adventure_exile)
+			hash_string(h, cid);
 	}
 
 	hash_u64(h, static_cast<std::uint64_t>(match.battlefield.size()));
@@ -1341,17 +1358,30 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		hash_u64(h, static_cast<std::uint64_t>(perm.keyword_counters.bits));
 		hash_int(h, perm.stun_counters);
 		hash_int(h, perm.charge_counters);
+		hash_int(h, perm.loyalty_counters);
+		hash_bool(h, perm.loyalty_activated_this_turn);
+		hash_bool(h, perm.transformed);
 		hash_u64(h, static_cast<std::uint64_t>(perm.temp_keywords.bits));
 		hash_u64(h, static_cast<std::uint64_t>(perm.replacements.size()));
 		hash_int(h, perm.temp_power);
 		hash_int(h, perm.temp_toughness);
 		hash_int(h, perm.attached_to);
 		hash_int(h, perm.saga_lore_counters);
+		hash_u64(h, static_cast<std::uint64_t>(perm.activated_mask_this_turn));
+		hash_bool(h, perm.saga_final_chapter_queued);
+		hash_bool(h, perm.dealt_deathtouch_damage);
+		hash_bool(h, perm.sacrifice_at_end_step);
 	}
 
 	hash_u64(h, static_cast<std::uint64_t>(match.combat.attackers.size()));
 	for (const int id : match.combat.attackers)
 		hash_int(h, id);
+	hash_u64(h, static_cast<std::uint64_t>(match.combat.attacker_ally_targets.size()));
+	for (const auto& at : match.combat.attacker_ally_targets)
+	{
+		hash_int(h, at.attacker_id);
+		hash_int(h, at.ally_perm_id);
+	}
 	hash_u64(h, static_cast<std::uint64_t>(match.combat.blocks.size()));
 	for (const auto& b : match.combat.blocks)
 	{
@@ -1362,6 +1392,11 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 	for (const int id : match.combat.blocked_attackers)
 		hash_int(h, id);
 	hash_bool(h, match.combat.blocker_order_declared);
+	hash_bool(h, match.combat.attackers_declared);
+	hash_bool(h, match.combat.blockers_declared);
+	hash_u64(h, static_cast<std::uint64_t>(match.combat.dealt_first_strike.size()));
+	for (const int id : match.combat.dealt_first_strike)
+		hash_int(h, id);
 	hash_u64(h, static_cast<std::uint64_t>(match.combat.unordered_attackers.size()));
 	for (const int id : match.combat.unordered_attackers)
 		hash_int(h, id);
@@ -1409,6 +1444,13 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		hash_int(h, s.chosen_mode);
 		hash_bool(h, s.from_flashback);
 		hash_int(h, s.saga_chapter);
+		hash_int(h, s.ability_index);
+		hash_bool(h, s.was_kicked);
+		hash_bool(h, s.from_escape);
+		hash_bool(h, s.cast_back_face);
+		hash_bool(h, s.is_loyalty_ability);
+		hash_bool(h, s.source_transformed);
+		hash_u64(h, static_cast<std::uint64_t>(s.source_keywords.bits));
 	}
 	hash_u64(h, static_cast<std::uint64_t>(match.pending_triggers.size()));
 	for (const rules::PendingTrigger& trig : match.pending_triggers)
@@ -1522,6 +1564,12 @@ std::uint64_t compute_duel_view_cache_hash(const DuelViewBuildInput& input) noex
 		hash_int(h, pc.primary_target.id);
 		hash_int(h, static_cast<int>(pc.secondary_target.kind));
 		hash_int(h, pc.secondary_target.id);
+		hash_int(h, pc.additional_cost_perm_id);
+		hash_bool(h, pc.additional_cost_hand_index.has_value());
+		if (pc.additional_cost_hand_index.has_value())
+		{
+			hash_u64(h, static_cast<std::uint64_t>(*pc.additional_cost_hand_index));
+		}
 	}
 	hash_int(h, input.ability_picker_perm_id);
 	hash_int(h, static_cast<int>(input.ability_picker_count));
@@ -2284,9 +2332,13 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 		{
 			if (perm.controller != owner)
 				continue;
-			const rules::CardDef* def = catalog.find(perm.card_id);
-			if (def == nullptr || (def->type != rules::CardType::artifact &&
-								   def->type != rules::CardType::enchantment))
+			if (catalog.find(perm.card_id) == nullptr)
+			{
+				continue;
+			}
+			const rules::CardDef eff_def = rules::effective_card_def(perm, catalog);
+			const rules::CardDef* def = &eff_def;
+			if (def->type != rules::CardType::artifact && def->type != rules::CardType::enchantment)
 			{
 				continue;
 			}
@@ -2367,7 +2419,14 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 			row.instance_ids = std::move(grp.instance_ids);
 
 			const rules::Permanent* perm = rules::find_permanent(match, pid);
-			const rules::CardDef* def = perm != nullptr ? catalog.find(perm->card_id) : nullptr;
+			const rules::CardDef* base_def =
+				perm != nullptr ? catalog.find(perm->card_id) : nullptr;
+			std::optional<rules::CardDef> eff_row_def;
+			if (perm != nullptr && base_def != nullptr)
+			{
+				eff_row_def = rules::effective_card_def(*perm, catalog);
+			}
+			const rules::CardDef* def = eff_row_def.has_value() ? &*eff_row_def : nullptr;
 			if (perm == nullptr || def == nullptr)
 			{
 				out_rows.push_back(std::move(row));
@@ -2476,14 +2535,88 @@ void build_duel_view_cache(const DuelViewBuildInput& input, DuelViewCache& out)
 						out.player_support_rows);
 	build_support_cache(opp_seat, out.opp_support_ids, out.opp_support_count, out.opp_support_rows);
 
-	// Graveyard Flashback eligibility cache.
+	// Graveyard Flashback & Escape eligibility cache + Adventure exile projection.
+	out.adventure_exile_cards = p0.adventure_exile;
+	out.adventure_exile_count = p0.adventure_exile.size();
+	out.can_escape_from_gy = false;
 	out.player_gy_can_flashback.clear();
 	out.player_gy_can_flashback.reserve(p0.graveyard.size());
+	out.player_gy_can_escape.clear();
+	out.player_gy_can_escape.reserve(p0.graveyard.size());
 	for (std::size_t i = 0; i < p0.graveyard.size(); ++i)
 	{
 		out.player_gy_can_flashback.push_back(
 			!input.spectator_mode && rules::can_cast_flashback(match, catalog, human_seat, i));
+		const bool can_esc =
+			!input.spectator_mode && rules::can_cast_escape(match, catalog, human_seat, i);
+		out.player_gy_can_escape.push_back(can_esc);
+		if (can_esc)
+		{
+			out.can_escape_from_gy = true;
+		}
 	}
+
+	// Avatar-edge Loyalty Ally mini-chips (up to 2 per side).
+	auto build_ally_chips = [&](int controller, std::vector<DuelAllyChipItem>& dst)
+	{
+		dst.clear();
+		for (const rules::Permanent& perm : match.battlefield)
+		{
+			if (perm.controller != controller || dst.size() >= 2u)
+			{
+				continue;
+			}
+			const rules::CardDef def = rules::effective_card_def(perm, catalog);
+			if (def.type != rules::CardType::ally)
+			{
+				continue;
+			}
+			DuelAllyChipItem chip;
+			chip.perm_id = perm.instance_id;
+			chip.card_id = def.id;
+			chip.name = def.name;
+			chip.art_key = !def.art.empty() ? def.art : def.id;
+			chip.loyalty = perm.loyalty_counters;
+			chip.activated_this_turn = perm.loyalty_activated_this_turn;
+			chip.color = def.color;
+			if (!chip.color.has_value())
+			{
+				const rules::ManaColorList colors = rules::card_mana_colors(def);
+				if (!colors.empty())
+				{
+					chip.color = colors.front();
+				}
+			}
+			if (!input.spectator_mode && controller == human_seat &&
+				!perm.loyalty_activated_this_turn)
+			{
+				for (std::size_t ai = 0; ai < def.loyalty_abilities.size(); ++ai)
+				{
+					if (rules::can_activate_loyalty_ability(match, catalog, human_seat,
+															perm.instance_id, ai))
+					{
+						chip.can_activate = true;
+						break;
+					}
+				}
+			}
+			chip.is_legal_target =
+				out.is_targeting &&
+				contains_target(out.legal_targets,
+								rules::Target{rules::TargetKind::permanent, perm.instance_id});
+			for (const rules::AttackerTarget& at : match.combat.attacker_ally_targets)
+			{
+				if (at.ally_perm_id == perm.instance_id)
+				{
+					chip.is_attack_target = true;
+					break;
+				}
+			}
+			dst.push_back(std::move(chip));
+		}
+	};
+	build_ally_chips(opp_seat, out.opp_allies);
+	build_ally_chips(human_seat, out.player_allies);
 
 	// Stack target detail cache.
 	out.stack_target_lines.clear();

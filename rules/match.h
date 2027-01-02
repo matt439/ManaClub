@@ -196,16 +196,6 @@ struct ModifierFlags
 	bool operator==(const ModifierFlags& other) const = default;
 };
 
-struct EmblemDef
-{
-	std::string id{};
-	std::string label{};
-	std::vector<StaticBuffDef> static_buffs{};
-	std::vector<TriggerDef> triggers{};
-
-	bool operator==(const EmblemDef& other) const = default;
-};
-
 struct MatchSideOverrides
 {
 	std::optional<int> starting_life{};
@@ -247,6 +237,11 @@ struct CastOptions
 	int chosen_mode = -1;
 	int additional_cost_perm_id = 0;
 	std::optional<std::size_t> additional_cost_hand_index{};
+	bool kicked = false;
+	bool cast_back_face = false;
+	std::vector<std::size_t> delve_exile_indices{};
+	std::vector<std::size_t> escape_exile_indices{};
+	std::vector<int> convoke_perm_ids{};
 };
 
 struct StackItem
@@ -270,6 +265,11 @@ struct StackItem
 	KeywordFlags source_keywords{};
 	bool is_emblem_source = false;
 	std::string source_label{};
+	bool was_kicked = false;
+	bool from_escape = false;
+	bool cast_back_face = false;
+	bool is_loyalty_ability = false;
+	bool source_transformed = false;
 };
 
 struct PendingScry
@@ -289,6 +289,7 @@ struct PendingScry
 	std::string deferred_spell_card_id{};
 	int deferred_spell_controller = 0;
 	bool deferred_spell_from_flashback = false;
+	bool deferred_spell_cast_back_face = false;
 };
 
 struct PendingDiscard
@@ -308,6 +309,7 @@ struct PendingDiscard
 	std::string deferred_spell_card_id{};
 	int deferred_spell_controller = 0;
 	bool deferred_spell_from_flashback = false;
+	bool deferred_spell_cast_back_face = false;
 };
 
 struct PendingSacrifice
@@ -327,6 +329,7 @@ struct PendingSacrifice
 	std::string deferred_spell_card_id{};
 	int deferred_spell_controller = 0;
 	bool deferred_spell_from_flashback = false;
+	bool deferred_spell_cast_back_face = false;
 };
 
 struct PendingLandFetch
@@ -346,6 +349,7 @@ struct PendingLandFetch
 	std::string deferred_spell_card_id{};
 	int deferred_spell_controller = 0;
 	bool deferred_spell_from_flashback = false;
+	bool deferred_spell_cast_back_face = false;
 };
 
 struct PendingTrigger
@@ -371,6 +375,15 @@ inline constexpr int max_battlefield_permanents = 128;
 inline constexpr int max_total_battlefield_permanents = 1024;
 inline constexpr int default_max_creature_slots = 4;
 inline constexpr int default_max_support_slots = 4;
+inline constexpr int default_max_ally_slots = 2;
+
+struct AttackerTarget
+{
+	int attacker_id = 0;
+	int ally_perm_id = 0;
+
+	bool operator==(const AttackerTarget& other) const = default;
+};
 
 struct BlockAssignment
 {
@@ -434,8 +447,11 @@ enum class CommandKind : std::uint8_t
 	cast_spell,
 	cycle_card,
 	cast_flashback,
+	cast_escape,
+	cast_adventure_exile,
 	activate_equip,
 	activate_ability,
+	activate_loyalty_ability,
 	declare_attackers,
 	declare_blockers,
 	order_blockers,
@@ -467,6 +483,7 @@ struct MatchCommand
 	CastOptions cast_options{};
 	Target target{};
 	std::vector<int> attacker_ids;
+	std::vector<AttackerTarget> attacker_ally_targets;
 	std::vector<BlockAssignment> blocks;
 	std::vector<int> ordered_blocker_ids;
 	std::optional<ManaColor> mana_color;
@@ -487,6 +504,7 @@ struct ReplayResult
 struct CombatState
 {
 	std::vector<int> attackers;
+	std::vector<AttackerTarget> attacker_ally_targets;
 	std::vector<BlockAssignment> blocks;
 	std::vector<int> blocked_attackers;
 	std::vector<int> dealt_first_strike;
@@ -521,6 +539,9 @@ struct Permanent
 	KeywordFlags keyword_counters{};
 	int stun_counters = 0;
 	int charge_counters = 0;
+	int loyalty_counters = 0;
+	bool loyalty_activated_this_turn = false;
+	bool transformed = false;
 	std::vector<ReplacementDef> replacements{};
 };
 
@@ -542,6 +563,7 @@ struct PlayerState
 	std::vector<std::string> graveyard;
 	std::vector<int> graveyard_ids;
 	std::vector<std::string> exile;
+	std::vector<std::string> adventure_exile;
 	ManaPool mana_pool;
 	int lands_played_this_turn = 0;
 	bool lost_by_empty_draw = false;
@@ -570,6 +592,7 @@ struct MatchRulesConfig
 {
 	int max_creature_slots = default_max_creature_slots;
 	int max_support_slots = default_max_support_slots;
+	int max_ally_slots = default_max_ally_slots;
 	DuelModifier modifier = DuelModifier::none;
 	ModifierFlags modifiers{};
 	MatchRuleOverrides overrides{};
@@ -608,6 +631,13 @@ struct MatchStats
 	bool operator==(const MatchStats& other) const = default;
 };
 
+struct PendingEmblem
+{
+	int controller = 0;
+	int source_permanent_id = 0;
+	EmblemDef emblem{};
+};
+
 struct MatchState
 {
 	std::array<PlayerState, 2> players;
@@ -616,6 +646,7 @@ struct MatchState
 	std::vector<StackItem> stack;
 	std::vector<PendingTrigger> pending_triggers;
 	std::optional<PendingChoice> pending_choice;
+	std::optional<PendingEmblem> pending_emblem;
 	CombatState combat;
 	int active_player = 0;
 	int priority_player = 0;
@@ -901,6 +932,7 @@ std::vector<CombatOutcomePreview> preview_combat_outcomes(const MatchState& stat
 														  std::span<const BlockAssignment> blocks);
 
 // Queries
+CardDef effective_card_def(const Permanent& perm, const CardCatalog& catalog);
 bool match_over(const MatchState& state) noexcept;
 const Permanent* find_permanent(const MatchState& state, int instance_id) noexcept;
 Permanent* find_permanent(MatchState& state, int instance_id) noexcept;
@@ -944,11 +976,13 @@ int occupied_creature_slots(const MatchState& state, const CardCatalog& catalog,
 							int player) noexcept;
 int occupied_support_slots(const MatchState& state, const CardCatalog& catalog,
 						   int player) noexcept;
+int occupied_ally_slots(const MatchState& state, const CardCatalog& catalog, int player) noexcept;
 bool has_token_stack(const MatchState& state, const CardCatalog& catalog, int player,
 					 std::string_view token_card_id) noexcept;
 bool has_slot_for_creature(const MatchState& state, const CardCatalog& catalog,
 						   int player) noexcept;
 bool has_slot_for_support(const MatchState& state, const CardCatalog& catalog, int player) noexcept;
+bool has_slot_for_ally(const MatchState& state, const CardCatalog& catalog, int player) noexcept;
 bool has_slot_for_token(const MatchState& state, const CardCatalog& catalog, int player,
 						std::string_view token_card_id) noexcept;
 
@@ -1105,13 +1139,13 @@ std::optional<std::vector<int>> plan_auto_tap(const MatchState& state, const Car
 
 // Lands & spells
 bool can_play_land(const MatchState& state, const CardCatalog& catalog, int player,
-				   std::size_t hand_index) noexcept;
+				   std::size_t hand_index, bool back_face = false) noexcept;
 // Convenience overload for single-card callers without a full CardCatalog;
 // callers with a catalog should prefer the 5-arg overload so battlefield
 // landfall triggers and enters_tapped_scope static rules are evaluated.
 bool play_land(MatchState& state, int player, std::size_t hand_index, const CardDef& def);
 bool play_land(MatchState& state, const CardCatalog& catalog, int player, std::size_t hand_index,
-			   const CardDef& def);
+			   const CardDef& def, bool back_face = false);
 std::vector<Target> legal_targets_for_mode(const MatchState& state, const CardCatalog& catalog,
 										   int player, const CardDef& def, int mode_index);
 int max_affordable_x(const MatchState& state, const CardCatalog& catalog, int player,
@@ -1132,6 +1166,14 @@ bool can_cast_flashback(const MatchState& state, const CardCatalog& catalog, int
 						std::size_t graveyard_index) noexcept;
 bool cast_flashback(MatchState& state, const CardCatalog& catalog, int player,
 					std::size_t graveyard_index, const CastOptions& options = {});
+bool can_cast_escape(const MatchState& state, const CardCatalog& catalog, int player,
+					 std::size_t graveyard_index) noexcept;
+bool cast_escape(MatchState& state, const CardCatalog& catalog, int player,
+				 std::size_t graveyard_index, const CastOptions& options = {});
+bool can_cast_adventure_exile(const MatchState& state, const CardCatalog& catalog, int player,
+							  std::size_t exile_index) noexcept;
+bool cast_adventure_exile(MatchState& state, const CardCatalog& catalog, int player,
+						  std::size_t exile_index, const CastOptions& options = {});
 bool can_activate_equip(const MatchState& state, const CardCatalog& catalog, int player,
 						int equipment_perm_id, int target_perm_id) noexcept;
 bool activate_equip(MatchState& state, const CardCatalog& catalog, int player,
@@ -1142,10 +1184,21 @@ std::vector<Target> legal_targets_for_ability(const MatchState& state, const Car
 											  int player, int perm_id, std::size_t ability_index);
 bool activate_ability(MatchState& state, const CardCatalog& catalog, int player, int perm_id,
 					  std::size_t ability_index, Target target = {});
+bool can_activate_loyalty_ability(const MatchState& state, const CardCatalog& catalog, int player,
+								  int perm_id, std::size_t ability_index) noexcept;
+std::vector<Target> legal_targets_for_loyalty_ability(const MatchState& state,
+													  const CardCatalog& catalog, int player,
+													  int perm_id, std::size_t ability_index);
+bool activate_loyalty_ability(MatchState& state, const CardCatalog& catalog, int player,
+							  int perm_id, std::size_t ability_index, Target target = {});
 
 // Combat
+int attacker_target_ally(const CombatState& combat, int attacker_id) noexcept;
 bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player,
 					   std::span<const int> attacker_ids);
+bool declare_attackers(MatchState& state, const CardCatalog& catalog, int player,
+					   std::span<const int> attacker_ids,
+					   std::span<const AttackerTarget> ally_targets);
 bool declare_blockers(MatchState& state, const CardCatalog& catalog, int player,
 					  std::span<const BlockAssignment> blocks);
 bool order_blockers(MatchState& state, const CardCatalog& catalog, int player, int attacker_id,

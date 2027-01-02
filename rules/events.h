@@ -57,6 +57,7 @@ enum class MatchEventKind : std::uint8_t
 	counter_changed,
 	attachment_changed,
 	replacement_applied,
+	permanent_transformed,
 	match_ended,
 };
 

@@ -306,7 +306,7 @@ export function initBridge(deps = {}) {
       return;
     }
     const FS = getFS();
-    if (!runtimeReady && (!FS || typeof FS.writeFile !== "function")) {
+    if (!runtimeReady || !FS || typeof FS.writeFile !== "function") {
       reportPackZipError("Wait for ManaClub to finish loading before importing a pack.");
       return;
     }

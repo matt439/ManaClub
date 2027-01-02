@@ -337,6 +337,44 @@ LimitedPostDuelOutcome apply_limited_post_duel(world::CampaignSave& save,
 	return out;
 }
 
+SpirePostDuelOutcome apply_spire_post_duel(world::SpireRunState& run, const world::PackData& pack,
+										   bool won, int ending_player_hp,
+										   std::span<const world::SpireRelicDef> relics,
+										   std::span<const world::SpireEncounterDef> encounters)
+{
+	SpirePostDuelOutcome out;
+	const std::span<const world::SpireRelicDef> eff_relics =
+		relics.empty() ? std::span<const world::SpireRelicDef>(pack.spire_relics) : relics;
+	const std::span<const world::SpireEncounterDef> eff_encounters =
+		encounters.empty() ? std::span<const world::SpireEncounterDef>(pack.spire_encounters)
+						   : encounters;
+	out.updated =
+		world::complete_spire_battle(run, pack, won, ending_player_hp, eff_relics, eff_encounters);
+	if (!out.updated)
+	{
+		return out;
+	}
+	out.run_finished = run.finished;
+	out.run_won = run.won;
+	if (run.finished && run.won)
+	{
+		out.primary_toast = PostDuelToast{"SPIRE CLEARED!", true, 3.2f, true};
+	}
+	else if (run.finished)
+	{
+		out.primary_toast = PostDuelToast{"Spire run ended.", false, 2.6f, true};
+	}
+	else if (won)
+	{
+		out.primary_toast = PostDuelToast{"Floor cleared! Pick a reward.", true, 2.4f, false};
+	}
+	else
+	{
+		out.primary_toast = PostDuelToast{"Defeated in the Spire.", false, 2.4f, true};
+	}
+	return out;
+}
+
 PostDuelToast
 format_post_duel_progression_toast(const world::PackData& pack,
 								   const world::PostDuelProgressionResult& progression)

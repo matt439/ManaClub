@@ -21,6 +21,7 @@ enum class CardType : std::uint8_t
 	instant,
 	artifact,
 	enchantment,
+	ally,
 };
 
 enum class Keyword : std::uint8_t
@@ -237,6 +238,7 @@ enum class EffectKind : std::uint8_t
 	add_keyword_counter,
 	add_stun_counters,
 	add_charge_counters,
+	transform_permanent,
 };
 
 enum class StaticBuffScope : std::uint8_t
@@ -364,6 +366,34 @@ struct TriggerDef
 	bool operator==(const TriggerDef& other) const = default;
 };
 
+struct EmblemDef
+{
+	std::string id{};
+	std::string label{};
+	std::vector<StaticBuffDef> static_buffs{};
+	std::vector<TriggerDef> triggers{};
+
+	bool operator==(const EmblemDef& other) const = default;
+};
+
+struct LoyaltyAbilityDef
+{
+	std::string label{};
+	int loyalty_delta = 0;
+	std::vector<SpellEffect> effects{};
+	std::optional<EmblemDef> creates_emblem{};
+
+	bool operator==(const LoyaltyAbilityDef& other) const = default;
+};
+
+enum class MultiFaceKind : std::uint8_t
+{
+	none,
+	adventure,
+	transform_dfc,
+	modal_dfc,
+};
+
 struct ManaColorList
 {
 	std::array<ManaColor, mana_color_count> items{};
@@ -458,6 +488,32 @@ struct ManaColorList
 	}
 };
 
+struct CardFaceDef
+{
+	std::string name{};
+	ManaCost cost{};
+	CardType type = CardType::creature;
+	std::vector<std::string> subtypes{};
+	ManaColorList produces_colors{};
+	bool enters_tapped = false;
+	std::optional<ManaColor> color{};
+	int power = 0;
+	int toughness = 0;
+	int starting_loyalty = 0;
+	int ward_cost = 0;
+	KeywordFlags keywords{};
+	std::vector<SpellEffect> effects{};
+	std::vector<ActivatedAbilityDef> activated_abilities{};
+	std::vector<StaticBuffDef> static_buffs{};
+	std::vector<TriggerDef> triggers{};
+	std::vector<LoyaltyAbilityDef> loyalty_abilities{};
+	std::string rules_text{};
+	std::string flavor_text{};
+	std::string art{};
+	ManaColorFlags protection_colors{};
+	std::vector<ReplacementDef> replacements{};
+};
+
 struct CardDef
 {
 	std::string id;
@@ -502,7 +558,20 @@ struct CardDef
 	ManaColorFlags protection_colors{};
 	ManaColorFlags grants_protection_colors{};
 	std::vector<ReplacementDef> replacements;
+	bool has_delve = false;
+	bool has_convoke = false;
+	std::optional<ManaCost> escape_cost;
+	int escape_exile_count = 0;
+	std::optional<ManaCost> kicker_cost;
+	std::vector<SpellEffect> kicked_effects;
+	int kicked_plus_counters = 0;
+	int starting_loyalty = 0;
+	std::vector<LoyaltyAbilityDef> loyalty_abilities;
+	MultiFaceKind multi_face_kind = MultiFaceKind::none;
+	std::optional<CardFaceDef> back_face;
 };
+
+CardDef make_face_card_def(const CardDef& base, const CardFaceDef& face);
 
 bool is_pure_mana_ability(const ActivatedAbilityDef& ability) noexcept;
 bool card_has_subtype(const CardDef& def, std::string_view subtype) noexcept;
@@ -525,6 +594,7 @@ std::string_view to_string(CostModifierScope scope) noexcept;
 std::string_view to_string(PermanentScope scope) noexcept;
 std::string_view to_string(AdditionalCostKind kind) noexcept;
 std::string_view to_string(ReplacementKind kind) noexcept;
+std::string_view to_string(MultiFaceKind kind) noexcept;
 
 CardType parse_card_type(std::string_view text);
 CardRarity parse_card_rarity(std::string_view text);
@@ -537,4 +607,5 @@ CostModifierScope parse_cost_modifier_scope(std::string_view text);
 PermanentScope parse_permanent_scope(std::string_view text);
 AdditionalCostKind parse_additional_cost_kind(std::string_view text);
 ReplacementKind parse_replacement_kind(std::string_view text);
+MultiFaceKind parse_multi_face_kind(std::string_view text);
 } // namespace manaclub::rules

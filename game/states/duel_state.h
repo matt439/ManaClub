@@ -36,6 +36,47 @@
 
 namespace manaclub::game
 {
+enum class DuelLaunchMode : std::uint8_t
+{
+	standard,
+	tutorial,
+	puzzle,
+	skirmish,
+	what_if_branch,
+	spire,
+};
+
+struct PendingWhatIfMatch
+{
+	rules::MatchState match_state{};
+	std::string opp_name;
+	std::string deck_name;
+	std::string return_replay_id;
+};
+
+struct SpireDuelLaunchConfig
+{
+	std::string spire_encounter_id;
+	std::string spire_mood_id;
+	world::NpcDef npc{};
+	std::vector<std::string> player_deck_cards;
+	std::vector<std::string> opp_deck_cards;
+	std::uint64_t seed = 1;
+	rules::ModifierFlags modifiers{};
+	rules::MatchRuleOverrides rule_overrides{};
+	rules::AiDifficulty ai_tier = rules::AiDifficulty::veteran;
+	bool boss_bgm = false;
+};
+
+struct PendingSpireResult
+{
+	std::string spire_encounter_id;
+	bool won = false;
+	bool is_draw = false;
+	int ending_player_hp = 0;
+	bool persisted = false;
+};
+
 class DuelState final : public labrador::State
 {
 public:
@@ -45,6 +86,7 @@ public:
 	using PuzzleCompleteCallback =
 		std::function<world::DuelRewardSummary(int outcome, int action_count)>;
 	using TelemetryCallback = std::function<void(const world::DuelTelemetry&)>;
+	using ReplayLaunchCallback = std::function<void(const std::string& replay_id)>;
 
 	DuelState(std::shared_ptr<GameSession> session, std::string club_id, world::NpcDef npc,
 			  std::uint64_t initial_seed, MatchCompleteCallback on_complete,
@@ -78,6 +120,22 @@ public:
 	void set_skirmish_mode(bool skirmish) noexcept
 	{
 		this->skirmish_mode_ = skirmish;
+		if (skirmish && this->launch_mode_ == DuelLaunchMode::standard)
+		{
+			this->launch_mode_ = DuelLaunchMode::skirmish;
+		}
+	}
+	DuelLaunchMode launch_mode() const noexcept
+	{
+		return this->launch_mode_;
+	}
+	const std::string& active_duel_mood_id() const noexcept
+	{
+		return this->active_duel_mood_id_;
+	}
+	const std::string& saved_replay_id() const noexcept
+	{
+		return this->saved_replay_id_;
 	}
 	void set_skirmish_custom_sandbox(bool custom_sandbox) noexcept
 	{
@@ -139,6 +197,26 @@ public:
 													 ResumeSnapshot snapshot,
 													 MatchCompleteCallback on_complete = {},
 													 bool show_resumed_toast = true);
+
+	// Zero-circular-dependency cross-state handoffs for ReplayState & SpireState.
+	static void set_pending_what_if_match(const rules::MatchState& state, std::string opp_name,
+										  std::string deck_name, std::string return_replay_id = {});
+	static bool has_pending_what_if_match() noexcept;
+	static std::optional<PendingWhatIfMatch> consume_pending_what_if_match();
+	static std::unique_ptr<DuelState> create_what_if(std::shared_ptr<GameSession> session,
+													 PendingWhatIfMatch pending);
+
+	static void set_pending_spire_duel(SpireDuelLaunchConfig pending);
+	static bool has_pending_spire_duel() noexcept;
+	static std::optional<SpireDuelLaunchConfig> consume_pending_spire_duel();
+	static std::unique_ptr<DuelState> create_spire(std::shared_ptr<GameSession> session,
+												   SpireDuelLaunchConfig pending,
+												   MatchCompleteCallback on_complete = {});
+	static std::optional<PendingSpireResult> consume_pending_spire_result();
+
+	static void set_pending_replay_id(std::string replay_id);
+	static std::string consume_pending_replay_id();
+	static void set_replay_launch_callback(ReplayLaunchCallback cb);
 
 	void set_resume_context(DuelResumeKind kind, int round_index = 0,
 							std::optional<world::LimitedRunState> limited_run = std::nullopt);
@@ -437,6 +515,7 @@ private:
 	void close_top_modal();
 	ChoiceOverlayKind active_choice_overlay() const noexcept;
 	bool is_bracket_or_limited_mode() const noexcept;
+	bool is_menu_restart_disabled() const noexcept;
 	bool is_rival_arc_duel() const noexcept;
 	bool is_result_rematch_disabled() const noexcept;
 	std::optional<std::size_t> next_pack_puzzle_index() const noexcept;
@@ -520,6 +599,31 @@ private:
 	std::vector<int> support_perm_ids_for(int controller) const;
 	std::string format_attached_summary(int perm_id) const;
 
+	// Wave 3 MTG v5, Adaptive BGM, Mood, and Replay helpers (lean, zero visual change when idle).
+	std::string resolve_duel_mood_id() const;
+	void update_adaptive_bgm_intensity() noexcept;
+	void record_completed_replay();
+	std::vector<int> ally_perm_ids_for(int controller) const;
+	std::vector<std::pair<int, labrador::RectangleF>>
+	compute_ally_chip_rects(int controller, const DuelLayoutRects& layout) const;
+	bool handle_ally_chip_tap(const labrador::Vector2F& pos);
+	bool handle_loyalty_overlay_tap(const labrador::Vector2F& pos);
+	bool handle_loyalty_target_tap(const labrador::Vector2F& pos);
+	bool handle_alt_cast_tap(const labrador::Vector2F& pos);
+	bool handle_adv_exile_overlay_tap(const labrador::Vector2F& pos);
+	void reset_alt_cast_for_hand(std::optional<std::size_t> hand_idx) noexcept;
+	bool has_alt_cast_options_for_selected() const noexcept;
+	bool has_active_v5_targeting() const noexcept;
+	bool try_cast_with_alt_options(std::size_t hand_index);
+	void draw_v5_overlays(labrador::DrawList& list, const labrador::RenderResources& resources,
+						  labrador::FontHandle mono_font, labrador::FontHandle small_font,
+						  const DuelLayoutRects& layout, const PaletteColours& pal) const;
+	void toggle_inspector_face();
+	bool is_review_replay_visible() const noexcept;
+	labrador::RectangleF review_replay_btn_rect(const ResultOverlayLayout& rl) const noexcept;
+	void open_saved_replay();
+	bool try_cast_escape_from_graveyard(std::size_t gy_idx);
+
 	std::vector<CardLayoutItem> compute_hand_layout() const;
 	std::vector<labrador::RectangleF> compute_slot_frames(float y) const;
 	std::vector<BoardSlotItem> compute_board_slots(int controller, float y) const;
@@ -545,6 +649,38 @@ private:
 	bool tutorial_mode_ = false;
 	bool puzzle_mode_ = false;
 	bool skirmish_mode_ = false;
+	DuelLaunchMode launch_mode_ = DuelLaunchMode::standard;
+	std::string spire_encounter_id_;
+	std::string spire_mood_id_;
+	std::string active_duel_mood_id_;
+	std::string what_if_return_replay_id_;
+	std::optional<rules::MatchState> what_if_initial_state_;
+	int initial_starting_player_ = 0;
+	bool initial_with_mulligan_ = true;
+	rules::MatchRulesConfig initial_match_config_{};
+	std::string saved_replay_id_;
+	bool command_log_overflowed_ = false;
+	bool inspector_show_back_face_ = false;
+	std::vector<rules::AttackerTarget> pending_attacker_ally_targets_;
+	int loyalty_picker_perm_id_ = -1;
+	std::size_t loyalty_picker_page_ = 0;
+	int pending_loyalty_perm_id_ = -1;
+	std::size_t pending_loyalty_ability_idx_ = 0;
+	bool alt_cast_kicked_ = false;
+	bool alt_cast_back_face_ = false;
+	std::size_t alt_cast_delve_count_ = 0;
+	std::size_t alt_cast_convoke_count_ = 0;
+	std::optional<std::size_t> alt_cast_last_hand_idx_;
+	bool pending_alt_target_active_ = false;
+	std::size_t pending_alt_hand_idx_ = 0;
+	rules::CastOptions pending_alt_cast_opts_{};
+	bool pending_adv_exile_target_active_ = false;
+	std::size_t pending_adv_exile_idx_ = 0;
+	bool adv_exile_picker_open_ = false;
+	std::size_t adv_exile_picker_page_ = 0;
+	bool pending_escape_target_active_ = false;
+	std::size_t pending_escape_gy_idx_ = 0;
+	rules::CastOptions pending_escape_opts_{};
 	std::array<bool, 2> seat_is_ai_{false, true};
 	std::array<bool, 2> pre_spectator_seat_is_ai_{false, true};
 	std::array<rules::AiDifficulty, 2> seat_ai_tiers_{rules::AiDifficulty::veteran,

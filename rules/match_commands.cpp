@@ -106,10 +106,12 @@ namespace
 			set_invariant_error(out_error, "consecutive_passes must be in [0, 2].");
 			return false;
 		}
-		if (state.config.max_creature_slots < 1 || state.config.max_support_slots < 1)
+		if (state.config.max_creature_slots < 1 || state.config.max_support_slots < 1 ||
+			state.config.max_ally_slots < 1)
 		{
-			set_invariant_error(out_error,
-								"max_creature_slots and max_support_slots must be >= 1.");
+			set_invariant_error(
+				out_error,
+				"max_creature_slots, max_support_slots, and max_ally_slots must be >= 1.");
 			return false;
 		}
 		for (std::size_t p = 0; p < 2; ++p)
@@ -280,6 +282,16 @@ namespace
 					return false;
 				}
 			}
+			for (const std::string& cid : ps.adventure_exile)
+			{
+				if (catalog.find(cid) == nullptr)
+				{
+					set_invariant_error(out_error,
+										"adventure_exile contains unknown catalog card_id '" + cid +
+											"'.");
+					return false;
+				}
+			}
 			for (const UndoAction& undo : pc.undo_stack)
 			{
 				if (!is_valid_undo_action_kind(undo.kind))
@@ -414,7 +426,7 @@ namespace
 			}
 			if (perm.damage < 0 || perm.plus_one_counters < 0 || perm.saga_lore_counters < 0 ||
 				perm.shield_counters < 0 || perm.minus_one_counters < 0 || perm.stun_counters < 0 ||
-				perm.charge_counters < 0)
+				perm.charge_counters < 0 || perm.loyalty_counters < 0)
 			{
 				set_invariant_error(out_error, "Permanent damage/counters must be >= 0.");
 				return false;
@@ -443,6 +455,11 @@ namespace
 				set_invariant_error(out_error, "Player exceeds max_creature_slots.");
 				return false;
 			}
+			if (occupied_ally_slots(state, catalog, p) > state.config.max_ally_slots)
+			{
+				set_invariant_error(out_error, "Player exceeds max_ally_slots.");
+				return false;
+			}
 			// Detached Equipment may legally overflow max_support_slots when a
 			// host dies or gains protection after the player equipped it to free
 			// a slot; enforce the cap on non-equipment unattached supports.
@@ -454,7 +471,8 @@ namespace
 				{
 					continue;
 				}
-				const CardDef* def = catalog.find(perm.card_id);
+				std::optional<CardDef> def_buf;
+				const CardDef* def = resolve_permanent_def(perm, catalog, def_buf);
 				if (def == nullptr || !is_support_card(*def) || is_equipment_card(*def))
 				{
 					continue;
@@ -504,7 +522,8 @@ namespace
 									"Attached permanent references missing host instance_id.");
 				return false;
 			}
-			const CardDef* att_def = catalog.find(perm.card_id);
+			std::optional<CardDef> att_def_buf;
+			const CardDef* att_def = resolve_permanent_def(perm, catalog, att_def_buf);
 			if (att_def != nullptr && !is_equipment_card(*att_def) && !is_aura_card(*att_def))
 			{
 				set_invariant_error(out_error,
@@ -519,7 +538,8 @@ namespace
 					"Equipment must be attached to a creature controlled by the same player.");
 				return false;
 			}
-			const CardDef* host_def = catalog.find(host->card_id);
+			std::optional<CardDef> host_def_buf;
+			const CardDef* host_def = resolve_permanent_def(*host, catalog, host_def_buf);
 			if (host_def != nullptr && host_def->type != CardType::creature)
 			{
 				set_invariant_error(out_error, "Attached permanent host must be a creature.");
@@ -1007,7 +1027,7 @@ namespace internal
 
 namespace
 {
-	constexpr std::array<std::pair<CommandKind, std::string_view>, 25> k_command_kinds = {{
+	constexpr std::array<std::pair<CommandKind, std::string_view>, 28> k_command_kinds = {{
 		{CommandKind::mulligan_hand, "mulligan_hand"},
 		{CommandKind::keep_hand, "keep_hand"},
 		{CommandKind::put_hand_card_on_bottom, "put_hand_card_on_bottom"},
@@ -1019,8 +1039,11 @@ namespace
 		{CommandKind::cast_spell, "cast_spell"},
 		{CommandKind::cycle_card, "cycle_card"},
 		{CommandKind::cast_flashback, "cast_flashback"},
+		{CommandKind::cast_escape, "cast_escape"},
+		{CommandKind::cast_adventure_exile, "cast_adventure_exile"},
 		{CommandKind::activate_equip, "activate_equip"},
 		{CommandKind::activate_ability, "activate_ability"},
+		{CommandKind::activate_loyalty_ability, "activate_loyalty_ability"},
 		{CommandKind::declare_attackers, "declare_attackers"},
 		{CommandKind::declare_blockers, "declare_blockers"},
 		{CommandKind::order_blockers, "order_blockers"},
@@ -1084,7 +1107,7 @@ bool apply_command(MatchState& state, const CardCatalog& catalog, const MatchCom
 		{
 			return false;
 		}
-		return play_land(state, catalog, cmd.player, cmd.zone_index, *def);
+		return play_land(state, catalog, cmd.player, cmd.zone_index, *def, cmd.flag);
 	}
 	case CommandKind::cast_spell:
 		return cast_spell(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
@@ -1092,14 +1115,22 @@ bool apply_command(MatchState& state, const CardCatalog& catalog, const MatchCom
 		return cycle_card(state, catalog, cmd.player, cmd.zone_index);
 	case CommandKind::cast_flashback:
 		return cast_flashback(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
+	case CommandKind::cast_escape:
+		return cast_escape(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
+	case CommandKind::cast_adventure_exile:
+		return cast_adventure_exile(state, catalog, cmd.player, cmd.zone_index, cmd.cast_options);
 	case CommandKind::activate_equip:
 		return activate_equip(state, catalog, cmd.player, cmd.permanent_id,
 							  cmd.secondary_permanent_id);
 	case CommandKind::activate_ability:
 		return activate_ability(state, catalog, cmd.player, cmd.permanent_id, cmd.ability_index,
 								cmd.target);
+	case CommandKind::activate_loyalty_ability:
+		return activate_loyalty_ability(state, catalog, cmd.player, cmd.permanent_id,
+										cmd.ability_index, cmd.target);
 	case CommandKind::declare_attackers:
-		return declare_attackers(state, catalog, cmd.player, cmd.attacker_ids);
+		return declare_attackers(state, catalog, cmd.player, cmd.attacker_ids,
+								 cmd.attacker_ally_targets);
 	case CommandKind::declare_blockers:
 		return declare_blockers(state, catalog, cmd.player, cmd.blocks);
 	case CommandKind::order_blockers:

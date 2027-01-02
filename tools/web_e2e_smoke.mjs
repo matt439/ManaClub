@@ -124,6 +124,7 @@ function parseArgs(argv) {
   let timeoutMs = null;
   let screenshotPath = null;
   let fullE2e = false;
+  let studioOnly = false;
   let golden = false;
   let goldenDir = DEFAULT_GOLDEN_DIR;
 
@@ -138,7 +139,8 @@ function parseArgs(argv) {
           `  --dir <path>            Web dist directory (default: ${DEFAULT_DIR})`,
           `  --timeout <ms>          Overall wait timeout in ms (default: ${DEFAULT_TIMEOUT_MS}, or ${DEFAULT_FULL_TIMEOUT_MS} with --full-e2e)`,
           '  --screenshot <png_path> Optional path to save the captured PNG screenshot',
-          '  --full-e2e              Run deep campaign, IDBFS reload, offline PWA, touch-drag, and modal checks',
+          '  --full-e2e              Run deep campaign, IDBFS reload, offline PWA, touch-drag, modal, and /studio/ checks',
+          '  --studio-only           Run only the /studio/ Browser Pack Studio strict-CSP & WASM validation check',
           '  --golden                Compare WebGL2 288x512 TitleState, SettingsState, and StarterPickerState against desktop golden PNGs',
           `  --golden-dir <path>     Golden reference directory (default: ${DEFAULT_GOLDEN_DIR})`,
           '  -h, --help              Show this help text',
@@ -172,6 +174,8 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg === '--full-e2e') {
       fullE2e = true;
+    } else if (arg === '--studio-only') {
+      studioOnly = true;
     } else if (arg === '--golden') {
       golden = true;
     } else if (arg === '--golden-dir') {
@@ -191,6 +195,7 @@ function parseArgs(argv) {
     timeoutMs: timeoutMs ?? (fullE2e ? DEFAULT_FULL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
     screenshotPath: screenshotPath ? path.resolve(screenshotPath) : null,
     fullE2e,
+    studioOnly,
     golden,
     goldenDir: path.resolve(goldenDir),
   };
@@ -1561,7 +1566,7 @@ async function dispatchMouseTap(cdp, x, y, timeoutMs) {
     button: 'left',
     clickCount: 1,
   }, timeoutMs);
-  await delay(50);
+  await waitFrames(cdp, 2, timeoutMs);
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x,
@@ -1569,6 +1574,7 @@ async function dispatchMouseTap(cdp, x, y, timeoutMs) {
     button: 'left',
     clickCount: 1,
   }, timeoutMs);
+  await waitFrames(cdp, 1, timeoutMs);
 }
 
 async function dispatchKeyTap(cdp, keySpec, timeoutMs) {
@@ -1590,6 +1596,63 @@ async function dispatchKeyTap(cdp, keySpec, timeoutMs) {
     ...base,
     ...(keySpec.modifiers ? { modifiers: keySpec.modifiers } : {}),
   }, timeoutMs);
+}
+
+async function dismissOverworldBeatSheet(cdp, expectedBeatId, saveKey, stepDeadline, remainingMs) {
+  await waitFrames(cdp, 3, remainingMs());
+  const sendFrameSyncedEscape = async () => {
+    await cdp.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => { document.getElementById('canvas')?.focus(); return true; })()`,
+        returnByValue: true,
+      },
+      remainingMs()
+    );
+    const escBase = {
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...escBase }, remainingMs());
+    await waitFrames(cdp, 2, remainingMs());
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...escBase }, remainingMs());
+    await waitFrames(cdp, 2, remainingMs());
+  };
+
+  await sendFrameSyncedEscape();
+
+  if (!expectedBeatId || !saveKey || !saveKey.endsWith('/save_demo.json')) {
+    return;
+  }
+
+  const checkSeen = (deadline) =>
+    waitForIdbfsPredicate(
+      cdp,
+      (s) => {
+        const parsed = parseJsonSafe(s.jsonByKey[saveKey]);
+        return Array.isArray(parsed?.seen_beat_ids) && parsed.seen_beat_ids.includes(expectedBeatId);
+      },
+      deadline,
+      remainingMs
+    );
+
+  const firstDeadline = Math.min(stepDeadline, Date.now() + 3000);
+  let seenPoll = await checkSeen(firstDeadline);
+  if (!seenPoll.matched) {
+    await sendFrameSyncedEscape();
+    seenPoll = await checkSeen(Math.max(stepDeadline, Date.now() + 3000));
+  }
+  if (!seenPoll.matched) {
+    const parsed = parseJsonSafe(seenPoll.state?.jsonByKey?.[saveKey]);
+    const seenList = Array.isArray(parsed?.seen_beat_ids)
+      ? parsed.seen_beat_ids.join(', ')
+      : 'none';
+    throw new Error(
+      `Beat sheet "${expectedBeatId}" was not dismissed after two frame-synced Escape taps (seen_beat_ids=[${seenList}])`
+    );
+  }
 }
 
 async function dispatchTouchDrag(cdp, start, end, steps, timeoutMs) {
@@ -2272,8 +2335,9 @@ async function runFullE2eChecks({
     }
     saveKey = savePoll.state.keys.find((k) => /\/save_[^/]+\.json$/.test(k)) || '';
 
-    // Wait out the 0.15s ClubOverworldState fade-in, then cycle from Hub into club 0.
-    await delay(280);
+    // Wait out ClubOverworldState activation/fade-in, reliably dismiss any
+    // auto-triggered Clubhouse Beat Sheet (beat_hub_welcome), then cycle to club 0.
+    await dismissOverworldBeatSheet(cdp, 'beat_hub_welcome', saveKey, stepBudget(6000), remainingMs);
     const preClubPng = await capturePng(cdp, remainingMs());
     const nextClubPt = metrics.logicalToCss(
       OVERWORLD_HUD_NEXT_BTN.x + OVERWORLD_HUD_NEXT_BTN.w * 0.5,
@@ -2289,8 +2353,9 @@ async function runFullE2eChecks({
       );
     }
 
-    // Wait out fade-in, tap member_slots[0] tile (2,3), and wait for walk + dialogue panel.
-    await delay(300);
+    // Wait out fade-in, reliably dismiss any auto-triggered club beat sheet
+    // (beat_founders_banner), tap member_slots[0] tile (2,3), and wait for dialogue.
+    await dismissOverworldBeatSheet(cdp, 'beat_founders_banner', saveKey, stepBudget(6000), remainingMs);
     const preDialoguePng = await capturePng(cdp, remainingMs());
     const npcTilePt = metrics.logicalToCss(
       OVERWORLD_FIRST_MEMBER_TILE.x + OVERWORLD_FIRST_MEMBER_TILE.w * 0.5,
@@ -4726,6 +4791,195 @@ async function runFullE2eChecks({
   );
 }
 
+async function runStudioE2eCheck({
+  cdp,
+  baseUrl,
+  deadline,
+  remainingMs,
+  runtimeExceptions,
+  consoleErrors,
+  logErrors,
+  getCspViolations,
+  getCspConsoleIssues,
+  recordCspViolation,
+  getStudioCspHeader,
+  hasStudioHeadersCsp,
+  record,
+}) {
+  const preExceptions = runtimeExceptions.length;
+  const preConsoleErrors = consoleErrors.length;
+  const preLogErrors = logErrors.length;
+  const preCspViolations = getCspViolations().length;
+  const preCspConsoleIssues = getCspConsoleIssues().length;
+  const issues = [];
+
+  try {
+    await waitForPageLoad(
+      cdp,
+      () => cdp.send('Page.navigate', { url: `${baseUrl}/studio/` }, remainingMs()),
+      Math.min(10000, remainingMs())
+    );
+
+    // Wait for Studio WASM worker pill to transition to ready (or error).
+    const studioDeadline = Math.min(deadline, Date.now() + 20000);
+    let readyState = null;
+    while (Date.now() < studioDeadline) {
+      const ev = await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const pill = document.getElementById('studio-worker-pill');
+            const summary = document.getElementById('diag-summary');
+            const cards = document.getElementById('stat-cards');
+            const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+            const inlineHandlers = [];
+            for (const el of document.querySelectorAll('*')) {
+              for (const attr of el.attributes) {
+                if (/^on/i.test(attr.name)) {
+                  inlineHandlers.push(el.tagName.toLowerCase() + ':' + attr.name);
+                }
+              }
+            }
+            return {
+              pillClass: pill ? pill.className : '',
+              pillText: pill ? (pill.textContent || '').trim() : '',
+              summaryText: summary ? (summary.textContent || '').trim() : '',
+              cardsCount: cards ? Number(cards.textContent) : 0,
+              metaCsp: meta ? (meta.getAttribute('content') || '') : '',
+              inlineStyles: document.querySelectorAll('style').length,
+              inlineScripts: Array.from(document.querySelectorAll('script')).filter((s) => !s.hasAttribute('src')).length,
+              styleAttrs: document.querySelectorAll('[style]').length,
+              inlineHandlers,
+            };
+          })()`,
+          returnByValue: true,
+        },
+        remainingMs()
+      );
+      readyState = ev.result?.value || null;
+      if (readyState && (readyState.pillClass.includes('ready') || readyState.pillClass.includes('error'))) {
+        if (readyState.pillClass.includes('error') || readyState.summaryText.includes('PASS')) {
+          break;
+        }
+      }
+      await delay(150);
+    }
+
+    if (!readyState || !readyState.pillClass.includes('ready')) {
+      issues.push(`worker did not reach ready state (${readyState ? `${readyState.pillClass}: ${readyState.pillText}` : 'no DOM state'})`);
+    } else {
+      // Exercise Starter Scaffold modal -> submit -> Validate flow against ManaClubStudioCore.wasm.
+      await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            document.getElementById('btn-scaffold').click();
+            const idInput = document.getElementById('scaffold-pack-id');
+            const nameInput = document.getElementById('scaffold-display-name');
+            idInput.value = 'e2e_starter';
+            nameInput.value = 'E2E Starter Pack';
+            document.getElementById('form-scaffold').requestSubmit();
+          })()`,
+          returnByValue: true,
+        },
+        remainingMs()
+      );
+
+      let postState = null;
+      const scaffoldDeadline = Math.min(deadline, Date.now() + 15000);
+      while (Date.now() < scaffoldDeadline) {
+        const ev = await cdp.send(
+          'Runtime.evaluate',
+          {
+            expression: `(() => {
+              const badge = document.getElementById('studio-pack-badge');
+              const summary = document.getElementById('diag-summary');
+              const cards = Number((document.getElementById('stat-cards')?.textContent || '0').trim());
+              const decks = Number((document.getElementById('stat-decks')?.textContent || '0').trim());
+              const puzzles = Number((document.getElementById('stat-puzzles')?.textContent || '0').trim());
+              return {
+                badgeText: badge ? (badge.textContent || '').trim() : '',
+                summaryText: summary ? (summary.textContent || '').trim() : '',
+                cards,
+                decks,
+                puzzles,
+              };
+            })()`,
+            returnByValue: true,
+          },
+          remainingMs()
+        );
+        postState = ev.result?.value || null;
+        if (postState && postState.badgeText.includes('e2e_starter') && postState.summaryText.includes('PASS')) {
+          break;
+        }
+        await delay(150);
+      }
+
+      if (!postState || !postState.badgeText.includes('e2e_starter')) {
+        issues.push(`scaffold did not load e2e_starter (badge="${postState?.badgeText || ''}")`);
+      }
+      if (!postState || !postState.summaryText.includes('PASS')) {
+        issues.push(`validation did not PASS (summary="${postState?.summaryText || ''}")`);
+      }
+      if (!postState || postState.cards <= 0 || postState.decks < 2 || postState.puzzles < 1) {
+        issues.push(`unexpected stats (cards=${postState?.cards}, decks=${postState?.decks}, puzzles=${postState?.puzzles})`);
+      }
+
+      readyState = { ...readyState, postState };
+    }
+
+    if (readyState) {
+      if (readyState.inlineStyles !== 0) issues.push(`inline <style> count=${readyState.inlineStyles}`);
+      if (readyState.inlineScripts !== 0) issues.push(`inline <script> count=${readyState.inlineScripts}`);
+      if (readyState.styleAttrs !== 0) issues.push(`inline style="" attrs=${readyState.styleAttrs}`);
+      if ((readyState.inlineHandlers || []).length > 0) {
+        issues.push(`inline on* handlers=[${readyState.inlineHandlers.join(', ')}]`);
+      }
+      for (const problem of validateCspDirectives(readyState.metaCsp, { requireFrameAncestors: false, forbidFrameAncestors: true })) {
+        issues.push(`meta CSP ${problem}`);
+      }
+      if (!/worker-src[^;]*'self'/.test(String(readyState.metaCsp || '').toLowerCase())) {
+        issues.push("meta CSP missing worker-src 'self'");
+      }
+    }
+    const studioHeader = getStudioCspHeader();
+    if (hasStudioHeadersCsp) {
+      for (const problem of validateCspDirectives(studioHeader, { requireFrameAncestors: true, forbidFrameAncestors: false })) {
+        issues.push(`header CSP ${problem}`);
+      }
+      if (!/worker-src[^;]*'self'/.test(String(studioHeader || '').toLowerCase())) {
+        issues.push("header CSP missing worker-src 'self'");
+      }
+    }
+
+    await harvestPageCspViolations(cdp, recordCspViolation, Math.min(3000, remainingMs()));
+
+    const newExceptions = runtimeExceptions.length - preExceptions;
+    const newConsoleErrors = consoleErrors.length - preConsoleErrors;
+    const newLogErrors = logErrors.length - preLogErrors;
+    const newCspViolations = getCspViolations().length - preCspViolations;
+    const newCspConsoleIssues = getCspConsoleIssues().length - preCspConsoleIssues;
+
+    if (newExceptions > 0) issues.push(`exceptions=${newExceptions} [${runtimeExceptions.slice(preExceptions, preExceptions + 2).join('; ')}]`);
+    if (newConsoleErrors > 0) issues.push(`consoleErrors=${newConsoleErrors} [${consoleErrors.slice(preConsoleErrors, preConsoleErrors + 2).join('; ')}]`);
+    if (newLogErrors > 0) issues.push(`logErrors=${newLogErrors} [${logErrors.slice(preLogErrors, preLogErrors + 2).join('; ')}]`);
+    if (newCspViolations > 0) issues.push(`cspViolations=${newCspViolations}`);
+    if (newCspConsoleIssues > 0) issues.push(`cspConsoleIssues=${newCspConsoleIssues}`);
+
+    const st = readyState?.postState;
+    record(
+      'Browser Pack Studio (/studio/)',
+      issues.length === 0,
+      issues.length === 0
+        ? `WASM ready, scaffolded e2e_starter, PASS (${st.cards} cards, ${st.decks} decks, ${st.puzzles} puzzles), 0 errors/CSP`
+        : issues.join('; ')
+    );
+  } catch (err) {
+    record('Browser Pack Studio (/studio/)', false, err?.message || String(err));
+  }
+}
+
 async function run() {
   const startTime = Date.now();
   const options = parseArgs(process.argv.slice(2));
@@ -4736,10 +4990,12 @@ async function run() {
     throw new Error('Global WebSocket API is missing. Node.js 22+ is required.');
   }
 
-  const indexPath = path.join(options.dir, 'index.html');
+  const indexPath = options.studioOnly
+    ? path.join(options.dir, 'studio', 'index.html')
+    : path.join(options.dir, 'index.html');
   if (!fs.existsSync(indexPath)) {
     throw new Error(
-      `Web dist index.html not found at "${indexPath}". Pass --dir <path> or build ManaClub_web_dist first.`
+      `Web dist entry not found at "${indexPath}". Pass --dir <path> or build ManaClub_web_dist first.`
     );
   }
 
@@ -4770,7 +5026,9 @@ async function run() {
   const cspViolationSeen = new Set();
   const cspConsoleIssues = [];
   let documentCspHeader = '';
+  let studioCspHeader = '';
   let hasHeadersCsp = false;
+  let hasStudioHeadersCsp = false;
   let offlineSwResponses = 0;
   const requestUrlById = new Map();
   let targetCrashed = false;
@@ -4909,16 +5167,19 @@ async function run() {
       const response = params.response || {};
       const url = response.url || requestUrlById.get(params.requestId) || '';
       const status = response.status;
-      if (!documentCspHeader && url && status >= 200 && status < 300) {
+      if (url && status >= 200 && status < 300) {
         try {
           const parsedUrl = new URL(url);
           const baseOrigin = new URL(baseUrl).origin;
           if (parsedUrl.origin === baseOrigin &&
-              (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html') &&
               response.headers && typeof response.headers === 'object') {
             for (const [k, v] of Object.entries(response.headers)) {
               if (k.toLowerCase() === 'content-security-policy' && typeof v === 'string') {
-                documentCspHeader = v;
+                if (!documentCspHeader && (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html')) {
+                  documentCspHeader = v;
+                } else if (!studioCspHeader && (parsedUrl.pathname === '/studio/' || parsedUrl.pathname === '/studio/index.html')) {
+                  studioCspHeader = v;
+                }
                 break;
               }
             }
@@ -4974,11 +5235,34 @@ async function run() {
     await cdp.send('Log.enable', {}, remainingMs());
     await cdp.send('Network.enable', {}, remainingMs());
 
-    if (options.fullE2e) {
+    if (options.fullE2e || options.studioOnly) {
       await cdp.send('Runtime.addBinding', { name: '__mcE2eReportCsp' }, remainingMs());
       await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FULL_E2E_BOOTSTRAP_SCRIPT }, remainingMs());
     }
 
+    hasStudioHeadersCsp = Boolean(
+      startedServer.hasHeadersCsp &&
+      loadHeadersRules(options.dir).rules.get('/studio/')?.['Content-Security-Policy']
+    );
+
+    if (options.studioOnly) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, remainingMs());
+      await runStudioE2eCheck({
+        cdp,
+        baseUrl,
+        deadline,
+        remainingMs,
+        runtimeExceptions,
+        consoleErrors,
+        logErrors,
+        getCspViolations: () => cspViolations,
+        getCspConsoleIssues: () => cspConsoleIssues,
+        recordCspViolation,
+        getStudioCspHeader: () => studioCspHeader,
+        hasStudioHeadersCsp,
+        record,
+      });
+    } else {
     await cdp.send('Emulation.setDeviceMetricsOverride', VIEWPORT, remainingMs());
 
     await waitForPageLoad(
@@ -5267,6 +5551,21 @@ async function run() {
         }),
         record,
       });
+      await runStudioE2eCheck({
+        cdp,
+        baseUrl,
+        deadline,
+        remainingMs,
+        runtimeExceptions,
+        consoleErrors,
+        logErrors,
+        getCspViolations: () => cspViolations,
+        getCspConsoleIssues: () => cspConsoleIssues,
+        recordCspViolation,
+        getStudioCspHeader: () => studioCspHeader,
+        hasStudioHeadersCsp,
+        record,
+      });
     } else if (!goldenRestoreFailed) {
       // Check 7: Fast default input survival probe on TitleState.
       const tapX = canvasInfo.exists ? canvasInfo.centerX : VIEWPORT.width / 2;
@@ -5343,6 +5642,7 @@ async function run() {
             : `0 essential errors (${failedRequests.length} non-essential failed: ${failedRequests.slice(0, 2).join('; ')})`)
         : errorParts.join('; ')
     );
+    }
   } finally {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);

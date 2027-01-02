@@ -9,6 +9,9 @@ add_library(ManaClubWorld STATIC
     achievements.cpp
     bounties.cpp
     modifiers.cpp
+    spire.cpp
+    narrative.cpp
+    localization.cpp
 )
 target_include_directories(ManaClubWorld PUBLIC
     "${CMAKE_SOURCE_DIR}"

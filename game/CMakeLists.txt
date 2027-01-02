@@ -8,6 +8,8 @@ add_library(ManaClubPackLoader STATIC
     resume_io.cpp
     resume_io_match.cpp
     resume_io_context.cpp
+    replay_io.cpp
+    spire_io.cpp
 )
 target_include_directories(ManaClubPackLoader PUBLIC
     "${CMAKE_SOURCE_DIR}"
@@ -46,6 +48,7 @@ add_library(ManaClubCore STATIC
     session_model.cpp
     ui_input.cpp
     ui_theme.cpp
+    glyph_atlas.cpp
     card_renderer.cpp
     tutorial_script.cpp
     overworld_map.cpp
@@ -95,6 +98,9 @@ set(MANACLUB_LAZY_BGM_FILES
     "cup_bgm.ogg"
     "puzzle_bgm.ogg"
     "victory_bgm.ogg"
+    "spire_bgm.ogg"
+    "duel_tension_stem.ogg"
+    "duel_low_life_stem.ogg"
 )
 
 if(EMSCRIPTEN)
@@ -248,6 +254,8 @@ add_library(ManaClubStates STATIC
     states/profile_state.cpp
     states/bounty_board_state.cpp
     states/skirmish_state.cpp
+    states/replay_state.cpp
+    states/spire_state.cpp
     states/duel_state.cpp
 )
 target_include_directories(ManaClubStates PUBLIC
@@ -334,7 +342,8 @@ if(EMSCRIPTEN)
     # Export _malloc and _free for EM_JS callbacks in platform_transfer.cpp
     # and Labrador's IDBFS save sync (content_root.cpp) under release builds.
     # Use -Oz and -flto (applied to all targets in root CMakeLists.txt), plus
-    # -Oz, -sMALLOC=emmalloc, and -sLZ4=1 at link time for Release size wins;
+    # -Oz, -sMALLOC=emmalloc, -sLZ4=1, -sNO_EXIT_RUNTIME=1, -sSUPPORT_LONGJMP=0,
+    # and -sEVAL_CTORS=2 at link time for Release size wins;
     # avoid --closure 1 because Module.labradorAudio, FS.syncfs, and
     # window.ManaClubBridge are shared across shell.js, JS libraries, and EM_JS hooks.
     target_link_options(ManaClub PRIVATE
@@ -342,6 +351,9 @@ if(EMSCRIPTEN)
         "$<$<CONFIG:Release>:-Oz>"
         "$<$<CONFIG:Release>:-sMALLOC=emmalloc>"
         "$<$<CONFIG:Release>:-sLZ4=1>"
+        "$<$<CONFIG:Release>:-sNO_EXIT_RUNTIME=1>"
+        "$<$<CONFIG:Release>:-sSUPPORT_LONGJMP=0>"
+        "$<$<CONFIG:Release>:-sEVAL_CTORS=2>"
     )
 else()
     install(FILES "${CMAKE_SOURCE_DIR}/LICENSE"
@@ -493,6 +505,7 @@ endif()
 
 labrador_bundle_web(ManaClub
     OUTPUT_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub"
+    BUNDLE_TARGET ManaClub_web_bundle
     HAS_PRELOAD_DATA
     EXTRA_FILES
         ${MANACLUB_WEB_EXTRA_FILES}
@@ -501,6 +514,49 @@ labrador_bundle_web(ManaClub
         "KaTeX_Typewriter-Regular=${CMAKE_SOURCE_DIR}/content/fonts/OFL-katex.txt"
 )
 
-if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_dist)
-    add_dependencies(ManaClub_web_dist ManaClub_stamp_sw)
+if(TARGET ManaClub_stamp_sw AND TARGET ManaClub_web_bundle)
+    add_dependencies(ManaClub_web_bundle ManaClub_stamp_sw)
+endif()
+
+if(EMSCRIPTEN)
+    set(MANACLUB_STUDIO_WEB_FILES
+        "index.html"
+        "studio.css"
+        "studio.js"
+        "studio_worker.js"
+        "studio_zip.js"
+    )
+    set(MANACLUB_STUDIO_DIST_DIR "${CMAKE_BINARY_DIR}/web-dist/manaclub/studio")
+    set(manaclub_studio_copy_cmds "")
+    foreach(studio_file IN LISTS MANACLUB_STUDIO_WEB_FILES)
+        list(APPEND manaclub_studio_copy_cmds
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/studio/${studio_file}"
+                "${MANACLUB_STUDIO_DIST_DIR}/${studio_file}"
+        )
+    endforeach()
+    # Run AFTER ManaClub_web_bundle because bundle.mjs wipes OUTPUT_DIR before
+    # populating root player PWA files and BUILD.json.
+    add_custom_target(ManaClub_stage_studio
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${MANACLUB_STUDIO_DIST_DIR}"
+        ${manaclub_studio_copy_cmds}
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:ManaClubStudioCore>/ManaClubStudioCore.js"
+            "${MANACLUB_STUDIO_DIST_DIR}/ManaClubStudioCore.js"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:ManaClubStudioCore>/ManaClubStudioCore.wasm"
+            "${MANACLUB_STUDIO_DIST_DIR}/ManaClubStudioCore.wasm"
+        COMMENT "Staging Browser Pack Studio into ${MANACLUB_STUDIO_DIST_DIR}"
+        VERBATIM
+    )
+    if(TARGET ManaClub_web_bundle)
+        add_dependencies(ManaClub_stage_studio ManaClub_web_bundle)
+    endif()
+    # ManaClubStudioCore is declared in root CMakeLists.txt after add_subdirectory(game),
+    # so defer wiring this target dependency until the end of root configure.
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL
+        add_dependencies ManaClub_stage_studio ManaClubStudioCore)
+    add_custom_target(ManaClub_web_dist
+        DEPENDS ManaClub_stage_studio
+    )
 endif()

@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 namespace manaclub::game
@@ -68,6 +69,24 @@ namespace
 		return count;
 	}
 
+	int total_reachable_quest_count(const world::PackData& pack)
+	{
+		int total = 0;
+		std::unordered_set<std::string> seen_groups;
+		for (const world::QuestDef& quest : pack.quests)
+		{
+			if (quest.exclusive_group_id.empty())
+			{
+				++total;
+			}
+			else if (seen_groups.insert(quest.exclusive_group_id).second)
+			{
+				++total;
+			}
+		}
+		return total;
+	}
+
 	world::AchievementEvalContext build_quest_eval_context(const world::CampaignSave& save,
 														   const world::PackData& pack)
 	{
@@ -105,6 +124,8 @@ namespace
 		ctx.defeated_npc_ids = save.defeated_npc_ids;
 		ctx.earned_badge_club_ids = save.earned_badge_club_ids;
 		ctx.solved_puzzle_ids = save.solved_puzzle_ids;
+		ctx.spire_clears = save.spire_clears;
+		ctx.spire_highest_floor = save.spire_highest_floor;
 		return ctx;
 	}
 
@@ -126,6 +147,88 @@ namespace
 			stored = std::max(stored, world::evaluate_predicate_value(quest.objective, ctx));
 		}
 		return std::clamp(stored, 0, target);
+	}
+
+	bool is_quest_exclusive_blocked(const world::CampaignSave& save, const world::PackData& pack,
+									const world::QuestDef& quest) noexcept
+	{
+		if (quest.exclusive_group_id.empty())
+		{
+			return false;
+		}
+		for (const world::QuestDef& other : pack.quests)
+		{
+			if (other.id == quest.id || other.exclusive_group_id != quest.exclusive_group_id)
+			{
+				continue;
+			}
+			if (is_quest_completed(save, other.id) ||
+				save.quest_branch_choices.find(other.id) != save.quest_branch_choices.end())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool is_quest_prereq_met(const world::CampaignSave& save, const world::QuestDef& quest) noexcept
+	{
+		return quest.prerequisite_quest_id.empty() ||
+			   is_quest_completed(save, quest.prerequisite_quest_id);
+	}
+
+	bool is_quest_story_flag_met(const world::CampaignSave& save,
+								 const world::QuestDef& quest) noexcept
+	{
+		return quest.requires_story_flag.empty() ||
+			   world::has_story_flag(save, quest.requires_story_flag);
+	}
+
+	bool is_quest_choice_ready(const world::CampaignSave& save, const world::PackData& pack,
+							   const world::QuestDef& quest,
+							   const world::AchievementEvalContext& ctx) noexcept
+	{
+		if (quest.choices.empty())
+		{
+			return false;
+		}
+		if (save.quest_branch_choices.find(quest.id) != save.quest_branch_choices.end())
+		{
+			return false;
+		}
+		if (is_quest_exclusive_blocked(save, pack, quest) || !is_quest_prereq_met(save, quest) ||
+			!is_quest_story_flag_met(save, quest))
+		{
+			return false;
+		}
+		if (is_quest_completed(save, quest.id))
+		{
+			return true;
+		}
+		const int earned_badges = world::earned_regular_badge_count(save, pack);
+		if (earned_badges < quest.required_badges)
+		{
+			return false;
+		}
+		const int target = std::max(1, quest.objective.min_value);
+		return effective_quest_progress(quest, save, ctx) >= target;
+	}
+
+	labrador::RectangleF mission_choice_rect(const labrador::RectangleF& card,
+											 std::size_t choice_idx,
+											 std::size_t choice_count) noexcept
+	{
+		const float total_w = card.width - 20.0f;
+		const std::size_t n = std::max<std::size_t>(1u, choice_count);
+		if (n <= 1u)
+		{
+			return labrador::RectangleF(card.x + 10.0f, card.y + 56.0f, total_w, 20.0f);
+		}
+		const float gap = (n > 2u) ? 4.0f : 6.0f;
+		const float btn_w =
+			std::floor((total_w - gap * static_cast<float>(n - 1u)) / static_cast<float>(n));
+		return labrador::RectangleF(card.x + 10.0f + static_cast<float>(choice_idx) * (btn_w + gap),
+									card.y + 56.0f, std::max(24.0f, btn_w), 20.0f);
 	}
 
 	std::string find_npc_name(const world::PackData& pack, std::string_view npc_id)
@@ -282,6 +385,7 @@ void BountyBoardState::init()
 	this->selected_slot_ = 0;
 	this->selected_mission_ = 0;
 	this->mission_page_ = 0;
+	this->choice_focus_ = 0;
 	this->toast_text_.clear();
 	this->toast_timer_ = 0.0f;
 	this->toast_is_success_ = false;
@@ -436,6 +540,7 @@ void BountyBoardState::step_selection(int delta)
 			next += n;
 		}
 		this->selected_mission_ = static_cast<std::size_t>(next);
+		this->choice_focus_ = 0;
 		this->session_->audio.play_sfx(SfxId::ui_tap);
 		this->announce_focus();
 		return;
@@ -473,6 +578,7 @@ void BountyBoardState::step_mission_page(int delta)
 	}
 	this->mission_page_ = static_cast<std::size_t>(next);
 	this->selected_mission_ = 0;
+	this->choice_focus_ = 0;
 	this->clamp_selection();
 	this->session_->audio.play_sfx(SfxId::ui_tap);
 	this->announce_focus();
@@ -579,9 +685,40 @@ void BountyBoardState::inspect_mission_slot(std::size_t visible_index)
 	const world::QuestDef& quest = this->session_->pack.quests[start + visible_index];
 	const int badges =
 		world::earned_regular_badge_count(this->session_->save, this->session_->pack);
-	if (is_quest_completed(this->session_->save, quest.id))
+	const bool prereq_ok = is_quest_prereq_met(this->session_->save, quest);
+	const bool flag_ok = is_quest_story_flag_met(this->session_->save, quest);
+	const bool excl_blocked =
+		is_quest_exclusive_blocked(this->session_->save, this->session_->pack, quest);
+	if (excl_blocked)
 	{
-		this->show_toast("Mission complete!", true);
+		this->show_toast("Locked by rival path", false);
+	}
+	else if (!prereq_ok)
+	{
+		const world::QuestDef* pre =
+			world::find_quest(this->session_->pack, quest.prerequisite_quest_id);
+		this->show_toast(
+			"Need quest: " + (pre != nullptr ? pre->title : quest.prerequisite_quest_id), false);
+	}
+	else if (!flag_ok)
+	{
+		this->show_toast("Advance story to unlock", false);
+	}
+	else if (is_quest_completed(this->session_->save, quest.id))
+	{
+		const auto it = this->session_->save.quest_branch_choices.find(quest.id);
+		if (it != this->session_->save.quest_branch_choices.end())
+		{
+			this->show_toast("Branch chosen: " + it->second, true);
+		}
+		else if (!quest.choices.empty())
+		{
+			this->show_toast("Tap a choice button to pledge!", true);
+		}
+		else
+		{
+			this->show_toast("Mission complete!", true);
+		}
 	}
 	else if (badges < quest.required_badges)
 	{
@@ -594,6 +731,36 @@ void BountyBoardState::inspect_mission_slot(std::size_t visible_index)
 		this->show_toast(format_quest_rewards(quest, this->session_->pack), true);
 	}
 	this->session_->audio.play_sfx(SfxId::ui_tap);
+}
+
+void BountyBoardState::apply_mission_choice(std::size_t visible_index, std::size_t choice_index)
+{
+	const world::PackData& pack = this->session_->pack;
+	world::CampaignSave& save = this->session_->save;
+	const std::size_t start = this->mission_page_ * quests_per_page;
+	const std::size_t vis_count =
+		(pack.quests.size() > start) ? std::min(quests_per_page, pack.quests.size() - start) : 0;
+	if (visible_index >= vis_count)
+	{
+		return;
+	}
+	const world::QuestDef& quest = pack.quests[start + visible_index];
+	if (choice_index >= quest.choices.size())
+	{
+		return;
+	}
+	const world::QuestChoiceDef& choice = quest.choices[choice_index];
+	if (!world::apply_quest_branch_choice(save, pack, quest.id, choice.id, choice.sets_story_flag,
+										  choice.reward_currency, choice.reward_booster_id,
+										  choice.reward_cosmetic_id))
+	{
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->show_toast("Choice unavailable", false);
+		return;
+	}
+	this->session_->persist_save();
+	this->session_->audio.play_sfx(SfxId::badge_jingle, 0.9f);
+	this->show_toast("Chosen: " + choice.label, true);
 }
 
 std::string BountyBoardState::describe_bounty_slot(std::size_t slot_index) const
@@ -630,15 +797,39 @@ std::string BountyBoardState::describe_mission_slot(std::size_t visible_index) c
 	const world::QuestDef& quest = pack.quests[start + visible_index];
 	const int earned_badges = world::earned_regular_badge_count(save, pack);
 	const bool completed = is_quest_completed(save, quest.id);
-	const bool unlocked = completed || earned_badges >= quest.required_badges;
-	const int target = std::max(1, quest.objective.min_value);
+	const bool prereq_ok = is_quest_prereq_met(save, quest);
+	const bool flag_ok = is_quest_story_flag_met(save, quest);
+	const bool excl_blocked = is_quest_exclusive_blocked(save, pack, quest);
 	const world::AchievementEvalContext eval_ctx = build_quest_eval_context(save, pack);
-	const int shown_progress = unlocked ? effective_quest_progress(quest, save, eval_ctx) : 0;
+	const bool choice_ready = is_quest_choice_ready(save, pack, quest, eval_ctx);
+	const bool unlocked = !excl_blocked && prereq_ok && flag_ok &&
+						  (completed || earned_badges >= quest.required_badges);
+	const int target = std::max(1, quest.objective.min_value);
+	const int shown_progress =
+		(unlocked || completed) ? effective_quest_progress(quest, save, eval_ctx) : 0;
 
 	std::string desc = "Mission: " + quest.title + ". ";
-	if (completed)
+	if (choice_ready)
+	{
+		desc += "Choice ready. Left or right to pick branch, confirm to pledge. ";
+	}
+	else if (completed)
 	{
 		desc += "Completed. ";
+	}
+	else if (excl_blocked)
+	{
+		desc += "Closed by an exclusive path choice. ";
+	}
+	else if (!prereq_ok)
+	{
+		const world::QuestDef* pre = world::find_quest(pack, quest.prerequisite_quest_id);
+		desc += "Locked, finish " + (pre != nullptr ? pre->title : quest.prerequisite_quest_id) +
+				" first. ";
+	}
+	else if (!flag_ok)
+	{
+		desc += "Locked, advance story beats to unlock. ";
 	}
 	else if (!unlocked)
 	{
@@ -650,7 +841,12 @@ std::string BountyBoardState::describe_mission_slot(std::size_t visible_index) c
 		desc += "Active. ";
 	}
 	desc += std::to_string(shown_progress) + " of " + std::to_string(target) + ".";
-	if (unlocked)
+	if (choice_ready && !quest.choices.empty())
+	{
+		const std::size_t ci = std::min(this->choice_focus_, quest.choices.size() - 1u);
+		desc += " Selected choice: " + quest.choices[ci].label + ".";
+	}
+	else if (unlocked)
 	{
 		desc += " " + format_quest_rewards(quest, pack) + ".";
 	}
@@ -784,6 +980,24 @@ void BountyBoardState::update(float dt)
 
 	if (this->tab_ == BoardTab::missions)
 	{
+		const std::size_t quest_count = this->session_->pack.quests.size();
+		const std::size_t start = this->mission_page_ * quests_per_page;
+		const std::size_t vis_count =
+			(quest_count > start) ? std::min(quests_per_page, quest_count - start) : 0;
+		const world::AchievementEvalContext eval_ctx =
+			build_quest_eval_context(this->session_->save, this->session_->pack);
+		const world::QuestDef* sel_quest =
+			(this->selected_mission_ < vis_count)
+				? &this->session_->pack.quests[start + this->selected_mission_]
+				: nullptr;
+		const bool sel_choice_ready =
+			sel_quest != nullptr &&
+			is_quest_choice_ready(this->session_->save, this->session_->pack, *sel_quest, eval_ctx);
+		const std::size_t sel_choice_count = sel_choice_ready ? sel_quest->choices.size() : 0u;
+		if (sel_choice_count > 0u && this->choice_focus_ >= sel_choice_count)
+		{
+			this->choice_focus_ = 0u;
+		}
 		if (ui.is_pressed(UiNavAction::up))
 		{
 			this->step_selection(-1);
@@ -796,16 +1010,37 @@ void BountyBoardState::update(float dt)
 		}
 		if (ui.is_pressed(UiNavAction::left))
 		{
+			if (sel_choice_count > 1u)
+			{
+				this->choice_focus_ =
+					(this->choice_focus_ + sel_choice_count - 1u) % sel_choice_count;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus();
+				return;
+			}
 			this->step_mission_page(-1);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::right))
 		{
+			if (sel_choice_count > 1u)
+			{
+				this->choice_focus_ = (this->choice_focus_ + 1u) % sel_choice_count;
+				this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+				this->announce_focus();
+				return;
+			}
 			this->step_mission_page(1);
 			return;
 		}
 		if (ui.is_pressed(UiNavAction::confirm))
 		{
+			if (sel_choice_count > 0u)
+			{
+				this->apply_mission_choice(this->selected_mission_, this->choice_focus_);
+				this->choice_focus_ = 0u;
+				return;
+			}
 			this->inspect_mission_slot(this->selected_mission_);
 			return;
 		}
@@ -829,15 +1064,28 @@ void BountyBoardState::update(float dt)
 					return;
 				}
 			}
-			const std::size_t quest_count = this->session_->pack.quests.size();
-			const std::size_t start = this->mission_page_ * quests_per_page;
-			const std::size_t vis_count =
-				(quest_count > start) ? std::min(quests_per_page, quest_count - start) : 0;
 			for (std::size_t i = 0; i < vis_count; ++i)
 			{
 				const labrador::RectangleF card = bounty_card_rect(i);
 				if (contains(card, ptr.pos))
 				{
+					const world::QuestDef& quest = this->session_->pack.quests[start + i];
+					if (is_quest_choice_ready(this->session_->save, this->session_->pack, quest,
+											  eval_ctx))
+					{
+						const std::size_t cn = quest.choices.size();
+						for (std::size_t ci = 0; ci < cn; ++ci)
+						{
+							if (contains(mission_choice_rect(card, ci, cn), ptr.pos))
+							{
+								this->selected_mission_ = i;
+								this->choice_focus_ = ci;
+								this->apply_mission_choice(i, ci);
+								this->choice_focus_ = 0u;
+								return;
+							}
+						}
+					}
 					this->inspect_mission_slot(i);
 					return;
 				}
@@ -1203,8 +1451,8 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 	const float cam_scale = list.camera().scale;
 	const float focus_pulse = save.reduce_motion ? 0.0f : this->anim_time_;
 
-	const int total_quests = static_cast<int>(pack.quests.size());
-	const int done_quests = completed_quest_count(save, pack);
+	const int total_quests = total_reachable_quest_count(pack);
+	const int done_quests = std::min(completed_quest_count(save, pack), total_quests);
 	const std::size_t pages = this->total_mission_pages();
 
 	// Mission status / pager banner.
@@ -1281,18 +1529,27 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 		const world::QuestDef& quest = pack.quests[start + i];
 		const bool selected = (i == this->selected_mission_);
 		const bool completed = is_quest_completed(save, quest.id);
-		const bool unlocked = completed || earned_badges >= quest.required_badges;
+		const bool prereq_ok = is_quest_prereq_met(save, quest);
+		const bool flag_ok = is_quest_story_flag_met(save, quest);
+		const bool excl_blocked = is_quest_exclusive_blocked(save, pack, quest);
+		const bool choice_ready = is_quest_choice_ready(save, pack, quest, eval_ctx);
+		const bool has_chosen =
+			save.quest_branch_choices.find(quest.id) != save.quest_branch_choices.end();
+		const bool unlocked = !excl_blocked && prereq_ok && flag_ok &&
+							  (completed || earned_badges >= quest.required_badges);
 		const int target = std::max(1, quest.objective.min_value);
 		const int progress = effective_quest_progress(quest, save, eval_ctx);
-		const int shown_progress = unlocked ? progress : 0;
+		const int shown_progress = (unlocked || completed) ? progress : 0;
 
 		const labrador::RectangleF card = bounty_card_rect(i);
 		const labrador::Colour accent =
-			completed ? pal.success : (unlocked ? pal.accent : pal.border);
+			choice_ready ? pal.accent
+						 : (completed ? pal.success : (unlocked ? pal.accent : pal.border));
 		const labrador::Colour border = selected ? pal.accent : accent;
-		const labrador::Colour fill = selected ? pal.panel_alt : (unlocked ? pal.panel : pal.bg);
+		const labrador::Colour fill =
+			selected ? pal.panel_alt : ((unlocked || completed) ? pal.panel : pal.bg);
 
-		draw_panel(list, card, border, fill, selected ? 2.0f : 1.5f);
+		draw_panel(list, card, border, fill, (selected || choice_ready) ? 2.0f : 1.5f);
 		list.draw_rect(labrador::RectangleF(card.x + 2.0f, card.y + 2.0f, 3.0f, card.height - 4.0f),
 					   accent);
 
@@ -1302,20 +1559,38 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 					 labrador::Vector2F(card.x + 10.0f, card.y + 6.0f),
 					 completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
 
-		const labrador::RectangleF status_badge(card.x + card.width - 62.0f, card.y + 6.0f, 52.0f,
+		const labrador::RectangleF status_badge(card.x + card.width - 66.0f, card.y + 6.0f, 56.0f,
 												16.0f);
-		if (completed)
+		if (choice_ready)
 		{
-			const labrador::RectangleF done_text_rect(status_badge.x + 14.0f, status_badge.y,
-													  status_badge.width - 16.0f,
+			const labrador::FontHandle badge_font =
+				pick_accessible_font(resources, small_font, "CHOOSE", status_badge.width - 4.0f,
+									 status_badge.height - 2.0f, cam_scale);
+			draw_panel(list, status_badge, pal.accent, pal.accent, 1.0f);
+			draw_centered_text(list, resources, badge_font, status_badge, "CHOOSE",
+							   contrasting_ink(pal.accent));
+		}
+		else if (completed)
+		{
+			const std::string done_lbl = has_chosen ? "CHOSEN" : "DONE";
+			const labrador::RectangleF done_text_rect(status_badge.x + 12.0f, status_badge.y,
+													  status_badge.width - 14.0f,
 													  status_badge.height);
 			const labrador::FontHandle done_font =
-				pick_accessible_font(resources, small_font, "DONE", done_text_rect.width - 2.0f,
+				pick_accessible_font(resources, small_font, done_lbl, done_text_rect.width - 2.0f,
 									 done_text_rect.height - 2.0f, cam_scale);
 			draw_panel(list, status_badge, pal.success, pal.panel_alt, 1.0f);
-			draw_checkmark(list, labrador::Vector2F(status_badge.x + 5.0f, status_badge.y + 5.0f),
+			draw_checkmark(list, labrador::Vector2F(status_badge.x + 4.0f, status_badge.y + 5.0f),
 						   1.0f, pal.success);
-			draw_centered_text(list, resources, done_font, done_text_rect, "DONE", pal.success);
+			draw_centered_text(list, resources, done_font, done_text_rect, done_lbl, pal.success);
+		}
+		else if (excl_blocked)
+		{
+			const labrador::FontHandle badge_font =
+				pick_accessible_font(resources, small_font, "CLOSED", status_badge.width - 4.0f,
+									 status_badge.height - 2.0f, cam_scale);
+			draw_panel(list, status_badge, pal.border, pal.bg, 1.0f);
+			draw_centered_text(list, resources, badge_font, status_badge, "CLOSED", pal.text_muted);
 		}
 		else if (!unlocked)
 		{
@@ -1334,12 +1609,29 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 			draw_centered_text(list, resources, badge_font, status_badge, "ACTIVE", pal.accent);
 		}
 
-		// Row 2: Description / club tag.
+		// Row 2: Description / prereq / exclusive-group / club tag.
 		std::string desc = quest.description;
-		if (!unlocked)
+		if (excl_blocked)
+		{
+			desc = "[EXCL] Closed by another path choice.";
+		}
+		else if (!prereq_ok)
+		{
+			const world::QuestDef* pre = world::find_quest(pack, quest.prerequisite_quest_id);
+			desc = "[PREREQ] Finish " + (pre != nullptr ? pre->title : quest.prerequisite_quest_id);
+		}
+		else if (!flag_ok)
+		{
+			desc = "[STORY] Advance story beats to unlock.";
+		}
+		else if (!unlocked)
 		{
 			desc = "Requires " + std::to_string(quest.required_badges) +
 				   (quest.required_badges == 1 ? " badge" : " badges") + " to unlock.";
+		}
+		else if (!quest.exclusive_group_id.empty())
+		{
+			desc = "[BRANCH] " + desc;
 		}
 		else if (desc.empty() && !quest.club_id.empty())
 		{
@@ -1375,16 +1667,41 @@ void BountyBoardState::draw_missions_tab(labrador::DrawList& list,
 		draw_centered_text(list, resources, prog_font, prog_rect, prog_text,
 						   completed ? pal.success : (unlocked ? pal.text : pal.text_muted));
 
-		// Row 4: Rewards summary line.
-		const std::string rewards = format_quest_rewards(quest, pack);
-		const labrador::FontHandle rewards_font =
-			pick_accessible_font(resources, small_font, rewards, 244.0f, 18.0f, cam_scale);
-		draw_ui_text(list, rewards_font,
-					 truncate_text(resources, rewards_font, rewards, 244.0f, cam_scale),
-					 labrador::Vector2F(card.x + 10.0f, card.y + 60.0f),
-					 completed ? pal.success : (unlocked ? pal.accent : pal.text_muted));
+		// Row 4: Selectable branch choice buttons OR rewards summary line.
+		if (choice_ready)
+		{
+			const std::size_t cn = quest.choices.size();
+			const std::size_t focused_ci =
+				(selected && cn > 0u) ? std::min(this->choice_focus_, cn - 1u) : 0u;
+			for (std::size_t ci = 0; ci < cn; ++ci)
+			{
+				const labrador::RectangleF cbtn = mission_choice_rect(card, ci, cn);
+				const std::string& clbl = quest.choices[ci].label;
+				const labrador::FontHandle cfont = pick_accessible_font(
+					resources, small_font, clbl, cbtn.width - 8.0f, cbtn.height - 2.0f, cam_scale);
+				draw_button(list, resources, cfont, cbtn,
+							truncate_text(resources, cfont, clbl, cbtn.width - 8.0f, cam_scale),
+							pal, true, selected && ci == focused_ci,
+							selected ? (ci == focused_ci) : (ci == 0u));
+				if (selected && ci == focused_ci &&
+					this->session_->last_ui_input().show_focus_ring())
+				{
+					draw_focus_ring(list, cbtn, pal, focus_pulse);
+				}
+			}
+		}
+		else
+		{
+			const std::string rewards = format_quest_rewards(quest, pack);
+			const labrador::FontHandle rewards_font =
+				pick_accessible_font(resources, small_font, rewards, 244.0f, 18.0f, cam_scale);
+			draw_ui_text(list, rewards_font,
+						 truncate_text(resources, rewards_font, rewards, 244.0f, cam_scale),
+						 labrador::Vector2F(card.x + 10.0f, card.y + 60.0f),
+						 completed ? pal.success : (unlocked ? pal.accent : pal.text_muted));
+		}
 
-		if (selected && this->session_->last_ui_input().show_focus_ring())
+		if (selected && !choice_ready && this->session_->last_ui_input().show_focus_ring())
 		{
 			draw_focus_ring(list, card, pal, focus_pulse);
 		}
@@ -1459,8 +1776,8 @@ void BountyBoardState::draw(labrador::Renderer& renderer) const
 	const int claimable_count = world::claimable_bounty_count(save.active_bounties);
 	const std::string bnt_tab_label =
 		claimable_count > 0 ? ("BOUNTIES (" + std::to_string(claimable_count) + "!)") : "BOUNTIES";
-	const int total_quests = static_cast<int>(pack.quests.size());
-	const int done_quests = completed_quest_count(save, pack);
+	const int total_quests = total_reachable_quest_count(pack);
+	const int done_quests = std::min(completed_quest_count(save, pack), total_quests);
 	const std::string mis_tab_label = total_quests > 0
 										  ? ("MISSIONS (" + std::to_string(done_quests) + "/" +
 											 std::to_string(total_quests) + ")")

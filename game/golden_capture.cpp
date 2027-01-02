@@ -1514,6 +1514,11 @@ namespace
 					spec.uses_seeded_campaign_save ? this->seeded_save_ : this->base_save_;
 				this->session_->has_existing_save =
 					spec.uses_seeded_campaign_save ? true : this->base_has_existing_save_;
+				if (spec.scene == GoldenSceneKind::club_overworld)
+				{
+					// Capture the walkable Hub room instead of the auto-triggered welcome beat.
+					this->session_->save.seen_beat_ids.push_back("beat_hub_welcome");
+				}
 				this->force_deterministic_session(spec.colorblind, spec.filter);
 
 				this->active_state_ = this->create_scene_state(spec.scene);

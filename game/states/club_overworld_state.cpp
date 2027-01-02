@@ -5,6 +5,7 @@
 #include "engine/math/rectanglef.h"
 #include "engine/render/render_resources.h"
 #include "game/post_duel_routing.h"
+#include "game/spire_io.h"
 #include "game/states/booster_open_state.h"
 #include "game/states/bounty_board_state.h"
 #include "game/states/card_gallery_state.h"
@@ -17,22 +18,27 @@
 #include "game/states/settings_state.h"
 #include "game/states/shop_state.h"
 #include "game/states/skirmish_state.h"
+#include "game/states/spire_state.h"
 #include "game/states/title_state.h"
 #include "game/states/tournament_state.h"
 #include "game/states/victory_state.h"
 #include "world/campaign.h"
 #include "world/club.h"
 #include "world/modifiers.h"
+#include "world/narrative.h"
 #include "world/pack.h"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,6 +46,36 @@ namespace manaclub::game
 {
 namespace
 {
+	template <std::size_t Cap> struct FixedBuf
+	{
+		char data[Cap]{};
+		std::size_t len = 0;
+
+		void push(std::string_view s) noexcept
+		{
+			const std::size_t n = std::min(s.size(), Cap - this->len);
+			if (n > 0u)
+			{
+				std::memcpy(this->data + this->len, s.data(), n);
+				this->len += n;
+			}
+		}
+
+		template <typename Int> void push_int(Int v) noexcept
+		{
+			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
+			if (res.ec == std::errc{})
+			{
+				this->len = static_cast<std::size_t>(res.ptr - this->data);
+			}
+		}
+
+		std::string_view view() const noexcept
+		{
+			return std::string_view(this->data, this->len);
+		}
+	};
+
 	constexpr float step_duration_sec = 0.14f;
 	constexpr float room_height_px =
 		static_cast<float>(overworld_room_height) * overworld_tile_px; // 256px
@@ -74,15 +110,21 @@ namespace
 	const labrador::RectangleF hub_modes_btn(140.0f, 306.0f, 132.0f, 34.0f);
 
 	// Hub Modes Drawer overlay (rows >= 40px tall).
-	constexpr std::size_t modes_item_count = 7; // 0..5 = modes, 6 = CLOSE
+	constexpr std::size_t modes_item_count = 8; // 0..6 = modes, 7 = CLOSE
 	const labrador::RectangleF modes_panel_rect(12.0f, 20.0f, 264.0f, 472.0f);
 	const labrador::RectangleF modes_close_btn(24.0f, 434.0f, 240.0f, 44.0f);
 
 	labrador::RectangleF modes_row_rect(std::size_t index) noexcept
 	{
-		return labrador::RectangleF(24.0f, 66.0f + static_cast<float>(index) * 56.0f, 240.0f,
-									48.0f);
+		return labrador::RectangleF(24.0f, 58.0f + static_cast<float>(index) * 48.0f, 240.0f,
+									42.0f);
 	}
+
+	// Clubhouse Beat Sheet overlay rects (bottom dialogue panel y=262..504).
+	const labrador::RectangleF beat_skip_btn(214.0f, 270.0f, 58.0f, 24.0f);
+	const labrador::RectangleF beat_choice_0_btn(16.0f, 414.0f, 256.0f, 38.0f);
+	const labrador::RectangleF beat_choice_1_btn(16.0f, 456.0f, 256.0f, 38.0f);
+	const labrador::RectangleF beat_next_btn(16.0f, 454.0f, 256.0f, 42.0f);
 
 	// Bottom 5-button nav dock (matches ClubHallState).
 	const labrador::RectangleF nav_list_btn(8.0f, 458.0f, 52.0f, 48.0f);
@@ -154,6 +196,8 @@ namespace
 			return "station_bounties";
 		case RoomStationKind::skirmish:
 			return "station_skirmish";
+		case RoomStationKind::spire:
+			return "station_spire";
 		}
 		return "station_shop";
 	}
@@ -1390,6 +1434,11 @@ void ClubOverworldState::init()
 	this->map_focus_ = 0;
 	this->modes_drawer_open_ = false;
 	this->modes_focus_ = 0;
+	this->active_beat_id_.clear();
+	this->beat_step_index_ = 0;
+	this->beat_choice_focus_ = 0;
+	this->beat_showing_response_ = false;
+	this->beat_wrapped_text_.clear();
 	this->pending_sync_club_index_.reset();
 	this->pending_talk_npc_index_.reset();
 	this->pending_visitor_index_.reset();
@@ -1429,6 +1478,11 @@ void ClubOverworldState::init()
 	}
 	this->transition_.start_fade_in(this->session_->effective_palette().bg, 0.15f,
 									this->session_->save.reduce_motion);
+	if (!this->auto_launch_first_duel_)
+	{
+		this->try_trigger_beat_sheet();
+	}
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::on_activated()
@@ -1467,6 +1521,12 @@ void ClubOverworldState::on_resume()
 			(this->hub_mode_ || target != this->club_index_))
 		{
 			this->map_open_ = false;
+			this->modes_drawer_open_ = false;
+			this->active_beat_id_.clear();
+			this->beat_step_index_ = 0;
+			this->beat_choice_focus_ = 0;
+			this->beat_showing_response_ = false;
+			this->beat_wrapped_text_.clear();
 			this->hub_mode_ = false;
 			this->club_index_ = target;
 			this->dialogue_npc_index_.reset();
@@ -1491,6 +1551,7 @@ void ClubOverworldState::on_resume()
 	{
 		this->rebuild_room();
 	}
+	this->sync_room_mood_override();
 
 	// Clear dialogue if the referenced actor disappeared after progression (e.g. rival moved on),
 	// or re-wrap with accessible font routing in case large_text changed in Settings.
@@ -1573,6 +1634,10 @@ void ClubOverworldState::on_resume()
 	this->request_current_room_bgm();
 	this->transition_.start_fade_in(this->session_->effective_palette().bg, 0.15f,
 									this->session_->save.reduce_motion);
+	if (!this->auto_launch_first_duel_)
+	{
+		this->try_trigger_beat_sheet();
+	}
 }
 
 void ClubOverworldState::sync_secret_unlocks(bool notify)
@@ -1609,8 +1674,8 @@ void ClubOverworldState::refresh_view()
 bool ClubOverworldState::is_overlay_open() const noexcept
 {
 	return this->modes_drawer_open_ || this->map_open_ || this->master_league_open_ ||
-		   this->dialogue_visitor_index_.has_value() || this->dialogue_npc_index_.has_value() ||
-		   this->prop_inspection_.has_value();
+		   this->is_beat_overlay_open() || this->dialogue_visitor_index_.has_value() ||
+		   this->dialogue_npc_index_.has_value() || this->prop_inspection_.has_value();
 }
 
 void ClubOverworldState::clear_pending_movement_and_settle() noexcept
@@ -1657,6 +1722,11 @@ bool ClubOverworldState::sync_reload_generation()
 	this->map_focus_ = 0;
 	this->modes_drawer_open_ = false;
 	this->modes_focus_ = 0;
+	this->active_beat_id_.clear();
+	this->beat_step_index_ = 0;
+	this->beat_choice_focus_ = 0;
+	this->beat_showing_response_ = false;
+	this->beat_wrapped_text_.clear();
 	this->pending_sync_club_index_.reset();
 	this->clear_pending_movement_and_settle();
 	this->suppress_active_pointer();
@@ -1679,6 +1749,7 @@ bool ClubOverworldState::sync_reload_generation()
 	this->move_to_ = this->room_.spawn;
 	this->player_facing_ = FacingDir::up;
 	this->request_current_room_bgm();
+	this->sync_room_mood_override();
 	return true;
 }
 
@@ -1732,6 +1803,38 @@ void ClubOverworldState::refresh_deck_validation_cache()
 	}
 }
 
+void ClubOverworldState::sync_room_mood_override()
+{
+	if (this->session_ == nullptr)
+	{
+		return;
+	}
+	if (this->is_beat_overlay_open())
+	{
+		const world::BeatSheetDef* beat =
+			world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+		if (beat != nullptr && this->beat_step_index_ < beat->steps.size())
+		{
+			const std::string& beat_mood = beat->steps[this->beat_step_index_].mood_id;
+			if (!beat_mood.empty())
+			{
+				this->session_->set_mood_override(beat_mood);
+				return;
+			}
+		}
+	}
+	if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
+	{
+		const std::string& mood_id = this->session_->pack.clubs[this->club_index_].mood_id;
+		if (!mood_id.empty())
+		{
+			this->session_->set_mood_override(mood_id);
+			return;
+		}
+	}
+	this->session_->clear_mood_override();
+}
+
 void ClubOverworldState::request_current_room_bgm()
 {
 	if (!this->hub_mode_ && this->club_index_ < this->session_->pack.clubs.size())
@@ -1749,6 +1852,7 @@ void ClubOverworldState::request_current_room_bgm()
 
 void ClubOverworldState::rebuild_room()
 {
+	this->has_active_spire_run_ = spire_run_exists(this->session_->pack.id);
 	const PaletteColours palette = this->session_->effective_palette();
 	if (this->hub_mode_)
 	{
@@ -2081,6 +2185,8 @@ void ClubOverworldState::warp_to_hub()
 	this->suppress_active_pointer();
 	this->map_open_ = false;
 	this->modes_drawer_open_ = false;
+	this->active_beat_id_.clear();
+	this->beat_showing_response_ = false;
 	this->hub_mode_ = true;
 	this->dialogue_npc_index_.reset();
 	this->dialogue_visitor_index_.reset();
@@ -2107,6 +2213,8 @@ void ClubOverworldState::warp_to_hub()
 	this->transition_.start_fade_in(this->session_->effective_palette().bg, 0.15f,
 									this->session_->save.reduce_motion);
 	this->show_toast("ManaClub Central Hub", 1.3f);
+	this->try_trigger_beat_sheet();
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::warp_to_club(std::size_t target_club_index,
@@ -2126,6 +2234,8 @@ void ClubOverworldState::warp_to_club(std::size_t target_club_index,
 	this->suppress_active_pointer();
 	this->map_open_ = false;
 	this->modes_drawer_open_ = false;
+	this->active_beat_id_.clear();
+	this->beat_showing_response_ = false;
 	this->hub_mode_ = false;
 	this->club_index_ = target_club_index;
 	this->dialogue_npc_index_.reset();
@@ -2169,6 +2279,8 @@ void ClubOverworldState::warp_to_club(std::size_t target_club_index,
 	{
 		this->show_toast(club.name, 1.3f);
 	}
+	this->try_trigger_beat_sheet();
+	this->sync_room_mood_override();
 }
 
 void ClubOverworldState::cycle_club(int delta, std::optional<GridPos> spawn_override,
@@ -2537,6 +2649,9 @@ void ClubOverworldState::activate_station(RoomStationKind kind)
 	case RoomStationKind::skirmish:
 		this->context()->push(std::make_unique<SkirmishState>(this->session_));
 		break;
+	case RoomStationKind::spire:
+		this->context()->push(std::make_unique<SpireState>(this->session_));
+		break;
 	case RoomStationKind::club_directory:
 		break;
 	}
@@ -2723,6 +2838,10 @@ void ClubOverworldState::announce_modes_focus() const
 	case 5:
 		msg = "Profile and Style. Badges, stats and cosmetics";
 		break;
+	case 6:
+		msg = this->has_active_spire_run_ ? "Relic Spire. Resume active run"
+										  : "Relic Spire. 9-floor roguelike gauntlet";
+		break;
 	default:
 		msg = "Close Game Modes menu";
 		break;
@@ -2732,7 +2851,7 @@ void ClubOverworldState::announce_modes_focus() const
 
 void ClubOverworldState::activate_modes_item(std::size_t index)
 {
-	if (index >= 6)
+	if (index >= 7)
 	{
 		this->close_modes_drawer();
 		return;
@@ -2757,6 +2876,9 @@ void ClubOverworldState::activate_modes_item(std::size_t index)
 		break;
 	case 5:
 		this->activate_station(RoomStationKind::trophy_plinth);
+		break;
+	case 6:
+		this->activate_station(RoomStationKind::spire);
 		break;
 	default:
 		break;
@@ -2829,6 +2951,11 @@ void ClubOverworldState::handle_cancel()
 	if (this->master_league_open_)
 	{
 		this->close_master_league_panel();
+		return;
+	}
+	if (this->is_beat_overlay_open())
+	{
+		this->skip_active_beat();
 		return;
 	}
 	if (this->dialogue_visitor_index_.has_value())
@@ -3785,7 +3912,7 @@ void ClubOverworldState::update(float dt)
 			this->close_modes_drawer();
 			return;
 		}
-		for (std::size_t i = 0; i < 6; ++i)
+		for (std::size_t i = 0; i < 7; ++i)
 		{
 			if (contains(offset_rect_y(modes_row_rect(i), ctrl_eh), ptr.pos))
 			{
@@ -3950,6 +4077,76 @@ void ClubOverworldState::update(float dt)
 			this->session_->audio.play_sfx(SfxId::ui_back, 0.6f);
 			return;
 		}
+	}
+
+	if (this->is_beat_overlay_open())
+	{
+		const world::BeatSheetDef* beat =
+			world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+		if (beat == nullptr || this->beat_step_index_ >= beat->steps.size())
+		{
+			this->active_beat_id_.clear();
+			this->beat_showing_response_ = false;
+			return;
+		}
+		const world::BeatStepDef& step = beat->steps[this->beat_step_index_];
+		const bool has_choices = !this->beat_showing_response_ && !step.choices.empty();
+		const std::size_t choice_count =
+			has_choices ? std::min<std::size_t>(step.choices.size(), 2u) : 0u;
+		if (ui.is_pressed(UiNavAction::cancel))
+		{
+			this->skip_active_beat();
+			return;
+		}
+		if (has_choices && choice_count > 1 &&
+			(ui.is_pressed(UiNavAction::up) || ui.is_pressed(UiNavAction::down) ||
+			 ui.is_pressed(UiNavAction::left) || ui.is_pressed(UiNavAction::right)))
+		{
+			this->beat_choice_focus_ = (this->beat_choice_focus_ + 1) % choice_count;
+			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
+			return;
+		}
+		if (ui.is_pressed(UiNavAction::confirm))
+		{
+			if (has_choices)
+			{
+				this->select_beat_choice(std::min(this->beat_choice_focus_, choice_count - 1));
+			}
+			else
+			{
+				this->advance_or_close_beat();
+			}
+			return;
+		}
+		if (!tap_released)
+		{
+			return;
+		}
+		if (contains(offset_rect_y(beat_skip_btn, ctrl_eh), ptr.pos))
+		{
+			this->skip_active_beat();
+			return;
+		}
+		if (has_choices)
+		{
+			if (choice_count >= 1 && contains(offset_rect_y(beat_choice_0_btn, ctrl_eh), ptr.pos))
+			{
+				this->select_beat_choice(0);
+				return;
+			}
+			if (choice_count >= 2 && contains(offset_rect_y(beat_choice_1_btn, ctrl_eh), ptr.pos))
+			{
+				this->select_beat_choice(1);
+				return;
+			}
+		}
+		else if (contains(offset_rect_y(beat_next_btn, ctrl_eh), ptr.pos) ||
+				 contains(offset_rect_y(dlg_panel_rect, ctrl_eh), ptr.pos))
+		{
+			this->advance_or_close_beat();
+			return;
+		}
+		return;
 	}
 
 	if (this->master_league_open_)
@@ -4580,6 +4777,10 @@ void ClubOverworldState::draw_room(labrador::DrawList& list,
 						case RoomStationKind::skirmish:
 							fill = mix_colour(palette.danger, palette.panel, 0.40f);
 							glyph = "S";
+							break;
+						case RoomStationKind::spire:
+							fill = mix_colour(palette.mana_colors[2], palette.panel, 0.35f);
+							glyph = "^";
 							break;
 						default:
 							break;
@@ -5996,7 +6197,7 @@ void ClubOverworldState::draw_modes_drawer(labrador::DrawList& list,
 		int badge_count;
 		bool urgent;
 	};
-	const std::array<ModeEntry, 6> entries = {{
+	const std::array<ModeEntry, 7> entries = {{
 		{"LIMITED DRAFT", "Draft or sealed deck run", palette.mana_colors[1], 0, false},
 		{"DUEL PUZZLES", puzzle_sub.c_str(), palette.accent, unsolved, false},
 		{"BOUNTIES & QUESTS", bounty_sub.c_str(), claimable > 0 ? palette.danger : palette.accent,
@@ -6004,6 +6205,9 @@ void ClubOverworldState::draw_modes_drawer(labrador::DrawList& list,
 		{"SKIRMISH LAB", "Custom rules & free play", palette.mana_colors[2], 0, false},
 		{"TOURNAMENT CUP", "Bracket & daily challenge", palette.accent, 0, false},
 		{"PROFILE & STYLE", "Badges, stats & cosmetics", palette.success, 0, false},
+		{"RELIC SPIRE",
+		 this->has_active_spire_run_ ? "Resume active Spire run!" : "9-floor roguelike gauntlet",
+		 palette.mana_colors[2], 0, this->has_active_spire_run_},
 	}};
 
 	const bool show_ring = this->session_->last_ui_input().show_focus_ring();
@@ -6053,10 +6257,258 @@ void ClubOverworldState::draw_modes_drawer(labrador::DrawList& list,
 	if (show_ring)
 	{
 		const labrador::RectangleF target =
-			(this->modes_focus_ < 6) ? offset_rect_y(modes_row_rect(this->modes_focus_), drawer_eh)
+			(this->modes_focus_ < 7) ? offset_rect_y(modes_row_rect(this->modes_focus_), drawer_eh)
 									 : close_rect;
 		draw_focus_ring(list, target, palette,
 						this->session_->save.reduce_motion ? 0.0f : this->anim_time_);
+	}
+}
+
+void ClubOverworldState::try_trigger_beat_sheet()
+{
+	if (this->session_ == nullptr || this->is_beat_overlay_open() ||
+		this->session_->pack.beat_sheets.empty())
+	{
+		return;
+	}
+	const world::CampaignSave& save = this->session_->save;
+	const world::PackData& pack = this->session_->pack;
+	world::BeatContext ctx;
+	ctx.badges_earned = world::earned_regular_badge_count(save, pack);
+	ctx.champion_defeated = save.champion_defeated;
+	ctx.spire_clears = save.spire_clears;
+	ctx.story_flags = save.story_flags;
+	ctx.completed_quest_ids = save.completed_quest_ids;
+
+	const std::string_view club_id = (!this->hub_mode_ && this->club_index_ < pack.clubs.size())
+										 ? std::string_view(pack.clubs[this->club_index_].id)
+										 : std::string_view{};
+	const world::BeatSheetDef* beat =
+		world::select_next_beat(pack.beat_sheets, club_id, save.seen_beat_ids, ctx);
+	if (beat == nullptr || beat->steps.empty())
+	{
+		return;
+	}
+	this->clear_pending_movement_and_settle();
+	this->active_beat_id_ = beat->id;
+	this->beat_step_index_ = 0;
+	this->beat_choice_focus_ = 0;
+	this->beat_showing_response_ = false;
+	this->sync_room_mood_override();
+	this->refresh_beat_wrapped_text();
+	this->session_->audio.play_sfx(SfxId::trigger_chime, 0.55f);
+}
+
+void ClubOverworldState::refresh_beat_wrapped_text()
+{
+	this->beat_wrapped_text_.clear();
+	const world::BeatSheetDef* beat =
+		world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+	if (beat == nullptr || this->beat_step_index_ >= beat->steps.size())
+	{
+		return;
+	}
+	const labrador::RenderResources* resources = this->session_->app->render_resources();
+	const std::string& line = beat->steps[this->beat_step_index_].line;
+	this->beat_wrapped_text_ =
+		wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font), line, 240.0f,
+					   this->camera_.scale);
+	this->session_->announce_accessibility(
+		beat->steps[this->beat_step_index_].speaker_name + ": " + line, false);
+}
+
+void ClubOverworldState::skip_active_beat()
+{
+	if (!this->is_beat_overlay_open())
+	{
+		return;
+	}
+	const world::BeatSheetDef* beat =
+		world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+	world::CampaignSave& save = this->session_->save;
+	if (beat != nullptr && !beat->repeatable &&
+		std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(), beat->id) ==
+			save.seen_beat_ids.end())
+	{
+		save.seen_beat_ids.push_back(beat->id);
+		this->session_->persist_save();
+	}
+	this->active_beat_id_.clear();
+	this->beat_step_index_ = 0;
+	this->beat_showing_response_ = false;
+	this->beat_wrapped_text_.clear();
+	this->sync_room_mood_override();
+	this->session_->audio.play_sfx(SfxId::ui_back);
+}
+
+void ClubOverworldState::select_beat_choice(std::size_t choice_index)
+{
+	const world::BeatSheetDef* beat =
+		world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+	if (beat == nullptr || this->beat_step_index_ >= beat->steps.size())
+	{
+		this->skip_active_beat();
+		return;
+	}
+	const world::BeatStepDef& step = beat->steps[this->beat_step_index_];
+	if (choice_index >= step.choices.size())
+	{
+		return;
+	}
+	const world::BeatChoiceDef& choice = step.choices[choice_index];
+	world::CampaignSave& save = this->session_->save;
+	if (!choice.sets_story_flag.empty())
+	{
+		world::set_story_flag(save, choice.sets_story_flag, true);
+	}
+	if (choice.reward_currency > 0)
+	{
+		save.currency += choice.reward_currency;
+		this->show_toast("+" + std::to_string(choice.reward_currency) + " " +
+							 this->session_->pack.currency_name + "!",
+						 2.0f);
+	}
+	if (!choice.unlocks_quest_id.empty())
+	{
+		const world::QuestDef* quest =
+			world::find_quest(this->session_->pack, choice.unlocks_quest_id);
+		const std::string qname =
+			(quest != nullptr && !quest->title.empty()) ? quest->title : choice.unlocks_quest_id;
+		bool newly_unlocked = false;
+		if (quest != nullptr && !quest->requires_story_flag.empty() &&
+			!world::has_story_flag(save, quest->requires_story_flag))
+		{
+			world::set_story_flag(save, quest->requires_story_flag, true);
+			newly_unlocked = true;
+		}
+		this->show_toast((newly_unlocked ? "Quest unlocked: " : "Quest noted: ") + qname, 2.2f);
+		this->session_->announce_accessibility(
+			(newly_unlocked ? "Quest unlocked: " : "Quest active: ") + qname, false);
+	}
+	if (!beat->repeatable && std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(),
+									   beat->id) == save.seen_beat_ids.end())
+	{
+		save.seen_beat_ids.push_back(beat->id);
+	}
+	this->session_->persist_save();
+	this->session_->audio.play_sfx(
+		choice.reward_currency > 0 ? SfxId::badge_jingle : SfxId::scry_chime, 0.85f);
+
+	if (!choice.response_line.empty())
+	{
+		const labrador::RenderResources* resources = this->session_->app->render_resources();
+		this->beat_showing_response_ = true;
+		this->beat_wrapped_text_ =
+			wrap_utf8_text(*resources, route_accessible_font(this->session_->mono_font),
+						   choice.response_line, 240.0f, this->camera_.scale);
+		this->session_->announce_accessibility(step.speaker_name + ": " + choice.response_line,
+											   false);
+	}
+	else
+	{
+		this->advance_or_close_beat();
+	}
+}
+
+void ClubOverworldState::advance_or_close_beat()
+{
+	const world::BeatSheetDef* beat =
+		world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+	if (beat == nullptr)
+	{
+		this->active_beat_id_.clear();
+		this->beat_showing_response_ = false;
+		return;
+	}
+	this->beat_showing_response_ = false;
+	if (this->beat_step_index_ + 1 < beat->steps.size())
+	{
+		++this->beat_step_index_;
+		this->beat_choice_focus_ = 0;
+		this->sync_room_mood_override();
+		this->refresh_beat_wrapped_text();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		return;
+	}
+	world::CampaignSave& save = this->session_->save;
+	if (!beat->repeatable && std::find(save.seen_beat_ids.begin(), save.seen_beat_ids.end(),
+									   beat->id) == save.seen_beat_ids.end())
+	{
+		save.seen_beat_ids.push_back(beat->id);
+		this->session_->persist_save();
+	}
+	this->active_beat_id_.clear();
+	this->beat_step_index_ = 0;
+	this->beat_wrapped_text_.clear();
+	this->sync_room_mood_override();
+	this->session_->audio.play_sfx(SfxId::ui_tap);
+}
+
+void ClubOverworldState::draw_beat_panel(labrador::DrawList& list,
+										 const labrador::RenderResources& resources) const
+{
+	const world::BeatSheetDef* beat =
+		world::find_beat_sheet(this->session_->pack.beat_sheets, this->active_beat_id_);
+	if (beat == nullptr || this->beat_step_index_ >= beat->steps.size())
+	{
+		return;
+	}
+	const world::BeatStepDef& step = beat->steps[this->beat_step_index_];
+	const PaletteColours palette = this->session_->effective_palette();
+	const labrador::FontHandle mono_font = this->session_->mono_font;
+	const labrador::FontHandle small_font = this->session_->small_font;
+	const float ctrl_eh = std::floor(std::max(0.0f, this->view_height_ - logical_height) * 0.5f);
+
+	const labrador::RectangleF panel = offset_rect_y(dlg_panel_rect, ctrl_eh);
+	draw_panel(list, panel, palette.accent, palette.panel, 2.0f);
+
+	const labrador::RectangleF port = offset_rect_y(dlg_portrait_rect, ctrl_eh);
+	draw_panel(list, port, palette.border, palette.bg, 1.0f);
+	if (!step.speaker_portrait.empty())
+	{
+		this->session_->assets.draw_portrait(list, resources, step.speaker_portrait, port);
+	}
+
+	const std::string speaker = step.speaker_name.empty() ? "Guide" : step.speaker_name;
+	draw_ui_text(list, mono_font,
+				 truncate_text(resources, mono_font, speaker, 122.0f, this->camera_.scale),
+				 labrador::Vector2F(88.0f, 274.0f + ctrl_eh), palette.accent);
+	FixedBuf<32> step_tag_buf;
+	step_tag_buf.push("STORY ");
+	step_tag_buf.push_int(this->beat_step_index_ + 1);
+	step_tag_buf.push("/");
+	step_tag_buf.push_int(beat->steps.size());
+	draw_ui_text(list, small_font, step_tag_buf.view(), labrador::Vector2F(88.0f, 296.0f + ctrl_eh),
+				 palette.text_muted);
+
+	draw_button(list, resources, small_font, offset_rect_y(beat_skip_btn, ctrl_eh), "SKIP",
+				palette);
+
+	const labrador::RectangleF speech(16.0f, 340.0f + ctrl_eh, 256.0f, 68.0f);
+	draw_panel(list, speech, palette.border, palette.bg, 1.0f);
+	draw_ui_text(list, route_accessible_font(mono_font), this->beat_wrapped_text_,
+				 labrador::Vector2F(speech.x + 8.0f, speech.y + 8.0f), palette.text);
+
+	const bool has_choices = !this->beat_showing_response_ && !step.choices.empty();
+	if (has_choices)
+	{
+		const std::size_t n = std::min<std::size_t>(step.choices.size(), 2u);
+		const std::array<labrador::RectangleF, 2> btns = {{
+			offset_rect_y(beat_choice_0_btn, ctrl_eh),
+			offset_rect_y(beat_choice_1_btn, ctrl_eh),
+		}};
+		for (std::size_t i = 0; i < n; ++i)
+		{
+			const bool focused = (i == this->beat_choice_focus_);
+			draw_button(list, resources, mono_font, btns[i], step.choices[i].label, palette, true,
+						focused, focused);
+		}
+	}
+	else
+	{
+		const bool is_last = (this->beat_step_index_ + 1 >= beat->steps.size());
+		draw_button(list, resources, mono_font, offset_rect_y(beat_next_btn, ctrl_eh),
+					is_last ? "CONTINUE" : "NEXT", palette, true, false, true);
 	}
 }
 
@@ -6082,8 +6534,8 @@ void ClubOverworldState::draw(labrador::Renderer& renderer) const
 	this->draw_room(list, resources);
 	if (this->session_->last_ui_input().show_focus_ring() &&
 		!this->dialogue_npc_index_.has_value() && !this->dialogue_visitor_index_.has_value() &&
-		!this->master_league_open_ && !this->prop_inspection_.has_value() && !this->map_open_ &&
-		!this->modes_drawer_open_)
+		!this->master_league_open_ && !this->is_beat_overlay_open() &&
+		!this->prop_inspection_.has_value() && !this->map_open_ && !this->modes_drawer_open_)
 	{
 		const GridPos ahead = step_pos(this->player_pos_, this->player_facing_);
 		const RoomProp* ahead_prop = prop_at(this->room_, ahead);
@@ -6110,6 +6562,10 @@ void ClubOverworldState::draw(labrador::Renderer& renderer) const
 	if (this->master_league_open_)
 	{
 		this->draw_master_league_panel(list, resources);
+	}
+	else if (this->is_beat_overlay_open())
+	{
+		this->draw_beat_panel(list, resources);
 	}
 	else if (this->dialogue_visitor_index_.has_value())
 	{

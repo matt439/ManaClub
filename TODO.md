@@ -206,14 +206,19 @@ mean maturity **7.13/10**: 9× `8/10`, 34× `7/10`, 3× `6/10`, zero `< 6`):
 - [x] Wire `MatchEvent`-driven duel kinesthetics: integer-snapped hitstop (`<= 0.065s`), `CardSlam`, anchor-aware VFX (`last_played_hand_anchor_` & `DuelLandBadge::rect`), Bayer ordered-dither `ScreenTransition`, PolyBLEP/PolyBLAMP pitch-escalating `AudioManager` SFX (`SfxId::counter_shatter`), and cooldown-gated Web haptics / gamepad rumble
 - [x] Upgrade `ManaClubPackValidator` with `--init` starter scaffold, `--watch` live check, and Damerau-Levenshtein `PackDiagnostic::suggestion` ("did you mean ...?")
 
-## Milestone 13 — Signature Gameplay, Replay & Creator Breakthroughs (planned)
+## Milestone 13 — Signature Gameplay, Replay & Creator Breakthroughs (done)
 
-- [ ] Portrait-native MTG v5 mechanics (strictly declarative JSON): graveyard & alt-cost primitives (Delve, Escape, Convoke, Kicker), Loyalty Allies / Planeswalker-style permanents rendered as avatar-edge mini-chips reusing `EmblemDef`, and single-ID Multi-Face cards (Adventure, Transform DFC, Modal DFC) with tap-to-flip tabs
-- [ ] Fair Determinized AI & Zero-LLM Coach: `PlayerMatchView`-scoped frame-budgeted Top-K Beam + Shallow Determinized ISMCTS (1–2 half-turns), signal-reading/lane-cutting 4-seat Limited Draft bots, and anchored **Match Replay Scrubber + Post-Duel Blunder Coach + "What-If?" Skirmish branch** over sidecar `ReplayEnvelope v1` files
-- [ ] Living Hub & Emblem-powered Roguelite (**Relic Spire**): declarative Clubhouse Beat Sheets, branching quests, and repeatable multi-floor roguelite runs composing `EmblemDef` relics + `MatchRuleOverrides` with standalone atomic run saves (`spire_run_<pack_id>.json`)
-- [ ] Zero-backend **Browser Pack Studio** on an isolated `/studio/` route powered by `ManaClubStudioCore.wasm` (single-source validation, puzzle solver, instant local playtest — zero impact on player PWA Brotli budgets)
-- [ ] **Dynamic Unicode/CJK Glyph Atlas** + pack localization tables + `UiThemeContext` (breaking the 102-glyph cap)
-- [ ] Manifest-driven **Adaptive Multi-Layer BGM** (tension/low-life stems) and single-pass 256-color palette-LUT mood themes
+All 6 Milestone 13 items are complete (Demo Pack 3.0 `"3.0.0"`, Save v10,
+Resume v5, sidecar `ReplayEnvelope v1` & `SpireRunState v1`, 20 portrait
+screens). Only the 8-point physical iOS Safari + Android Chrome QA checklist
+from M12.1 remains open.
+
+- [x] Portrait-native MTG v5 mechanics (strictly declarative JSON): graveyard & alt-cost primitives (Delve, Escape, Convoke, Kicker), Loyalty Allies (`CardType::ally`, `default_max_ally_slots = 2`, `AttackerTarget`) reusing `EmblemDef` ultimates, and single-ID Multi-Face cards (`MultiFaceKind::{adventure, transform_dfc, modal_dfc}`, `CardFaceDef`, `EffectKind::transform_permanent`, `PlayerState::adventure_exile`)
+- [x] Fair Determinized AI & Zero-LLM Coach: `PlayerMatchView`-scoped frame-budgeted Top-K Beam + Shallow Determinized ISMCTS (`rules/ai_ismcts.*`), signal-reading/lane-cutting 4-seat Limited Draft bots (`DraftSeatMemory` in `world/limited.*` & Resume v5), and anchored **Match Replay Scrubber + Post-Duel Blunder Coach + "What-If?" Skirmish branch** (`rules/coach.*`, `game/replay_io.*`, `ReplayState`) over sidecar `ReplayEnvelope v1` files (`<save_dir>/replays/<pack_id>/`, rolling 10 cap, `<= 512 KiB`)
+- [x] Living Hub & Emblem-powered Roguelite (**Relic Spire**): declarative Clubhouse Beat Sheets (`beats.json`, `world/narrative.*`), branching quests (`prerequisite_quest_id`, `exclusive_group_id`, `requires_story_flag`, `choices`), and repeatable multi-floor roguelite runs (`spire.json`, `world/spire.*`, `SpireState`) composing 12 `EmblemDef` relics + 9 encounters with standalone atomic run saves (`spire_run_<pack_id>.json` + `.bak`, `<= 256 KiB`)
+- [x] Zero-backend **Browser Pack Studio** on an isolated `/studio/` route powered by `ManaClubStudioCore.wasm` (`tools/studio_core.{h,cpp}`, `game/web/studio/*`, strict CSP, Web Worker, `ManaClubStudioCoreTests`, excluded from player PWA Brotli budgets)
+- [x] **Dynamic Unicode/CJK Glyph Atlas** (`game/glyph_atlas.*`, zero Labrador edits, up to 2048 glyphs) + pack localization tables (`locales/*.json`, `world/localization.*`: `en`, `es` in demo; optional CJK `font_file` fallback supported) + `UiThemeContext`/`ScopedUiThemeContext`
+- [x] Manifest-driven **Adaptive Multi-Layer BGM** (`BgmTrack::spire`, `AdaptiveStemPair`, phase-locked `duel_tension_stem.ogg` & `duel_low_life_stem.ogg`) and single-pass 256-color palette-LUT mood themes (`game/shaders/handheld_lcd.hlsl`, `MoodParams`, `palette.moods`: `dusk_warm`, `crimson_tension`, `astral_spire`, `pocket_green`)
 
 ## Milestone 14+ — Async Social, Competitive Ceiling & Multi-Store Scale (planned)
 

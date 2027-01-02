@@ -4,6 +4,7 @@
 #include "engine/render/render_resources.h"
 #include "game/resume_io.h"
 #include "game/states/duel_state.h"
+#include "game/states/replay_state.h"
 #include "rules/catalog.h"
 #include "world/achievements.h"
 #include "world/campaign.h"
@@ -22,6 +23,7 @@ namespace
 {
 	// Header panel: y=6..36
 	const labrador::RectangleF header_panel(8.0f, 6.0f, 272.0f, 30.0f);
+	const labrador::RectangleF header_replays_btn(210.0f, 10.0f, 64.0f, 22.0f);
 
 	// Mode & Seed bar: y=40..62
 	const labrador::RectangleF mode_solo_btn(8.0f, 40.0f, 52.0f, 22.0f);
@@ -818,6 +820,10 @@ std::string SkirmishState::describe_main_focus() const
 		if (this->focus_col_ == 1)
 		{
 			return "Back";
+		}
+		if (this->focus_col_ == 2)
+		{
+			return "Replays";
 		}
 		return (this->playtest_mode_ == PlaytestMode::spectate ? "Launch Test" : "Start Skirmish") +
 			   std::string(this->can_launch_ ? "" : ", unavailable");
@@ -2160,7 +2166,7 @@ void SkirmishState::update(float dt)
 			// opens the modal mid-update.
 			break;
 		case 8:
-			this->focus_col_ = wrap_index(this->focus_col_, lr_delta, 2);
+			this->focus_col_ = wrap_index(this->focus_col_, lr_delta, 3);
 			this->session_->audio.play_sfx(SfxId::ui_tap, 0.45f);
 			focus_changed = true;
 			break;
@@ -2277,6 +2283,12 @@ void SkirmishState::update(float dt)
 				this->session_->audio.play_sfx(SfxId::ui_back);
 				this->context()->pop();
 			}
+			else if (this->focus_col_ == 2)
+			{
+				this->session_->stop_rumble();
+				this->session_->audio.play_sfx(SfxId::ui_tap);
+				this->context()->push(std::make_unique<ReplayState>(this->session_));
+			}
 			else
 			{
 				this->launch_skirmish();
@@ -2295,6 +2307,13 @@ void SkirmishState::update(float dt)
 		return;
 	}
 
+	if (contains(header_replays_btn, ptr.pos))
+	{
+		this->session_->stop_rumble();
+		this->session_->audio.play_sfx(SfxId::ui_tap);
+		this->context()->push(std::make_unique<ReplayState>(this->session_));
+		return;
+	}
 	if (contains(offset_rect_y(back_btn, eh), ptr.pos))
 	{
 		this->session_->stop_rumble();
@@ -2796,12 +2815,12 @@ void SkirmishState::draw(labrador::Renderer& renderer) const
 	draw_foil_shimmer(list, header_panel, this->anim_time_, this->session_->save.reduce_motion);
 	draw_ui_text(list, title_font, "PLAYTEST LAB", labrador::Vector2F(16.0f, 12.0f), pal.accent);
 	const std::string played_txt =
-		"PLAYED: " + std::to_string(this->session_->save.skirmishes_played);
+		"PLAYED:" + std::to_string(this->session_->save.skirmishes_played);
 	const float pw = measure_ui_text(resources, eff_small, played_txt, cam_scale).x;
-	draw_ui_text(
-		list, eff_small, played_txt,
-		labrador::Vector2F(std::floor(header_panel.x + header_panel.width - pw - 8.0f), 16.0f),
-		pal.text_muted);
+	draw_ui_text(list, eff_small, played_txt,
+				 labrador::Vector2F(std::floor(header_replays_btn.x - pw - 6.0f), 16.0f),
+				 pal.text_muted);
+	draw_button(list, resources, small_font, header_replays_btn, "REPLAYS", pal, true, false, true);
 
 	// Mode & Seed bar
 	draw_button(list, resources, small_font, mode_solo_btn, "SOLO", pal, true,
@@ -3092,7 +3111,10 @@ void SkirmishState::draw(labrador::Renderer& renderer) const
 			draw_focus_ring(list, sandbox_open_btn, pal, focus_pulse);
 			break;
 		case 8:
-			draw_focus_ring(list, offset_rect_y(this->focus_col_ == 1 ? back_btn : start_btn, eh),
+			draw_focus_ring(list,
+							this->focus_col_ == 2
+								? header_replays_btn
+								: offset_rect_y(this->focus_col_ == 1 ? back_btn : start_btn, eh),
 							pal, focus_pulse);
 			break;
 		default:

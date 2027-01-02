@@ -9,17 +9,23 @@
 #include "game/duel_view_model.h"
 #include "game/game_session.h"
 #include "game/pack_loader.h"
+#include "game/replay_io.h"
+#include "game/spire_io.h"
 #include "game/states/card_gallery_state.h"
 #include "game/states/club_overworld_state.h"
 #include "game/states/deck_builder_state.h"
 #include "game/states/duel_state.h"
+#include "game/states/pack_select_state.h"
+#include "game/states/replay_state.h"
 #include "game/states/settings_state.h"
+#include "game/states/spire_state.h"
 #include "game/states/starter_picker_state.h"
 #include "game/states/title_state.h"
 #include "rules/catalog.h"
 #include "rules/events.h"
 #include "rules/match.h"
 #include "world/campaign.h"
+#include "world/spire.h"
 
 #include <cstdint>
 #include <memory>
@@ -371,4 +377,100 @@ TEST_CASE("GameSession locale, mood, override, and adaptive BGM APIs stay synchr
 		game::resolve_mood_params(&session->pack, "dusk_warm", false);
 	CHECK(warm.active());
 	CHECK(warm.id == "dusk_warm");
+}
+
+TEST_CASE("ReplayState validates direct envelope and enters browser cleanly on invalid input")
+{
+	auto session = make_headless_session();
+	game::ReplayEnvelope bad;
+	bad.meta.pack_id = "wrong_pack_id";
+	bad.meta.replay_id = "invalid_test";
+	game::ReplayState state(session, bad);
+	state.init();
+	CHECK(state.is_browser_mode());
+	CHECK(state.total_commands() == 0u);
+	CHECK(state.checkpoint_count() == 0u);
+
+	const std::string& deck_id = session->pack.starter_deck_ids.front();
+	const world::DeckDef* deck = world::find_deck(session->pack, deck_id);
+	REQUIRE(deck != nullptr);
+	const std::vector<std::string> cards = world::expand_deck(*deck);
+
+	game::ReplayEnvelope good;
+	good.meta.replay_id = "valid_test";
+	good.meta.pack_id = session->pack.id;
+	good.seed = 42u;
+	good.with_mulligan = true;
+	good.deck_0 = cards;
+	good.deck_1 = cards;
+	rules::MatchCommand keep0;
+	keep0.kind = rules::CommandKind::keep_hand;
+	keep0.player = 0;
+	rules::MatchCommand keep1;
+	keep1.kind = rules::CommandKind::keep_hand;
+	keep1.player = 1;
+	good.commands.push_back(keep0);
+	good.commands.push_back(keep1);
+	good.meta.command_count = good.commands.size();
+
+	game::ReplayState viewer(session, good);
+	viewer.init();
+	CHECK_FALSE(viewer.is_browser_mode());
+	CHECK(viewer.total_commands() == 2u);
+	CHECK(viewer.checkpoint_count() == 1u);
+}
+
+TEST_CASE("SpireState manages mood override in init/on_resume, not focus callbacks")
+{
+	auto session = make_headless_session();
+	game::SpireState state(session);
+	state.on_activated();
+	CHECK(session->mood_override().empty());
+	state.init();
+	CHECK(session->mood_override() == "astral_spire");
+	state.on_deactivated();
+	// Window-focus deactivation must NOT clear the active scene mood override.
+	CHECK(session->mood_override() == "astral_spire");
+
+	// A draw result on resume must NOT end or wipe an active run.
+	game::DuelState::set_pending_spire_duel(game::SpireDuelLaunchConfig{});
+	(void)game::DuelState::consume_pending_spire_duel();
+	state.on_resume();
+	CHECK(session->mood_override() == "astral_spire");
+}
+
+TEST_CASE("ClubOverworldState mood lifecycle ignores window focus callbacks")
+{
+	auto session = make_headless_session();
+	game::ClubOverworldState state(session, false);
+	session->set_mood_override("crimson_tension");
+	state.on_activated();
+	// Focus activation must NOT clobber an unrelated override.
+	CHECK(session->mood_override() == "crimson_tension");
+	state.on_deactivated();
+	// Focus deactivation must NOT clear the override.
+	CHECK(session->mood_override() == "crimson_tension");
+	session->clear_mood_override();
+}
+
+TEST_CASE("SettingsState clears scene mood override on init for live MOOD preview")
+{
+	auto session = make_headless_session();
+	session->set_mood_override("astral_spire");
+	game::SettingsState state(session, false, {}, false, {});
+	state.init();
+	CHECK(session->mood_override().empty());
+	state.on_activated();
+	state.on_deactivated();
+	CHECK(state.covers_screen());
+}
+
+TEST_CASE("PackSelectState constructs and initializes cleanly with M13 pack manifest keys")
+{
+	auto session = make_headless_session();
+	game::PackSelectState state(session, {});
+	state.init();
+	state.on_activated();
+	state.on_deactivated();
+	CHECK(state.covers_screen());
 }

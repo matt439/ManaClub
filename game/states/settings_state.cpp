@@ -1139,6 +1139,11 @@ void SettingsState::init()
 	this->focus_index_ = 0;
 	this->focus_pulse_ = 0.0f;
 	this->seen_reload_generation_ = this->session_->reload_generation();
+	this->saved_mood_override_ = this->session_->mood_override();
+	if (!this->saved_mood_override_.empty())
+	{
+		this->session_->clear_mood_override();
+	}
 	this->session_->stop_rumble();
 	set_diagnostics_active_pack(!this->session_->active_pack_id.empty()
 									? this->session_->active_pack_id
@@ -1611,6 +1616,8 @@ void SettingsState::cycle_mood_theme(int delta)
 	const std::size_t count = choices.size();
 	const int step = (delta < 0) ? -1 : 1;
 	const std::size_t next = (current + count + static_cast<std::size_t>(step)) % count;
+	// Bypass any active scene mood override so cycling MOOD previews live in Settings.
+	this->session_->clear_mood_override();
 	this->session_->set_active_mood(choices[next].id);
 	this->session_->audio.play_sfx(SfxId::ui_tap);
 	this->persist_if_saved();
@@ -2291,6 +2298,11 @@ void SettingsState::update(float dt)
 		{
 			this->session_->announce_accessibility("Closing settings.", false);
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			if (!this->saved_mood_override_.empty())
+			{
+				this->session_->set_mood_override(this->saved_mood_override_);
+				this->saved_mood_override_.clear();
+			}
 			this->context()->pop();
 		}
 		return;
@@ -2789,6 +2801,11 @@ void SettingsState::update(float dt)
 			this->session_->stop_rumble();
 			this->session_->announce_accessibility("Closing settings.", false);
 			this->session_->audio.play_sfx(SfxId::ui_back);
+			if (!this->saved_mood_override_.empty())
+			{
+				this->session_->set_mood_override(this->saved_mood_override_);
+				this->saved_mood_override_.clear();
+			}
 			this->context()->pop();
 			return;
 		}
@@ -2818,6 +2835,11 @@ void SettingsState::update(float dt)
 		this->session_->stop_rumble();
 		this->session_->announce_accessibility("Closing settings.", false);
 		this->session_->audio.play_sfx(SfxId::ui_back);
+		if (!this->saved_mood_override_.empty())
+		{
+			this->session_->set_mood_override(this->saved_mood_override_);
+			this->saved_mood_override_.clear();
+		}
 		this->context()->pop();
 		return;
 	}

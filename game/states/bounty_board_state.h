@@ -66,6 +66,7 @@ private:
 	std::size_t selected_slot_ = 0;
 	std::size_t selected_mission_ = 0;
 	std::size_t mission_page_ = 0;
+	std::size_t choice_focus_ = 0;
 	std::string toast_text_;
 	float toast_timer_ = 0.0f;
 	bool toast_is_success_ = false;

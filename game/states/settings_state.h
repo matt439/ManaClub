@@ -127,6 +127,7 @@ private:
 	float focus_pulse_ = 0.0f;
 	std::string reset_message_;
 	std::string import_message_;
+	std::string saved_mood_override_;
 	std::string toast_text_;
 	bool toast_is_error_ = false;
 	float toast_timer_ = 0.0f;

@@ -8,7 +8,10 @@
 #include "game/states/duel_state.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -17,6 +20,38 @@ namespace manaclub::game
 {
 namespace
 {
+	template <std::size_t Cap>
+	struct FixedBuf
+	{
+		char data[Cap]{};
+		std::size_t len = 0;
+
+		void push(std::string_view s) noexcept
+		{
+			const std::size_t n = std::min(s.size(), Cap - this->len);
+			if (n > 0u)
+			{
+				std::memcpy(this->data + this->len, s.data(), n);
+				this->len += n;
+			}
+		}
+
+		template <typename Int>
+		void push_int(Int v) noexcept
+		{
+			const auto res = std::to_chars(this->data + this->len, this->data + Cap, v);
+			if (res.ec == std::errc{})
+			{
+				this->len = static_cast<std::size_t>(res.ptr - this->data);
+			}
+		}
+
+		std::string_view view() const noexcept
+		{
+			return std::string_view(this->data, this->len);
+		}
+	};
+
 	constexpr std::size_t browser_per_page = 5u;
 	constexpr float dock_height = 84.0f;
 
@@ -265,7 +300,13 @@ void ReplayState::init()
 	if (this->has_pending_envelope_)
 	{
 		this->has_pending_envelope_ = false;
-		this->load_envelope(std::move(this->pending_envelope_));
+		if (!this->load_envelope(std::move(this->pending_envelope_)))
+		{
+			this->mode_ = Mode::browser;
+			this->session_->show_status_banner(
+				this->load_error_.empty() ? "Replay could not be loaded." : this->load_error_, 3.0f,
+				true);
+		}
 	}
 	else if (!this->pending_replay_id_.empty())
 	{
@@ -375,12 +416,22 @@ bool ReplayState::open_replay_by_id(const std::string& replay_id)
 		this->load_error_ = err.empty() ? ("Failed to load replay '" + replay_id + "'.") : err;
 		return false;
 	}
-	this->load_envelope(std::move(*loaded));
-	return true;
+	return this->load_envelope(std::move(*loaded));
 }
 
-void ReplayState::load_envelope(ReplayEnvelope envelope)
+bool ReplayState::load_envelope(ReplayEnvelope envelope)
 {
+	try
+	{
+		validate_replay_envelope(envelope, this->session_->pack);
+	}
+	catch (const std::exception& err)
+	{
+		this->load_error_ =
+			err.what()[0] != '\0' ? std::string(err.what()) : "Invalid replay envelope.";
+		return false;
+	}
+
 	this->envelope_ = std::move(envelope);
 	this->catalog_ = rules::CardCatalog(this->session_->pack.cards);
 	this->load_error_.clear();
@@ -397,6 +448,12 @@ void ReplayState::load_envelope(ReplayEnvelope envelope)
 
 	this->build_checkpoints();
 	this->seek_to(0u);
+	if (!this->load_error_.empty())
+	{
+		this->session_->show_status_banner(this->load_error_, 3.5f, true);
+		this->session_->announce_accessibility(this->load_error_, true);
+	}
+	return true;
 }
 
 void ReplayState::build_checkpoints()
@@ -409,13 +466,18 @@ void ReplayState::build_checkpoints()
 
 	rules::MatchState cursor;
 	rules::copy_for_sim(this->initial_state_, cursor);
+	cursor.player_controls = this->initial_state_.player_controls;
 	this->checkpoints_.push_back(this->initial_state_);
 
 	for (std::size_t i = 0; i < this->envelope_.commands.size(); ++i)
 	{
 		if (!rules::apply_command(cursor, this->catalog_, this->envelope_.commands[i]))
 		{
-			this->load_error_ = "Replay stopped at command " + std::to_string(i + 1u) + ".";
+			FixedBuf<64> msg;
+			msg.push("Replay stopped at command ");
+			msg.push_int(i + 1u);
+			msg.push(".");
+			this->load_error_.assign(msg.data, msg.len);
 			break;
 		}
 		this->max_reachable_cmd_ = i + 1u;
@@ -423,6 +485,7 @@ void ReplayState::build_checkpoints()
 		{
 			rules::MatchState snap;
 			rules::copy_for_sim(cursor, snap);
+			snap.player_controls = cursor.player_controls;
 			this->checkpoints_.push_back(std::move(snap));
 		}
 	}
@@ -440,14 +503,23 @@ void ReplayState::seek_to(std::size_t target_cmd)
 	const std::size_t start_cmd = cp_idx * checkpoint_interval;
 
 	rules::copy_for_sim(this->checkpoints_[cp_idx], this->current_match_);
+	this->current_match_.player_controls = this->checkpoints_[cp_idx].player_controls;
+	std::size_t reached = start_cmd;
 	for (std::size_t i = start_cmd; i < clamped && i < this->envelope_.commands.size(); ++i)
 	{
 		if (!rules::apply_command(this->current_match_, this->catalog_, this->envelope_.commands[i]))
 		{
+			FixedBuf<64> msg;
+			msg.push("Replay stopped at command ");
+			msg.push_int(i + 1u);
+			msg.push(".");
+			this->load_error_.assign(msg.data, msg.len);
+			this->session_->show_status_banner(this->load_error_, 3.5f, true);
 			break;
 		}
+		reached = i + 1u;
 	}
-	this->current_cmd_ = clamped;
+	this->current_cmd_ = reached;
 	this->view_cache_dirty_ = true;
 	this->refresh_view_cache();
 }
@@ -531,6 +603,7 @@ void ReplayState::trigger_what_if()
 	this->playing_ = false;
 	rules::MatchState branch_state;
 	rules::copy_for_sim(this->current_match_, branch_state);
+	branch_state.player_controls = this->current_match_.player_controls;
 	if (this->on_what_if_)
 	{
 		this->session_->audio.play_sfx(SfxId::ui_tap);
@@ -689,6 +762,33 @@ void ReplayState::update(float dt)
 		this->refresh_view();
 		this->catalog_ = rules::CardCatalog(this->session_->pack.cards);
 		this->view_cache_dirty_ = true;
+		if (this->inspected_card_id_.has_value())
+		{
+			if (const rules::CardDef* def = this->catalog_.find(*this->inspected_card_id_))
+			{
+				if (this->session_->app != nullptr &&
+					this->session_->app->render_resources() != nullptr)
+				{
+					const labrador::RenderResources& resources =
+						*this->session_->app->render_resources();
+					this->wrapped_rules_ =
+						wrap_utf8_text(resources, route_accessible_font(this->session_->mono_font),
+									   def->rules_text, 218.0f, this->camera_.scale);
+					this->wrapped_flavor_ =
+						wrap_utf8_text(resources, route_accessible_font(this->session_->small_font),
+									   def->flavor_text, 218.0f, this->camera_.scale);
+				}
+			}
+			else
+			{
+				this->inspected_card_id_.reset();
+				this->inspected_perm_id_ = -1;
+			}
+		}
+	}
+	if (this->mode_ == Mode::viewer && this->view_cache_dirty_)
+	{
+		this->refresh_view_cache();
 	}
 	this->anim_time_ += dt;
 
@@ -1080,6 +1180,10 @@ void ReplayState::update_viewer(float dt, const PointerSnapshot& ptr, const UiIn
 		const float t = std::clamp((x - sr.track_bar.x) / sr.track_bar.width, 0.0f, 1.0f);
 		const std::size_t idx =
 			static_cast<std::size_t>(std::lround(t * static_cast<float>(this->max_reachable_cmd_)));
+		if (idx == this->current_cmd_)
+		{
+			return;
+		}
 		this->seek_to(idx);
 	};
 	if (ptr.pressed && contains(sr.track_hit, ptr.pos))
@@ -1492,16 +1596,25 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 	flush_deferred_ui_text(list, resources, this->scratch_deferred_text_);
 
 	// 4. Shared Center Phase Bar (shows last/next command label)
-	std::string status = "START";
+	FixedBuf<64> status_buf;
 	if (this->current_cmd_ > 0u && this->current_cmd_ <= this->envelope_.commands.size())
 	{
 		const rules::MatchCommand& prev_cmd = this->envelope_.commands[this->current_cmd_ - 1u];
-		status = "S" + std::to_string(prev_cmd.player) + ": " + format_command_short(prev_cmd);
+		status_buf.push("S");
+		status_buf.push_int(prev_cmd.player);
+		status_buf.push(": ");
+		status_buf.push(format_command_short(prev_cmd));
 	}
 	else if (this->current_cmd_ < this->envelope_.commands.size())
 	{
-		status = "NEXT: " + format_command_short(this->envelope_.commands[this->current_cmd_]);
+		status_buf.push("NEXT: ");
+		status_buf.push(format_command_short(this->envelope_.commands[this->current_cmd_]));
 	}
+	else
+	{
+		status_buf.push("START");
+	}
+	const std::string status(status_buf.view());
 	draw_duel_center_bar(list, resources, mono_font, small_font, layout, pal,
 						 DuelHudCenterBarModel{
 							 this->current_match_.turn_number,
@@ -1574,22 +1687,27 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 
 	// 7. Banner Strip: Seat 1 hand chips summary (compact peek view)
 	draw_panel(list, layout.banner_strip, pal.accent, pal.panel_alt, 1.0f);
-	std::string s1_line = "REPLAY S1 HAND (" + std::to_string(p1.hand.size()) + "): ";
+	FixedBuf<128> s1_buf;
+	s1_buf.push("REPLAY S1 HAND (");
+	s1_buf.push_int(p1.hand.size());
+	s1_buf.push("): ");
 	for (std::size_t i = 0; i < std::min<std::size_t>(p1.hand.size(), 3u); ++i)
 	{
 		if (i > 0u)
 		{
-			s1_line += ", ";
+			s1_buf.push(", ");
 		}
 		const rules::CardDef* hdef = this->catalog_.find(p1.hand[i]);
-		s1_line += (hdef != nullptr) ? hdef->name : p1.hand[i];
+		s1_buf.push((hdef != nullptr) ? std::string_view(hdef->name)
+									  : std::string_view(p1.hand[i]));
 	}
 	if (p1.hand.size() > 3u)
 	{
-		s1_line += " +" + std::to_string(p1.hand.size() - 3u);
+		s1_buf.push(" +");
+		s1_buf.push_int(p1.hand.size() - 3u);
 	}
 	draw_ui_text(list, eff_small,
-				 truncate_text(resources, eff_small, s1_line, layout.banner_strip.width - 10.0f,
+				 truncate_text(resources, eff_small, s1_buf.view(), layout.banner_strip.width - 10.0f,
 							   cam_scale),
 				 labrador::Vector2F(layout.banner_strip.x + 5.0f, layout.banner_strip.y + 6.0f),
 				 pal.accent);
@@ -1624,18 +1742,29 @@ void ReplayState::draw_viewer(labrador::DrawList& list, const labrador::RenderRe
 	draw_panel(list, sr.panel, pal.accent, pal.panel, 1.5f);
 	draw_button(list, resources, small_font, sr.list_btn,
 				this->opened_directly_in_viewer_ ? "BACK" : "LIST", pal);
-	draw_button(list, resources, small_font, sr.coach_btn,
-				this->coach_analyzed_ && !this->blunders_.empty()
-					? ("COACH:" + std::to_string(this->blunders_.size()))
-					: "COACH",
-				pal, true, this->coach_open_, !this->blunders_.empty());
+	FixedBuf<24> coach_buf;
+	if (this->coach_analyzed_ && !this->blunders_.empty())
+	{
+		coach_buf.push("COACH:");
+		coach_buf.push_int(this->blunders_.size());
+	}
+	else
+	{
+		coach_buf.push("COACH");
+	}
+	draw_button(list, resources, small_font, sr.coach_btn, coach_buf.view(), pal, true,
+				this->coach_open_, !this->blunders_.empty());
 	draw_button(list, resources, small_font, sr.what_if_btn, "WHAT-IF?", pal, true, false, true);
 
-	const std::string readout = "T" + std::to_string(this->current_match_.turn_number) + " " +
-								std::to_string(this->current_cmd_) + "/" +
-								std::to_string(this->max_reachable_cmd_);
+	FixedBuf<48> readout_buf;
+	readout_buf.push("T");
+	readout_buf.push_int(this->current_match_.turn_number);
+	readout_buf.push(" ");
+	readout_buf.push_int(this->current_cmd_);
+	readout_buf.push("/");
+	readout_buf.push_int(this->max_reachable_cmd_);
 	draw_panel(list, sr.counter_rect, pal.border, pal.bg, 1.0f);
-	draw_centered_text(list, resources, small_font, sr.counter_rect, readout, pal.accent);
+	draw_centered_text(list, resources, small_font, sr.counter_rect, readout_buf.view(), pal.accent);
 
 	// Progress track + colored blunder tick markers
 	draw_panel(list, sr.track_bar, pal.border, pal.bg, 1.0f);
@@ -1741,11 +1870,15 @@ void ReplayState::draw_coach_drawer(labrador::DrawList& list,
 		draw_centered_text(list, resources, small_font, badge, m.category,
 						   contrasting_ink(cat_col));
 
-		const std::string info = "T" + std::to_string(m.turn_number) + " " +
-								 duel_phase_short_label(m.phase) + " | -" +
-								 std::to_string(m.swing);
-		draw_ui_text(list, eff_small, info, labrador::Vector2F(row.x + 124.0f, row.y + 5.0f),
-					 cat_col);
+		FixedBuf<48> info_buf;
+		info_buf.push("T");
+		info_buf.push_int(m.turn_number);
+		info_buf.push(" ");
+		info_buf.push(duel_phase_short_label(m.phase));
+		info_buf.push(" | -");
+		info_buf.push_int(m.swing);
+		draw_ui_text(list, eff_small, info_buf.view(),
+					 labrador::Vector2F(row.x + 124.0f, row.y + 5.0f), cat_col);
 
 		draw_ui_text(list, eff_small,
 					 truncate_text(resources, eff_small, "Played: " + m.played_summary,

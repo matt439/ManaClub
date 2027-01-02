@@ -85,6 +85,7 @@ private:
 	bool is_overlay_open() const noexcept;
 	void clear_pending_movement_and_settle() noexcept;
 	void suppress_active_pointer() noexcept;
+	void sync_room_mood_override();
 	void request_current_room_bgm();
 	void sync_secret_unlocks(bool notify);
 	void cycle_club(int delta, std::optional<GridPos> spawn_override = std::nullopt,
